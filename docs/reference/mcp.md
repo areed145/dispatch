@@ -1,0 +1,21 @@
+# MCP server
+
+```bash
+dispatch mcp                                  # stdio, for Claude Code or Claude Desktop
+dispatch mcp --transport http --port 8101     # streamable HTTP
+claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
+```
+
+| Tool | Does |
+|---|---|
+| `list_processes` | Every process, with steps, SLAs and forms |
+| `start_case` | Start a case |
+| `my_work` | What's waiting on a person or `agent:<name>` |
+| `get_case` | A case with its tasks and history |
+| `open_cases` | Open cases, optionally about one entity |
+| `claim_task` | Take a task |
+| `complete_task` | Finish a task with a result |
+| `send_message` | Send a named message into a running case |
+
+An agent that works tasks, such as Seer, polls `my_work("agent:<name>")`, claims a task, and completes it with its
+answer as the result.

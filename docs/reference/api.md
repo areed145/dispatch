@@ -1,0 +1,24 @@
+# HTTP API
+
+`dispatch serve` serves the API and the console on port 8100. With `http.token` set, every route except `/healthz`
+and `/` needs `Authorization: Bearer <token>`. A running node serves its OpenAPI page at `/docs`.
+
+| Route | Does |
+|---|---|
+| `POST /cases` | Start a case: `process`, `title`, `entities`, `data`, `priority`, `key`, `queue`, `assignee` |
+| `GET /cases?state=&process=&entity=&limit=` | Cases, newest first |
+| `GET /cases/{id}` | One case with its tasks and history |
+| `PATCH /cases/{id}` | Change priority, `close` with an outcome, or `cancel` |
+| `POST /cases/{id}/message` | Send a named message into a running case, such as `cleared` |
+| `GET /work?for=<person>&roles=` | What's waiting on someone (or `agent:<name>`) |
+| `GET /queues` | Unclaimed tasks per queue |
+| `POST /tasks/{id}/claim` | `{"person": ...}` |
+| `POST /tasks/{id}/release` | `{"person": ...}` |
+| `POST /tasks/{id}/handoff` | `{"by": ..., "person" \| "queue" \| "agent": ...}` |
+| `POST /tasks/{id}/complete` | `{"by": ..., "result": {...}}`; the result must fit the task's form |
+| `GET /api/processes` | Every process with its steps |
+| `GET /api/info` | Site, Relay connection, unsent events, processes and triggers |
+| `GET /healthz` | Liveness |
+
+Errors: `404` for an unknown case or task, `409` for work that can't be done as asked (a task someone else
+claimed, a closed case, a result that doesn't fit the form), `422` for a malformed request.

@@ -1,0 +1,118 @@
+"""Processes: what happens to a case, step by step.
+
+A process type is a plug-in in the ``dispatch.processes`` entry-point group. Dispatch ships one type, ``steps``: an
+ordered list of steps, where a step's result can close the case early, and named messages (such as "alert cleared")
+close it from outside. ``task`` (one step for a person or a queue) and ``queue_item`` (one triage step in a role's
+queue) are built in. Deployments define their own processes in configuration, never in code. A BPMN process type,
+designed from Fuzer's engine, is the planned second plug-in (see the handover notes in ``docs/project/index.md``).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from pydantic import BaseModel, ConfigDict
+
+from .models import Case, Step, Task
+from .plugins import load
+
+
+@dataclass
+class Outcome:
+    """What a process wants next: new steps to open, and whether the case closes (with which outcome)."""
+
+    steps: list[Step] = field(default_factory=list)
+    close: str | None = None
+
+
+class Process(Protocol):
+    name: str
+    description: str
+
+    def start(self, case: Case) -> Outcome: ...
+    def advance(self, case: Case, task: Task, result: dict[str, Any]) -> Outcome: ...
+    def message(self, case: Case, name: str, data: dict[str, Any]) -> Outcome: ...
+    def describe(self) -> dict[str, Any]: ...
+
+
+class ProcessConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    type: str = "steps"
+    description: str = ""
+
+    @property
+    def options(self) -> dict[str, Any]:
+        return dict(self.model_extra or {})
+
+
+class StepsProcess:
+    """An ordered list of steps.
+
+    A result with ``"close": "<outcome>"`` closes the case at that step. A message whose name is in ``close_on``
+    closes the case whatever step it is at; any other message is recorded and changes nothing.
+    """
+
+    type = "steps"
+
+    def __init__(self, name: str, steps: list[dict[str, Any] | Step], close_on: list[str] | None = None,
+                 description: str = "") -> None:
+        self.name = name
+        self.description = description
+        self.steps = [s if isinstance(s, Step) else Step.model_validate(s) for s in steps]
+        if not self.steps:
+            raise ValueError(f"process {name!r} needs at least one step")
+        names = [s.name for s in self.steps]
+        if len(names) != len(set(names)):
+            raise ValueError(f"process {name!r} has repeated step names")
+        self.close_on = list(close_on or [])
+
+    def start(self, case: Case) -> Outcome:
+        return Outcome(steps=[self.steps[0]])
+
+    def advance(self, case: Case, task: Task, result: dict[str, Any]) -> Outcome:
+        if isinstance(result.get("close"), str):
+            return Outcome(close=result["close"])
+        names = [s.name for s in self.steps]
+        i = names.index(task.step) if task.step in names else len(names) - 1
+        if i + 1 < len(self.steps):
+            return Outcome(steps=[self.steps[i + 1]])
+        return Outcome(close=str(result.get("outcome", "done")))
+
+    def message(self, case: Case, name: str, data: dict[str, Any]) -> Outcome:
+        return Outcome(close=name) if name in self.close_on else Outcome()
+
+    def describe(self) -> dict[str, Any]:
+        return {"name": self.name, "type": self.type, "description": self.description, "close_on": self.close_on,
+                "steps": [s.model_dump(exclude_none=True) for s in self.steps]}
+
+
+BUILTIN: dict[str, dict[str, Any]] = {
+    "task": {"description": "One step for a person or a queue; closes when it is done",
+             "steps": [{"name": "do", "title": "Do it"}]},
+    "queue_item": {"description": "One triage step in a role's queue; closes when it is handled or the source clears it",
+                   "steps": [{"name": "triage", "title": "Triage", "sla": "1d"}], "close_on": ["cleared"]},
+}
+
+
+class Processes:
+    """Every process this node can run, by name: the built-ins, then the ones in configuration."""
+
+    def __init__(self, configured: dict[str, ProcessConfig] | None = None) -> None:
+        self._by_name: dict[str, Process] = {}
+        for name, opts in BUILTIN.items():
+            self._by_name[name] = StepsProcess(name, **opts)
+        for name, pc in (configured or {}).items():
+            cls = StepsProcess if pc.type == "steps" else load("dispatch.processes", pc.type)
+            self._by_name[name] = cls(name, description=pc.description, **pc.options)
+
+    def get(self, name: str) -> Process:
+        try:
+            return self._by_name[name]
+        except KeyError:
+            raise LookupError(f"no process named {name!r} (have: {', '.join(sorted(self._by_name))})") from None
+
+    def all(self) -> list[Process]:
+        return [self._by_name[n] for n in sorted(self._by_name)]
+

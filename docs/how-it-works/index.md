@@ -1,0 +1,18 @@
+# How it works
+
+```mermaid
+flowchart LR
+  R[(Relay)] -- sigint.*.alert.opened --> T[Triggers]
+  T --> C[Case]
+  C --> P[Process]
+  P --> K1[Task: look<br/><small>ops queue, 4 h</small>]
+  K1 -- completed --> K2[Task: fix<br/><small>eng queue, 2 d</small>]
+  K2 -- completed --> X((Closed))
+  R -- sigint.*.alert.closed --> T -- message: cleared --> C
+  C -. outbox .-> R
+```
+
+- [Principle and scope](scope.md): what belongs in Dispatch, and what doesn't.
+- [Cases and tasks](cases.md): the records, their states, queues, claims, SLAs and escalation.
+- [Processes](processes.md): steps, forms and how a case moves.
+- [Triggers](triggers.md): how events on Relay start and close cases.
