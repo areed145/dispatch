@@ -1,0 +1,30 @@
+name: Bug
+description: Ops OS does something wrong. Found by a drill, a test or in use.
+labels: ["type: bug", "needs triage"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What Ops OS does, and what it should do instead.
+    validations:
+      required: true
+  - type: textarea
+    id: seen
+    attributes:
+      label: Seen in
+      description: The drill and its step (`relay/drill/<scenario>/`), the test, or the command and what it returned.
+    validations:
+      required: true
+  - type: textarea
+    id: lesson
+    attributes:
+      label: Lesson
+      description: Optional. How other fields handle this, if the fix should borrow from one.
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: A check someone can run. For a bug this starts as a test or drill check that fails today.
+    validations:
+      required: true

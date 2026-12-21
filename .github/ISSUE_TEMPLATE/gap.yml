@@ -1,0 +1,30 @@
+name: Gap
+description: A site needs something Ops OS can't do yet.
+labels: ["type: gap", "needs triage"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What a site needs
+      description: The capability, and which piece owns it (see each repo's docs/explanation/scope.md).
+    validations:
+      required: true
+  - type: textarea
+    id: seen
+    attributes:
+      label: Seen in
+      description: The drill, site or task that showed the gap.
+    validations:
+      required: true
+  - type: textarea
+    id: lesson
+    attributes:
+      label: Lesson
+      description: Optional. How other fields handle this.
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: A check someone can run, such as a drill step that passes.
+    validations:
+      required: true

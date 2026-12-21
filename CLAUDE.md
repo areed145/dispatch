@@ -54,23 +54,19 @@ is this one.
 
 ## Working here
 
-This section is the same in all seven repos; `relay/tools/sync_devkit.py` writes it, so change it there.
+This section is the same in all seven repos; `relay/tools/sync_devkit.py` writes it, so change it there. The rest is
+in the [conventions](https://areed145.github.io/relay/conventions/).
 
-- **Setup.** Open the repo in its dev container (VS Code: *Reopen in Container*, or a Codespace): Python 3.13,
-  `nats-server`, NATS JetStream on `localhost:4222`, Postgres on `localhost:5432` (`ops`/`ops`), Claude Code and the
-  shared extensions. Without it, `make install` makes `.venv` with the dev and docs extras. Clone the seven repos side
-  by side and open `relay/ops-os.code-workspace` to work across them.
-- **Commands.** `make lint`, `make types`, `make test`, `make docs`, `make check` (all four), `make demo`, `make fix`
-  (ruff's fixes and format) and `make conventions` (Relay's conventions checker on this repo). VS Code runs the same
-  targets as tasks.
-- **Definition of done.** `make check` passes (or fails only on gaps the change didn't touch, named in the PR); new
-  behavior has tests; reference docs cover any route, MCP tool, command or config key that changed; `CHANGELOG.md`
-  has a line under Unreleased; `make conventions` shows nothing new; a changed link between pieces is in Relay's
-  `docs/ops-os.md`.
-- **Hooks** (`.claude/settings.json`). After each edit to a Python file, ruff applies its safe fixes and reports
-  what's left. Before `git commit`, ruff and mypy (where `pyproject.toml` configures them) and pytest must pass, or
-  the commit is blocked. Pre-commit runs ruff on staged files for people too.
-- **Skills.** `/check`, `/ship` (definition of done and the pull request), `/release`, `/add-route` (one service,
-  three doors), `/add-subject` (a new event on Relay) and `/new-plugin` (an entry-point plug-in).
-- **MCP.** `.mcp.json` serves this piece's own MCP server from `.venv` over stdio, so Claude can read real state
-  while building. It reads the same config as `<piece> serve`.
+- **Setup.** The dev container, or `make install`. Clone the seven repos side by side to work across them.
+- **Commands.** `make check` (lint, types, tests, docs), `make fix`, `make demo`, `make conventions`. Skills:
+  `/check`, `/ship`, `/release`, `/add-route`, `/add-subject`, `/new-plugin`. Hooks run ruff after each edit and
+  block a commit that fails ruff, mypy or pytest.
+- **Work from an issue.** Every change has a GitHub issue, and each pull request fixes one issue in one repo and
+  says `Fixes areed145/relay#N`. Cross-piece work is in Relay's repo, by phase milestone; one piece's work is in its
+  own repo. File what you find as an issue with a type and a priority rather than fixing it on the side, and keep no
+  other list. Drill-found bugs come before new features. See *Work tracking* in the conventions.
+- **Definition of done.** For a bug, a test or drill check that failed first; `make check` passes; a change to how
+  pieces work together keeps all five drills in `relay/drill/` passing; reference docs cover any changed route, MCP
+  tool, command or config key; `CHANGELOG.md` has a line under Unreleased; `make conventions` shows nothing new; a
+  changed link between pieces is in Relay's `docs/ops-os.md`; a settled design choice has a decision record. Never
+  skip a test to get green, and never merge without a review from someone who didn't write the change.

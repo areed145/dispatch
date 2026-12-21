@@ -1,0 +1,64 @@
+name: Drills
+
+# Runs the five drills in relay/drill/ against this change, with the other six pieces at their main branches, so a
+# change that breaks how the pieces work together fails here. Also nightly, against every main.
+# See https://areed145.github.io/relay/conventions/#work-tracking. Written by relay/tools/sync_devkit.py; change it
+# there, not here.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: drills-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NATS_VERSION: v2.12.3
+
+jobs:
+  drills:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: dispatch
+      - name: Check out the other pieces at main
+        env:
+          THIS: dispatch
+        run: |
+          for p in lattice relay sigint dispatch helm seer conn; do
+            [ "$p" = "$THIS" ] || git clone --depth 1 "https://github.com/areed145/$p.git" "$p"
+          done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install nats-server and uv
+        run: |
+          curl -sSL -o /tmp/nats.tgz "https://github.com/nats-io/nats-server/releases/download/${NATS_VERSION}/nats-server-${NATS_VERSION}-linux-amd64.tar.gz"
+          tar -xzf /tmp/nats.tgz -C /tmp
+          sudo install /tmp/nats-server-${NATS_VERSION}-linux-amd64/nats-server /usr/local/bin/
+          pip install uv
+      - name: Install the seven pieces
+        run: |
+          for p in lattice relay sigint dispatch helm seer conn; do make -C "$p" install; done
+          uv pip install -p sigint/.venv/bin/python -e relay
+      - name: Run the drills
+        run: |
+          mkdir -p reports
+          failed=0
+          for d in freezer gas-lift tower outage shift-change; do
+            echo "::group::$d"
+            sigint/.venv/bin/python "relay/drill/$d/drill.py" --report "reports/$d.json" || { failed=1; echo "::error::drill $d failed"; }
+            echo "::endgroup::"
+          done
+          exit $failed
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drill-reports
+          path: reports/
