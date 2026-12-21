@@ -47,6 +47,8 @@ question:
 The pieces talk over HTTP, MCP and Relay, never by importing each other's code. Lattice ids are the only keys they
 share.
 
+How they work together, with one alert followed end to end: [Ops OS architecture](https://areed145.github.io/relay/ops-os/).
+
 Dispatch's triggers turn events on Relay, such as a Sigint alert, into cases about Lattice entities, and every change
 goes back out on Relay. Agent steps are worked by Seer, a change to equipment is a request to Helm, and Conn shows the
 work and forwards a person's claim or complete.
