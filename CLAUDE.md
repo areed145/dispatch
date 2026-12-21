@@ -4,7 +4,7 @@
 
 Dispatch owns who does what about it, and by when. It owns nothing about what things are or how they behave.
 
-Before adding a capability, place it with the test in `docs/how-it-works/scope.md`. Cases, tasks, queues, claims and
+Before adding a capability, place it with the test in `docs/explanation/scope.md`. Cases, tasks, queues, claims and
 hand-offs, SLAs and escalation, process definitions, triggers that start work from events, and forms are in scope.
 Deciding something is wrong (Sigint), what an asset is (Lattice), moving messages (Relay), acting on equipment
 (Helm) and reasoning through a diagnosis (Seer) are not. Dispatch stays domain-free: processes, triggers, roles and

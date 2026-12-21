@@ -15,7 +15,7 @@
 **Dispatch owns who does what about it, and by when.** **It owns nothing about what things are or how they
 behave.**
 
-[The guiding principle and what's in scope](how-it-works/scope.md)
+[The guiding principle and what's in scope](explanation/scope.md)
 
 </div>
 
@@ -37,7 +37,7 @@ work.
     One per thing that needs handling, with priority, due date, the Lattice entities it is about and a full
     history.
 
-    [Cases and tasks](how-it-works/cases.md)
+    [Cases and tasks](explanation/cases.md)
 
 -   :material-format-list-numbered: **Processes as configuration**
 
@@ -46,7 +46,7 @@ work.
     Steps for people, queues and agents, each with an SLA, an escalation target and a form. Process types are
     plug-ins.
 
-    [Processes](how-it-works/processes.md)
+    [Processes](explanation/processes.md)
 
 -   :material-lightning-bolt-outline: **Triggers**
 
@@ -55,7 +55,7 @@ work.
     Rules on Relay subjects that open, update and close cases, deduplicated so ten alerts on one compressor are one
     case.
 
-    [Triggers](how-it-works/triggers.md)
+    [Triggers](explanation/triggers.md)
 
 -   :material-timer-sand: **SLAs and escalation**
 
@@ -63,7 +63,7 @@ work.
 
     A clock per step. A late task is raised in priority and, if its step says so, moved to another queue.
 
-    [Cases and tasks](how-it-works/cases.md#slas-and-escalation)
+    [Cases and tasks](explanation/cases.md#slas-and-escalation)
 
 -   :material-access-point-network: **Events out, reliably**
 
