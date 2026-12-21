@@ -1,0 +1,52 @@
+// Dispatch dev container. Written by relay/tools/sync_devkit.py; change it there, not here.
+{
+  "name": "Dispatch",
+  "dockerComposeFile": "compose.yaml",
+  "service": "dev",
+  "runServices": ["dev", "nats", "postgres"],
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
+  },
+  "containerEnv": {
+    "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+    "NATS_URL": "nats://localhost:4222",
+    "OPS_POSTGRES_URL": "postgresql://ops:ops@localhost:5432/ops"
+  },
+  "forwardPorts": [8100, 8001, 4222, 8222, 5432],
+  "portsAttributes": {
+    "8100": { "label": "Dispatch" },
+    "8001": { "label": "docs (make serve-docs)" },
+    "8222": { "label": "NATS monitoring" }
+  },
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "customizations": {
+    "codespaces": {
+      "repositories": {
+        "areed145/lattice": { "permissions": { "contents": "write", "pull_requests": "write" } },
+        "areed145/relay": { "permissions": { "contents": "write", "pull_requests": "write" } },
+        "areed145/sigint": { "permissions": { "contents": "write", "pull_requests": "write" } },
+        "areed145/dispatch": { "permissions": { "contents": "write", "pull_requests": "write" } },
+        "areed145/helm": { "permissions": { "contents": "write", "pull_requests": "write" } },
+        "areed145/seer": { "permissions": { "contents": "write", "pull_requests": "write" } },
+        "areed145/conn": { "permissions": { "contents": "write", "pull_requests": "write" } }
+      }
+    },
+    "vscode": {
+      "extensions": [
+        "anthropic.claude-code",
+        "charliermarsh.ruff",
+        "ms-python.python",
+        "ms-python.mypy-type-checker",
+        "ms-python.debugpy",
+        "redhat.vscode-yaml",
+        "tamasfe.even-better-toml",
+        "DavidAnson.vscode-markdownlint",
+        "bierner.markdown-mermaid",
+        "github.vscode-github-actions"
+      ]
+    }
+  },
+  "remoteUser": "vscode"
+}

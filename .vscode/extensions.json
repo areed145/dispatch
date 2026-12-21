@@ -1,0 +1,17 @@
+// Written by relay/tools/sync_devkit.py; change it there, not here.
+{
+  "recommendations": [
+    "anthropic.claude-code",
+    "charliermarsh.ruff",
+    "ms-python.python",
+    "ms-python.mypy-type-checker",
+    "ms-python.debugpy",
+    "redhat.vscode-yaml",
+    "tamasfe.even-better-toml",
+    "DavidAnson.vscode-markdownlint",
+    "bierner.markdown-mermaid",
+    "github.vscode-github-actions",
+    "ms-vscode-remote.remote-containers"
+  ],
+  "unwantedRecommendations": ["ms-python.black-formatter", "ms-python.isort", "ms-python.flake8", "ms-python.pylint"]
+}
