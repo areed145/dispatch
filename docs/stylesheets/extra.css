@@ -151,6 +151,9 @@
 .md-typeset .hero { text-align: center; margin: .5rem 0 1.5rem; }
 .md-typeset .hero img.hero-logo { width: 168px; height: auto; }
 .md-typeset .hero h1 { margin: .8rem 0 0; }
+.md-typeset .hero .hero-eyebrow { margin: 0 0 .6rem; font-size: .62rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+.md-typeset .hero .hero-eyebrow a { color: var(--cb-muted); }
+.md-typeset .hero .hero-eyebrow a:hover { color: var(--cb-accent); }
 .md-typeset .hero .hero-tag { margin: .4rem 0 0; font-size: .85rem; color: var(--cb-muted); }
 .md-typeset .hero .headerlink { display: none; }
 

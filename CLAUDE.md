@@ -10,6 +10,23 @@ Deciding something is wrong (Sigint), what an asset is (Lattice), moving message
 (Helm) and reasoning through a diagnosis (Seer) are not. Dispatch stays domain-free: processes, triggers, roles and
 queues are configuration, never code.
 
+## Ops OS
+
+Dispatch is one of the seven pieces of Ops OS: Lattice (identity), Relay (messages), Sigint (behavior), Dispatch
+(work), Helm (control), Seer (reasoning and lessons) and Conn (one screen). The pieces talk over HTTP, MCP and Relay,
+never by importing each other's code. Lattice ids are the only keys they share.
+
+The architecture, with the subjects each piece publishes and what is built or planned, is
+https://areed145.github.io/relay/ops-os/ (source: `docs/ops-os.md` in the relay repo).
+Keep it current when a link between pieces changes.
+
+Dispatch's triggers turn events on Relay, such as a Sigint alert, into cases about Lattice entities, and every change
+goes back out on Relay. Agent steps are worked by Seer, a change to equipment is a request to Helm, and Conn shows the
+work and forwards a person's claim or complete.
+
+Keep the "Part of Ops OS" section in `README.md` and `docs/index.md` the same in all seven repos, apart from which row
+is this one.
+
 ## Conventions
 
 - Talk to other pieces over HTTP and Relay only. Import nothing from them except `relay.client`, `relay.envelope`,

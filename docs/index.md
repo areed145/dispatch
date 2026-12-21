@@ -1,5 +1,7 @@
 <div class="hero" markdown>
 
+<p class="hero-eyebrow"><a href="#ops-os">Part of Ops OS</a></p>
+
 ![Dispatch logo](assets/logo.svg){ .hero-logo }
 
 # Dispatch
@@ -89,3 +91,27 @@ pip install "dispatch-work[all] @ git+https://github.com/areed145/dispatch"
 dispatch demo                                       # a fake alert opens a case; clearing it closes the case
 dispatch -c examples/dispatch.local.yaml serve      # API and console on http://localhost:8100
 ```
+
+## Part of Ops OS { #ops-os }
+
+Dispatch is one of the seven pieces of **Ops OS**, a small operating system of services where each piece owns one
+question:
+
+| Piece | Owns |
+|---|---|
+| [Lattice](https://areed145.github.io/lattice/) | What things exist, which records are the same thing, and how they connect |
+| [Relay](https://areed145.github.io/relay/) | Getting a message from whoever said it to whoever cares, reliably |
+| [Sigint](https://areed145.github.io/sigint/) | What's normal, what changed, why, and what comes next |
+| **Dispatch** (this one) | Who does what about it, and by when |
+| [Helm](https://areed145.github.io/helm/) | Changing the world safely, with approvals, interlocks, limits and a record of every command |
+| [Seer](https://areed145.github.io/seer/) | Reasoning over the other pieces, and memory of lessons |
+| [Conn](https://areed145.github.io/conn/) | One screen over all of it |
+
+The pieces talk over HTTP, MCP and Relay, never by importing each other's code. Lattice ids are the only keys they
+share.
+
+How they work together, with one alert followed end to end: [Ops OS architecture](https://areed145.github.io/relay/ops-os/).
+
+Dispatch's triggers turn events on Relay, such as a Sigint alert, into cases about Lattice entities, and every change
+goes back out on Relay. Agent steps are worked by Seer, a change to equipment is a request to Helm, and Conn shows the
+work and forwards a person's claim or complete.
