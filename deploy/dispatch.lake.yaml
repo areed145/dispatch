@@ -22,7 +22,7 @@ processes:
     description: Triage an alarm, respond to it, and close when it clears
     close_on: [cleared]
     steps:
-      - {name: triage, title: Accept, decline or merge this alarm, role: on-call, sla: 15m, escalate_to: ops}
+      - {name: triage, title: "Accept, decline or merge this alarm", role: on-call, sla: 15m, escalate_to: ops}
       - {name: respond, title: Do what the alarm's response says, sla: 2h}
   triage:
     description: Look at an alert, then either close it or hand it to engineering with a note
