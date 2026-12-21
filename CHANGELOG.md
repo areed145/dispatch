@@ -13,6 +13,9 @@ versions follow [Semantic Versioning](https://semver.org/).
   a label for the source (`true`, `false`, `consequential`) and what started the case, so Sigint learns from it (#84).
 - Trigger filters (`when`) and `feedback`, the source's own id for what started a case.
 - `work.task.created` carries the case's title and priority, for pages.
+- Causation: every event names the message that directly caused it (the Relay message a trigger handled, or the
+  first event of the same step), stored in a new `causation` column of `dispatch_events` and sent in the envelope
+  once relay-bus has the field. Published envelopes take the outbox row's id.
 - The home deploy config runs the Release 1 `alarm` process: triage by whoever is on call, then respond (#15).
 
 ### Changed

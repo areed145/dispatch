@@ -13,7 +13,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextvars import ContextVar
 from typing import Any, Protocol
 
 from relay import Envelope, Kind, Registry, Relay, Source, SubjectError, ValidationFailed, matches, new_id
@@ -24,6 +25,25 @@ log = logging.getLogger("dispatch.bus")
 
 Handler = Callable[[Envelope], Awaitable[None]]
 
+# The message being handled, while a handler runs: the cause of the first event it writes (Relay's causation rule).
+_CAUSE: ContextVar[str | None] = ContextVar("dispatch_cause", default=None)
+
+
+@contextlib.contextmanager
+def caused_by(message_id: str | None) -> Iterator[None]:
+    """Events written inside name ``message_id`` as their cause (the first of each step; the rest name that one)."""
+    token = _CAUSE.set(message_id)
+    try:
+        yield
+    finally:
+        _CAUSE.reset(token)
+
+
+def _causation(causation: str | None) -> dict[str, str]:
+    """``causation`` as a keyword, when the installed relay-bus has the field (older ones forbid unknown fields)."""
+    return {"causation": causation} if causation and "causation" in Envelope.model_fields else {}
+
+
 EVENTS_DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_events (
   seq         {serial},
@@ -32,6 +52,7 @@ CREATE TABLE IF NOT EXISTS dispatch_events (
   ref         TEXT NOT NULL,
   entities    TEXT NOT NULL DEFAULT '[]',
   correlation TEXT,
+  causation   TEXT,
   actor       TEXT,
   data        TEXT NOT NULL DEFAULT '{}',
   at          TEXT NOT NULL,
@@ -48,7 +69,16 @@ class Bus(Protocol):
 
     async def start(self) -> None: ...
     async def close(self) -> None: ...
-    async def publish(self, kind: str, data: Any, *, entities: list[str], correlation: str | None) -> None: ...
+    async def publish(
+        self,
+        kind: str,
+        data: Any,
+        *,
+        entities: list[str],
+        correlation: str | None,
+        eid: str | None = None,
+        causation: str | None = None,
+    ) -> None: ...
     async def consume(self, pattern: str, durable: str, handler: Handler) -> None: ...
 
     @property
@@ -74,8 +104,22 @@ class MemoryBus:
     def connected(self) -> bool:
         return True
 
-    async def publish(self, kind: str, data: Any, *, entities: list[str], correlation: str | None) -> None:
-        await self.deliver(Envelope(source=self.source, kind=kind, data=data, entities=entities, correlation=correlation))
+    async def publish(
+        self,
+        kind: str,
+        data: Any,
+        *,
+        entities: list[str],
+        correlation: str | None,
+        eid: str | None = None,
+        causation: str | None = None,
+    ) -> None:
+        env = Envelope(
+            source=self.source, kind=kind, data=data, entities=entities, correlation=correlation, **_causation(causation)
+        )
+        if eid:
+            env.id = eid
+        await self.deliver(env)
 
     async def deliver(self, env: Envelope) -> None:
         """Hand an envelope to every matching consumer, as if it had arrived from Relay."""
@@ -91,8 +135,15 @@ class MemoryBus:
 class RelayBus:
     """A real Relay connection. Consumers are durable, so Dispatch picks up where it left off after a restart."""
 
-    def __init__(self, service: str, site: str, servers: list[str], *, registry_paths: list[str] | None = None,
-                 connect_options: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        service: str,
+        site: str,
+        servers: list[str],
+        *,
+        registry_paths: list[str] | None = None,
+        connect_options: dict[str, Any] | None = None,
+    ) -> None:
         registry = Registry.from_paths(registry_paths) if registry_paths else None
         self.relay = Relay(service, site, servers=servers, registry=registry, connect_options=connect_options)
         self.site = site
@@ -107,8 +158,20 @@ class RelayBus:
     def connected(self) -> bool:
         return bool(self.relay.connected)
 
-    async def publish(self, kind: str, data: Any, *, entities: list[str], correlation: str | None) -> None:
-        await self.relay.publish(kind, data, entities=entities, correlation=correlation)
+    async def publish(
+        self,
+        kind: str,
+        data: Any,
+        *,
+        entities: list[str],
+        correlation: str | None,
+        eid: str | None = None,
+        causation: str | None = None,
+    ) -> None:
+        env = self.relay.envelope(kind, data, entities=entities, correlation=correlation, **_causation(causation))
+        if eid:
+            env.id = eid  # the outbox row's id: a re-send is stored once, and causation can name it
+        await self.relay.publish_envelope(env)
 
     async def consume(self, pattern: str, durable: str, handler: Handler) -> None:
         await self.relay.consume(pattern, durable, handler)
@@ -122,26 +185,64 @@ class Outbox:
         self.bus = bus
         self.domain = domain
         db.script(EVENTS_DDL)
+        if db.dialect == "postgres":  # stores made before causation was recorded
+            db.execute("ALTER TABLE dispatch_events ADD COLUMN IF NOT EXISTS causation TEXT")
+        else:
+            with contextlib.suppress(Exception):  # sqlite has no IF NOT EXISTS here; it fails when the column is there
+                db.execute("ALTER TABLE dispatch_events ADD COLUMN causation TEXT")
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._step: tuple[int, str | None] = (-1, None)  # (transaction, the first event written in it)
 
-    def record(self, event: str, ref: str, data: dict[str, Any], *, entities: list[str] | None = None,
-               correlation: str | None = None, actor: str | None = None) -> str:
+    def _cause(self, eid: str, causation: str | None) -> str | None:
+        """Relay's causation rule. The first event a step writes names the message being handled, if any; the events
+        after it in the same transaction name that first event."""
+        tx, first = self._step
+        if tx != self.db.tx:
+            tx, first = self.db.tx, None
+        self._step = (tx, first or eid)
+        if causation:
+            return causation
+        return first if first else _CAUSE.get()
+
+    def record(
+        self,
+        event: str,
+        ref: str,
+        data: dict[str, Any],
+        *,
+        entities: list[str] | None = None,
+        correlation: str | None = None,
+        actor: str | None = None,
+        eid: str | None = None,
+        causation: str | None = None,
+    ) -> str:
         """Add one event in the caller's transaction. ``event`` is ``<kind>.<event>``, e.g. ``case.opened``."""
         kind = f"{self.domain}.{event}"
         Kind.parse(kind)
-        eid = str(new_id())
+        eid = eid or str(new_id())
         self.db.execute(
-            "INSERT INTO dispatch_events (id, kind, ref, entities, correlation, actor, data, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (eid, kind, ref, dumps(entities or []), correlation, actor, dumps(data), iso(now())),
+            "INSERT INTO dispatch_events (id, kind, ref, entities, correlation, causation, actor, data, at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (eid, kind, ref, dumps(entities or []), correlation, self._cause(eid, causation), actor, dumps(data), iso(now())),
         )
         self._wake.set()
         return eid
 
     def history(self, ref: str) -> list[dict[str, Any]]:
         rows = self.db.query("SELECT * FROM dispatch_events WHERE ref = ? ORDER BY seq", (ref,))
-        return [{"id": r["id"], "kind": r["kind"], "at": r["at"], "actor": r["actor"], "data": loads(r["data"]),
-                 "sent": r["sent"] is not None and r["error"] is None, "error": r["error"]} for r in rows]
+        return [
+            {
+                "id": r["id"],
+                "kind": r["kind"],
+                "at": r["at"],
+                "actor": r["actor"],
+                "data": loads(r["data"]),
+                "sent": r["sent"] is not None and r["error"] is None,
+                "error": r["error"],
+            }
+            for r in rows
+        ]
 
     def unsent(self) -> int:
         row = self.db.one("SELECT COUNT(*) AS n FROM dispatch_events WHERE sent IS NULL")
@@ -153,8 +254,14 @@ class Outbox:
         rows = self.db.query("SELECT * FROM dispatch_events WHERE sent IS NULL ORDER BY seq LIMIT 500")
         for r in rows:
             try:
-                await self.bus.publish(r["kind"], loads(r["data"]), entities=loads(r["entities"]),
-                                       correlation=r["correlation"])
+                await self.bus.publish(
+                    r["kind"],
+                    loads(r["data"]),
+                    entities=loads(r["entities"]),
+                    correlation=r["correlation"],
+                    eid=r["id"],
+                    causation=r["causation"],
+                )
             except (ValidationFailed, SubjectError) as e:  # will never succeed: park it, keep the rest moving
                 log.error("outbox: %s refused by Relay: %s", r["kind"], e)
                 self.db.execute("UPDATE dispatch_events SET sent = ?, error = ? WHERE seq = ?", (iso(now()), str(e), r["seq"]))

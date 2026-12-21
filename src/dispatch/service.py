@@ -15,7 +15,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from relay import Envelope, new_id
 
-from .bus import Bus, Outbox
+from .bus import Bus, Outbox, caused_by
 from .config import Config
 from .db import Database, dumps, iso, loads, now, parse_time
 from .models import Case, CaseState, Priority, Step, Task, TaskState, Triage
@@ -157,7 +157,8 @@ class DispatchService:
 
     def _handler(self, trigger: Trigger) -> Any:
         async def on(env: Envelope) -> None:
-            await trigger.handle(env, self)
+            with caused_by(env.id):  # what the trigger writes names this message as its cause
+                await trigger.handle(env, self)
 
         return on
 

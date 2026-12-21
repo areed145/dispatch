@@ -8,6 +8,13 @@ Subjects are `work.<site>.<kind>.<event>`. Every event carries the case's Lattic
 source event's id, when a trigger started it), so an alert, its case and any command it leads to can be followed
 together.
 
+Every event also carries its causation, the id of the message that directly caused it (Relay's causation rule). The
+first event of a step that handled a message from Relay, such as `work.case.opened` from a Sigint alert or
+`work.case.message` from a clearing alert, names that message. The events after it in the same step, such as the
+first `work.task.created`, name that first event. A step a person or a timer started (a claim, a triage decision, an
+SLA breach) has no message cause, so its first event has none. The envelope's id is the outbox row's id, so a re-send
+is stored once and causation can name it.
+
 | Kind | When |
 |---|---|
 | `work.case.opened` | A case started |

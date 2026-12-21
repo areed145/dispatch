@@ -59,6 +59,7 @@ class Database:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
         self._depth = 0
+        self.tx = 0  # counts outer transactions, so the outbox knows which events were written in one step
 
     def _sql(self, sql: str) -> str:
         return sql.replace("?", "%s") if self.dialect == "postgres" else sql
@@ -76,6 +77,8 @@ class Database:
         with self._lock:
             cur = self._conn.cursor()
             outer = self._depth == 0
+            if outer:
+                self.tx += 1
             if outer and self.dialect == "sqlite":
                 cur.execute("BEGIN")
             self._depth += 1

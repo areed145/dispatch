@@ -62,7 +62,8 @@ def test_triage_over_http() -> None:
             )
         )
         other = asyncio.run(svc.start_case("triage", "Freezer warm again", triage=True))
-        assert [x["id"] for x in c.get("/cases", headers=H, params={"triage": "pending"}).json()] == [other.id, case.id]
+        pending = c.get("/cases", headers=H, params={"triage": "pending"}).json()
+        assert {x["id"] for x in pending} == {other.id, case.id}  # both opened within a millisecond: order not fixed
         assert c.post(f"/cases/{case.id}/accept", headers=H, json={"person": "adam"}).json()["triage"] == "accepted"
         assert c.post(f"/cases/{case.id}/accept", headers=H, json={"person": "adam"}).status_code == 409
         r = c.post(f"/cases/{other.id}/merge", headers=H, json={"by": "adam", "into": case.id})

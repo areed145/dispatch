@@ -185,6 +185,53 @@ async def test_triage_accept_decline_merge() -> None:
     await s.outbox.stop()
 
 
+async def test_events_name_the_message_that_caused_them() -> None:
+    from relay import Envelope, Source
+
+    from dispatch.bus import MemoryBus
+    from dispatch.db import Database
+
+    from .conftest import config
+
+    alerts = {
+        "name": "alerts",
+        "open": "sigint.*.alert.opened",
+        "close": "sigint.*.alert.closed",
+        "process": "alarm",
+        "key": ["data.alert_id"],
+        "title": "{data[summary]}",
+        "triage": True,
+    }
+    alarm = {"close_on": ["cleared"], "steps": [{"name": "triage", "title": "Triage"}, {"name": "respond", "title": "Respond"}]}
+    db = Database("memory")
+    bus = MemoryBus("dispatch", "lake")
+    s = DispatchService(config(processes={"alarm": alarm}, triggers=[alerts]), db, bus)
+    await s.connect()
+
+    def env(kind: str) -> Envelope:
+        return Envelope(source=Source(service="sigint", site="lake"), kind=kind, data={"alert_id": "a1", "summary": "Warm"})
+
+    opened = env("sigint.alert.opened")
+    await bus.deliver(opened)
+    [case] = s.triage_queue()
+    await s.accept(case.id, "adam")
+    closed = env("sigint.alert.closed")
+    await bus.deliver(closed)
+    rows = db.query("SELECT kind, id, causation FROM dispatch_events ORDER BY seq")
+    steps: list[list[dict[str, Any]]] = []
+    for r in rows:  # group the events by the step that wrote them: a step's first event has its own cause
+        if not steps or r["causation"] != steps[-1][0]["id"]:
+            steps.append([r])
+        else:
+            steps[-1].append(r)
+    first = [(step[0]["kind"], step[0]["causation"]) for step in steps]
+    assert first[0] == ("work.case.opened", opened.id)  # the alert caused the case
+    assert ("work.case.triaged", None) in first  # a person's accept has no message cause
+    assert first[-1][1] == closed.id  # the clearing alert caused the close
+    assert all(r["causation"] == step[0]["id"] for step in steps for r in step[1:])
+    await s.outbox.stop()
+
+
 def test_old_stores_gain_the_triage_columns(tmp_path: Any) -> None:
     import sqlite3
 
