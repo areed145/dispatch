@@ -1,4 +1,4 @@
-# Running at home
+# Run at home
 
 Dispatch runs on the lake NUC, beside the Relay hub. A Sigint alert at either house opens a triage case, and the
 case closes when the alert clears. Everything is in `deploy/`:

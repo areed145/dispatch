@@ -27,7 +27,7 @@ Dispatch turns them into work:
 > **Dispatch owns who does what about it, and by when.** **It owns nothing about what things are or how they
 > behave.**
 
-See [Principle and scope](docs/how-it-works/scope.md).
+See [Principle and scope](docs/explanation/scope.md).
 
 ## Part of Ops OS
 
@@ -71,10 +71,11 @@ To join Relay, set `relay.enabled: true` (or `DISPATCH_NATS_URL`), and register 
 
 ## Docs
 
-- [Overview](docs/index.md) · [Getting started](docs/getting-started/index.md) · [Configuration](docs/getting-started/configuration.md)
-- [Principle and scope](docs/how-it-works/scope.md) · [Cases and tasks](docs/how-it-works/cases.md) · [Processes](docs/how-it-works/processes.md) · [Triggers](docs/how-it-works/triggers.md)
-- [HTTP API](docs/reference/api.md) · [MCP server](docs/reference/mcp.md) · [Events on Relay](docs/reference/events.md)
-- [Project status and next steps](docs/project/index.md)
+- **Tutorials:** [Getting started](docs/tutorials/index.md)
+- **How-to guides:** [Run at home](docs/how-to/run-at-home.md) · [Start cases from events](docs/how-to/start-cases-from-events.md) · [Add a process type](docs/how-to/add-a-process-type.md) · [Connect an agent](docs/how-to/connect-an-agent.md)
+- **Reference:** [Configuration](docs/reference/configuration.md) · [HTTP API](docs/reference/api.md) · [MCP server](docs/reference/mcp.md) · [Events on Relay](docs/reference/events.md)
+- **Explanation:** [Principle and scope](docs/explanation/scope.md) · [Cases and tasks](docs/explanation/cases.md) · [Processes](docs/explanation/processes.md) · [Triggers](docs/explanation/triggers.md)
+- **Project:** [Plan](docs/project/plan.md) · [Roadmap](docs/project/roadmap.md) · [Gaps](docs/project/gaps.md)
 
 The styled site is at [areed145.github.io/dispatch](https://areed145.github.io/dispatch/). Run `mkdocs serve` to preview it.
 

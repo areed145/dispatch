@@ -4,7 +4,7 @@ A process type is a plug-in in the ``dispatch.processes`` entry-point group. Dis
 ordered list of steps, where a step's result can close the case early, and named messages (such as "alert cleared")
 close it from outside. ``task`` (one step for a person or a queue) and ``queue_item`` (one triage step in a role's
 queue) are built in. Deployments define their own processes in configuration, never in code. A BPMN process type,
-designed from Fuzer's engine, is the planned second plug-in (see the handover notes in ``docs/project/index.md``).
+designed from Fuzer's engine, is the planned second plug-in (see ``docs/project/roadmap.md``).
 """
 
 from __future__ import annotations

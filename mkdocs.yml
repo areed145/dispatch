@@ -64,25 +64,46 @@ markdown_extensions:
           class: diagram
           format: !!python/name:pymdownx.superfences.fence_code_format
 
+plugins:
+  - search
+  - redirects:
+      redirect_maps:
+        getting-started/index.md: tutorials/index.md
+        getting-started/configuration.md: reference/configuration.md
+        getting-started/home.md: how-to/run-at-home.md
+        how-it-works/index.md: explanation/index.md
+        how-it-works/scope.md: explanation/scope.md
+        how-it-works/cases.md: explanation/cases.md
+        how-it-works/processes.md: explanation/processes.md
+        how-it-works/triggers.md: explanation/triggers.md
+
 nav:
   - Home: index.md
-  - Getting started:
-      - getting-started/index.md
-      - Configuration: getting-started/configuration.md
-      - Running at home: getting-started/home.md
-  - Concepts:
-      - how-it-works/index.md
-      - Principle and scope: how-it-works/scope.md
-      - Cases and tasks: how-it-works/cases.md
-      - Processes: how-it-works/processes.md
-      - Triggers: how-it-works/triggers.md
+  - Tutorials:
+      - tutorials/index.md
+  - How-to guides:
+      - how-to/index.md
+      - Run at home: how-to/run-at-home.md
+      - Start cases from events: how-to/start-cases-from-events.md
+      - Add a process type: how-to/add-a-process-type.md
+      - Connect an agent: how-to/connect-an-agent.md
   - Reference:
       - reference/index.md
+      - Configuration: reference/configuration.md
       - HTTP API: reference/api.md
       - MCP server: reference/mcp.md
       - Events on Relay: reference/events.md
+  - Explanation:
+      - explanation/index.md
+      - Principle and scope: explanation/scope.md
+      - Cases and tasks: explanation/cases.md
+      - Processes: explanation/processes.md
+      - Triggers: explanation/triggers.md
   - Project:
       - project/index.md
+      - Plan: project/plan.md
+      - Roadmap: project/roadmap.md
+      - Gaps: project/gaps.md
 
 validation:
   anchors: warn

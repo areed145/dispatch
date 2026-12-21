@@ -34,11 +34,7 @@ the case's `queue`, or to `default_queue`.
 
 ## Adding a process type
 
-A process type is a class with `start`, `advance`, `message` and `describe`, registered under the
-`dispatch.processes` entry point. The planned second type is BPMN: person, agent and automated steps, gateways,
-timers, messages and called processes, designed from what Fuzer's engine taught and tested against its cases.
-
-```toml
-[project.entry-points."dispatch.processes"]
-bpmn = "dispatch_bpmn:BpmnProcess"
-```
+A process type is a plug-in under the `dispatch.processes` entry-point group; see
+[Add a process type](../how-to/add-a-process-type.md). The planned second type is BPMN: person, agent and automated
+steps, gateways, timers, messages and called processes, designed from what Fuzer's engine taught and tested against
+its cases.
