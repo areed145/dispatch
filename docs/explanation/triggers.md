@@ -1,7 +1,8 @@
 # Triggers
 
-A trigger subscribes to subjects on Relay and starts, updates or closes cases. Each one uses a durable consumer, so a
-Dispatch that was down catches up on what it missed. Trigger types are plug-ins; Dispatch ships `rule`.
+A trigger subscribes to subjects on Relay and starts, updates or closes cases. Each one reads its open and close
+patterns through one durable consumer, `dispatch-<trigger>`, so a Dispatch that was down catches up on what it missed,
+and it handles them one at a time in the order Relay stored them. Trigger types are plug-ins; Dispatch ships `rule`.
 
 ## The `rule` type
 
@@ -19,6 +20,8 @@ triggers:
     when: {data.class: alarm}            # optional: only events whose fields match (a list means any of them)
     triage: true                         # optional: the case starts in triage
     feedback: data.alert_id              # optional: the source's own id for it, sent back with the triage decision
+    member: data.alert_id                # optional: names one alert in its open and its close (default: feedback)
+    hold: 15m                            # optional: how long a close that beat its open waits for it
 ```
 
 **Filters.** `when` maps envelope paths to the value they must have. Sigint marks each alert's class (`alarm`,
@@ -31,6 +34,17 @@ event's kind and id, and the `feedback` ref) so the decision can be sent back to
 **Deduplication.** The key is built from envelope fields (`kind`, `site`, `entities`, `data.<path>`). The default,
 `[entities, kind]`, makes ten alerts on one compressor one case with ten occurrences. `[data.alert_id]` makes one
 case per alert. A close event finds its case by the same key, computed with the open pattern's kind.
+
+**One ordered life per case.** A case holds the set of its alerts (`data._alerts`, each `open` or `cleared`, named by
+`member`): the one that opened it, each repeat on its key, and every alert of a case merged into it. A close marks its
+alert cleared and sends the process the `message` only when no alert of the case is still open, never on the first
+close. A merged alert's close finds the case it was merged into. With neither `member` nor `feedback`, every event on a
+key is the same alert, so the first close clears the case.
+
+Because one consumer reads both patterns in order, a backlog (a site reconnecting, a restart, a replay) can't hand
+Dispatch an alert's close before its open. A close that still comes first, with no case to clear, is held for `hold`;
+if its open arrives in that time, the case opens and clears at once. `work.<site>.case.closed` lists the case's alerts
+and their state, so a person who closes it by hand records which were still open.
 
 **Titles** use Python format syntax over `kind`, `site`, `entities` and `data`; a missing field shows as `?`.
 

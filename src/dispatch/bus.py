@@ -93,6 +93,7 @@ class MemoryBus:
         self.site = site
         self.published: list[Envelope] = []
         self._consumers: list[tuple[str, Handler]] = []
+        self.durables: list[str] = []
 
     async def start(self) -> None:
         return None
@@ -130,6 +131,7 @@ class MemoryBus:
 
     async def consume(self, pattern: str, durable: str, handler: Handler) -> None:
         self._consumers.append((pattern, handler))
+        self.durables.append(durable)
 
 
 class RelayBus:
