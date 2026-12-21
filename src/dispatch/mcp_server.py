@@ -16,6 +16,7 @@ from .service import DispatchService
 INSTRUCTIONS = """Dispatch is the work system: cases (one per thing that needs handling) made of tasks (steps for a
 person, a role's queue or an agent), each with an SLA. Typical flow: list_processes -> my_work for a person or
 'agent:<name>' -> get_case for context -> claim_task -> complete_task with a result that fits the task's form.
+Cases opened by alerts start in triage (triage_queue); a person accepts, declines or merges them, never an agent.
 Dispatch decides who does what and by when; it never acts on equipment (that is Helm) or judges data (Sigint)."""
 
 
@@ -30,12 +31,19 @@ def build_server(svc: DispatchService) -> Any:
         return [p.describe() for p in svc.processes.all()]
 
     @mcp.tool
-    async def start_case(process: str, title: str, entities: list[str] | None = None,
-                         data: dict[str, Any] | None = None, priority: str = "normal",
-                         queue: str | None = None, actor: str = "agent") -> dict[str, Any]:
+    async def start_case(
+        process: str,
+        title: str,
+        entities: list[str] | None = None,
+        data: dict[str, Any] | None = None,
+        priority: str = "normal",
+        queue: str | None = None,
+        actor: str = "agent",
+    ) -> dict[str, Any]:
         """Start a case. entities are Lattice ids; priority is low, normal, high or urgent."""
-        c = await svc.start_case(process, title, entities=entities, data=data, priority=Priority(priority),
-                                 queue=queue, actor=actor)
+        c = await svc.start_case(
+            process, title, entities=entities, data=data, priority=Priority(priority), queue=queue, actor=actor
+        )
         return svc.case_detail(c.id)
 
     @mcp.tool
@@ -62,6 +70,26 @@ def build_server(svc: DispatchService) -> Any:
     async def complete_task(task_id: str, by: str, result: dict[str, Any] | None = None) -> dict[str, Any]:
         """Finish a task. result must fit the task's form; {"close": "<outcome>"} closes the case early."""
         return await svc.complete(task_id, by, result)
+
+    @mcp.tool
+    def triage_queue() -> list[dict[str, Any]]:
+        """Open cases waiting in triage (accept, decline or merge), oldest first."""
+        return [c.model_dump(mode="json") for c in svc.triage_queue()]
+
+    @mcp.tool
+    async def accept_case(case_id: str, person: str) -> dict[str, Any]:
+        """Take a case out of triage for a person. Agents propose; a person accepts."""
+        return await svc.accept(case_id, person)
+
+    @mcp.tool
+    async def decline_case(case_id: str, person: str, reason: str = "") -> dict[str, Any]:
+        """Close a case in triage as not a real problem; its source learns it was a false alarm."""
+        return await svc.decline(case_id, person, reason)
+
+    @mcp.tool
+    async def merge_case(case_id: str, into: str, person: str) -> dict[str, Any]:
+        """Close a case in triage into another open case about the same problem."""
+        return await svc.merge(case_id, into, person)
 
     @mcp.tool
     async def send_message(case_id: str, name: str, data: dict[str, Any] | None = None) -> dict[str, Any]:

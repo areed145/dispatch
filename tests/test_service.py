@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import Any
 
 import pytest
 
@@ -86,3 +87,122 @@ async def test_unknown_process(svc: DispatchService) -> None:
     with pytest.raises(LookupError, match="no process"):
         await svc.start_case("nope", "x")
     assert svc.cases(state=CaseState.OPEN) == []
+
+
+async def test_triage_accept_decline_merge() -> None:
+    from dispatch.bus import MemoryBus
+    from dispatch.db import Database
+    from dispatch.models import Triage
+
+    from .conftest import config
+
+    alerts = {
+        "name": "alerts",
+        "open": "sigint.*.alert.opened",
+        "close": "sigint.*.alert.closed",
+        "process": "alarm",
+        "key": ["data.alert_id"],
+        "title": "{data[summary]}",
+        "triage": True,
+        "when": {"data.class": "alarm"},
+        "feedback": "data.alert_id",
+        "priority": {"field": "data.priority", "map": {"high": "high", "urgent": "urgent"}},
+    }
+    alarm = {
+        "close_on": ["cleared"],
+        "steps": [{"name": "triage", "title": "Triage", "role": "ops", "sla": "15m"}, {"name": "respond", "title": "Respond"}],
+    }
+    bus = MemoryBus("dispatch", "lake")
+    s = DispatchService(config(processes={"alarm": alarm}, triggers=[alerts]), Database("memory"), bus)
+    await s.connect()
+    from relay import Envelope, Source
+
+    def alert(n: int, cls: str = "alarm") -> Envelope:
+        return Envelope(
+            source=Source(service="sigint", site="lake"),
+            kind="sigint.alert.opened",
+            entities=["ent_FREEZER"],
+            data={
+                "alert_id": f"a{n}",
+                "monitor": "freezer-warm",
+                "severity": "warning",
+                "class": cls,
+                "priority": "high",
+                "summary": "Lake freezer is warm",
+            },
+        )
+
+    await bus.deliver(alert(0, cls="event"))  # not an alarm: no case
+    assert s.cases() == []
+    first = alert(1)
+    await bus.deliver(first)
+    [case] = s.triage_queue()
+    assert case.triage is Triage.PENDING and case.priority is Priority.HIGH and case.title == "Lake freezer is warm"
+    assert case.correlation == first.id and case.data["_source"]["ref"] == "a1"
+    [triage_task] = s.work_for("adam")
+    assert triage_task.step == "triage" and triage_task.due is not None
+
+    with pytest.raises(WorkError, match="person's decision"):
+        await s.accept(case.id, "agent:seer")
+    detail = await s.accept(case.id, "adam")
+    assert detail["triage"] == "accepted" and detail["accepted"] is not None
+    respond = next(t for t in detail["tasks"] if t["step"] == "respond")
+    assert respond["assignee"] == "adam" and respond["state"] == "ready"
+    with pytest.raises(WorkError, match="not in triage"):
+        await s.decline(case.id, "adam")
+
+    # A second alert on the same freezer: merged into the first, and Sigint learns it was consequential.
+    await bus.deliver(alert(2))
+    second = next(c for c in s.triage_queue())
+    merged = await s.merge(second.id, case.id, "adam")
+    assert merged["state"] == "cancelled" and merged["outcome"] == f"merged into {case.id}"
+    assert s.case(case.id).occurrences == 2
+
+    # A third, declined: a false alarm.
+    await bus.deliver(alert(3))
+    third = s.triage_queue()[0]
+    declined = await s.decline(third.id, "adam", "door was open for a delivery")
+    assert declined["state"] == "cancelled" and declined["outcome"] == "declined"
+    await s.outbox.flush()
+    triaged = [e for e in bus.published if e.kind == "work.case.triaged"]
+    assert [(e.data["decision"], e.data["label"], e.data["source"]["ref"]) for e in triaged] == [
+        ("accepted", "true", "a1"),
+        ("merged", "consequential", "a2"),
+        ("declined", "false", "a3"),
+    ]
+    assert all(e.correlation for e in triaged) and triaged[0].correlation == first.id
+
+    # The alert clears: the live case closes.
+    await bus.deliver(
+        Envelope(
+            source=Source(service="sigint", site="lake"),
+            kind="sigint.alert.closed",
+            entities=["ent_FREEZER"],
+            data={"alert_id": "a1"},
+        )
+    )
+    assert s.case(case.id).state is CaseState.CLOSED and s.case(case.id).outcome == "cleared"
+    await s.outbox.stop()
+
+
+def test_old_stores_gain_the_triage_columns(tmp_path: Any) -> None:
+    import sqlite3
+
+    from dispatch.bus import MemoryBus
+    from dispatch.db import Database
+
+    from .conftest import config
+
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute(
+        "CREATE TABLE dispatch_cases (id TEXT PRIMARY KEY, process TEXT NOT NULL, title TEXT NOT NULL, "
+        "state TEXT NOT NULL, priority TEXT NOT NULL, site TEXT NOT NULL, entities TEXT NOT NULL, "
+        "data TEXT NOT NULL, key TEXT, correlation TEXT, due TEXT, outcome TEXT, "
+        "occurrences INTEGER NOT NULL DEFAULT 1, opened TEXT NOT NULL, closed TEXT)"
+    )
+    con.commit()
+    con.close()
+    db = Database(f"sqlite:///{path}")
+    DispatchService(config(), db, MemoryBus("dispatch", "lake"))
+    assert {"triage", "accepted"} <= {r["name"] for r in db.query("PRAGMA table_info(dispatch_cases)")}

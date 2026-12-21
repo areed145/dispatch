@@ -16,7 +16,17 @@ triggers:
     key: [data.alert_id]                 # default: [entities, kind]
     title: "Triage {data[monitor]} ({data[severity]})"
     priority: {field: data.severity, map: {critical: urgent, warning: high}, default: normal}
+    when: {data.class: alarm}            # optional: only events whose fields match (a list means any of them)
+    triage: true                         # optional: the case starts in triage
+    feedback: data.alert_id              # optional: the source's own id for it, sent back with the triage decision
 ```
+
+**Filters.** `when` maps envelope paths to the value they must have. Sigint marks each alert's class (`alarm`,
+`alert` or `event`); only alarms need a response, so only they open cases.
+
+**Triage.** With `triage: true` the case waits for a person to accept, decline or merge it; see
+[Cases and tasks](cases.md#triage). The trigger keeps what started it on the case (`data._source`: the trigger, the
+event's kind and id, and the `feedback` ref) so the decision can be sent back to the source as a label.
 
 **Deduplication.** The key is built from envelope fields (`kind`, `site`, `entities`, `data.<path>`). The default,
 `[entities, kind]`, makes ten alerts on one compressor one case with ten occurrences. `[data.alert_id]` makes one

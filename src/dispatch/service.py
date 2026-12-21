@@ -18,7 +18,7 @@ from relay import Envelope, new_id
 from .bus import Bus, Outbox
 from .config import Config
 from .db import Database, dumps, iso, loads, now, parse_time
-from .models import Case, CaseState, Priority, Step, Task, TaskState
+from .models import Case, CaseState, Priority, Step, Task, TaskState, Triage
 from .processes import Outcome, Processes
 from .settings import parse_duration
 from .triggers import Trigger, build
@@ -41,7 +41,9 @@ CREATE TABLE IF NOT EXISTS dispatch_cases (
   outcome     TEXT,
   occurrences INTEGER NOT NULL DEFAULT 1,
   opened      TEXT NOT NULL,
-  closed      TEXT
+  closed      TEXT,
+  triage      TEXT,
+  accepted    TEXT
 );
 CREATE INDEX IF NOT EXISTS dispatch_cases_key ON dispatch_cases (key, state);
 CREATE TABLE IF NOT EXISTS dispatch_tasks (
@@ -64,24 +66,67 @@ CREATE TABLE IF NOT EXISTS dispatch_tasks (
 CREATE INDEX IF NOT EXISTS dispatch_tasks_open ON dispatch_tasks (state, queue, assignee)
 """
 
+# Columns added after the first release, for stores made before them.
+ADDED_COLUMNS = [("dispatch_cases", "triage", "TEXT"), ("dispatch_cases", "accepted", "TEXT")]
+
+# The label a triage decision gives the source that raised the case.
+LABELS = {"accepted": "true", "declined": "false", "merged": "consequential"}
+
+
+def migrate(db: Database) -> None:
+    """Add the columns newer releases need to a store made by an older one."""
+    for table, column, kind in ADDED_COLUMNS:
+        if db.dialect == "postgres":
+            db.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {kind}")
+            continue
+        have = {r["name"] for r in db.query(f"PRAGMA table_info({table})")}
+        if column not in have:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+
 
 class WorkError(ValueError):
     """A request that can't be done as asked: a claimed task, a closed case, a form that doesn't fit."""
 
 
 def _case(r: dict[str, Any]) -> Case:
-    return Case(id=r["id"], process=r["process"], title=r["title"], state=CaseState(r["state"]),
-                priority=Priority(r["priority"]), site=r["site"], entities=loads(r["entities"]), data=loads(r["data"]),
-                key=r["key"], correlation=r["correlation"], due=parse_time(r["due"]), outcome=r["outcome"],
-                occurrences=int(r["occurrences"]), opened=parse_time(r["opened"]) or now(), closed=parse_time(r["closed"]))
+    return Case(
+        id=r["id"],
+        process=r["process"],
+        title=r["title"],
+        state=CaseState(r["state"]),
+        priority=Priority(r["priority"]),
+        site=r["site"],
+        entities=loads(r["entities"]),
+        data=loads(r["data"]),
+        key=r["key"],
+        correlation=r["correlation"],
+        due=parse_time(r["due"]),
+        outcome=r["outcome"],
+        occurrences=int(r["occurrences"]),
+        triage=Triage(r["triage"]) if r.get("triage") else None,
+        accepted=parse_time(r.get("accepted")),
+        opened=parse_time(r["opened"]) or now(),
+        closed=parse_time(r["closed"]),
+    )
 
 
 def _task(r: dict[str, Any]) -> Task:
-    return Task(id=r["id"], case_id=r["case_id"], step=r["step"], title=r["title"], state=TaskState(r["state"]),
-                queue=r["queue"], assignee=r["assignee"], priority=Priority(r["priority"]),
-                form=loads(r["form"]) if r["form"] else None, result=loads(r["result"]) if r["result"] else None,
-                due=parse_time(r["due"]), escalated=bool(r["escalated"]), created=parse_time(r["created"]) or now(),
-                updated=parse_time(r["updated"]) or now())
+    return Task(
+        id=r["id"],
+        case_id=r["case_id"],
+        step=r["step"],
+        title=r["title"],
+        state=TaskState(r["state"]),
+        queue=r["queue"],
+        assignee=r["assignee"],
+        priority=Priority(r["priority"]),
+        form=loads(r["form"]) if r["form"] else None,
+        result=loads(r["result"]) if r["result"] else None,
+        due=parse_time(r["due"]),
+        escalated=bool(r["escalated"]),
+        created=parse_time(r["created"]) or now(),
+        updated=parse_time(r["updated"]) or now(),
+    )
 
 
 class DispatchService:
@@ -90,6 +135,7 @@ class DispatchService:
         self.db = db
         self.bus = bus
         db.script(DDL)
+        migrate(db)
         self.outbox = Outbox(db, bus, domain="work")
         self.processes = Processes(cfg.processes)
         self.triggers: list[Trigger] = [build(t) for t in cfg.triggers]
@@ -112,6 +158,7 @@ class DispatchService:
     def _handler(self, trigger: Trigger) -> Any:
         async def on(env: Envelope) -> None:
             await trigger.handle(env, self)
+
         return on
 
     async def _sweeper(self) -> None:
@@ -133,9 +180,14 @@ class DispatchService:
         await self.bus.close()
 
     def info(self) -> dict[str, Any]:
-        return {"site": self.cfg.site, "relay": self.cfg.relay.enabled, "connected": self.bus.connected,
-                "unsent_events": self.outbox.unsent(), "processes": [p.name for p in self.processes.all()],
-                "triggers": [t.name for t in self.triggers]}
+        return {
+            "site": self.cfg.site,
+            "relay": self.cfg.relay.enabled,
+            "connected": self.bus.connected,
+            "unsent_events": self.outbox.unsent(),
+            "processes": [p.name for p in self.processes.all()],
+            "triggers": [t.name for t in self.triggers],
+        }
 
     # -- reads -----------------------------------------------------------------------------------------------
     def case(self, case_id: str) -> Case:
@@ -154,13 +206,25 @@ class DispatchService:
         c = self.case(case_id)
         rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (c.id,))
         tasks = [_task(r) for r in rows]
-        return c.model_dump(mode="json") | {"tasks": [t.model_dump(mode="json") for t in tasks],
-                                            "history": self.outbox.history(c.id)}
+        return c.model_dump(mode="json") | {
+            "tasks": [t.model_dump(mode="json") for t in tasks],
+            "history": self.outbox.history(c.id),
+        }
 
-    def cases(self, *, state: CaseState | None = None, process: str | None = None, entity: str | None = None,
-              limit: int = 100) -> list[Case]:
+    def cases(
+        self,
+        *,
+        state: CaseState | None = None,
+        process: str | None = None,
+        entity: str | None = None,
+        limit: int = 100,
+        triage: Triage | None = None,
+    ) -> list[Case]:
         sql = "SELECT * FROM dispatch_cases WHERE 1=1"
         args: list[Any] = []
+        if triage:
+            sql += " AND triage = ?"
+            args.append(triage.value)
         if state:
             sql += " AND state = ?"
             args.append(state.value)
@@ -191,47 +255,97 @@ class DispatchService:
         marks = ",".join("?" for _ in queues)
         rows = self.db.query(
             f"SELECT * FROM dispatch_tasks WHERE (assignee = ? AND state IN ('ready', 'claimed')) "
-            f"OR (assignee IS NULL AND state = 'ready' AND queue IN ({marks}))", (person, *queues))
+            f"OR (assignee IS NULL AND state = 'ready' AND queue IN ({marks}))",
+            (person, *queues),
+        )
         tasks = [_task(r) for r in rows]
         far = datetime.max.replace(tzinfo=now().tzinfo)
         return sorted(tasks, key=lambda t: (not t.escalated, t.priority.rank, t.due or far, t.created))
 
     def queues(self) -> list[dict[str, Any]]:
-        rows = self.db.query("SELECT queue, COUNT(*) AS n, SUM(escalated) AS escalated FROM dispatch_tasks "
-                             "WHERE state = 'ready' AND assignee IS NULL GROUP BY queue ORDER BY queue")
+        rows = self.db.query(
+            "SELECT queue, COUNT(*) AS n, SUM(escalated) AS escalated FROM dispatch_tasks "
+            "WHERE state = 'ready' AND assignee IS NULL GROUP BY queue ORDER BY queue"
+        )
         return [{"queue": r["queue"], "waiting": int(r["n"]), "escalated": int(r["escalated"] or 0)} for r in rows]
 
     # -- changes ---------------------------------------------------------------------------------------------
-    async def start_case(self, process: str, title: str, *, entities: list[str] | None = None,
-                         data: dict[str, Any] | None = None, priority: Priority = Priority.NORMAL,
-                         key: str | None = None, queue: str | None = None, assignee: str | None = None,
-                         correlation: str | None = None, actor: str = "api") -> Case:
-        """Start a case. With a ``key`` that matches an open case, that case is returned and counted again instead."""
+    async def start_case(
+        self,
+        process: str,
+        title: str,
+        *,
+        entities: list[str] | None = None,
+        data: dict[str, Any] | None = None,
+        priority: Priority = Priority.NORMAL,
+        key: str | None = None,
+        queue: str | None = None,
+        assignee: str | None = None,
+        correlation: str | None = None,
+        actor: str = "api",
+        triage: bool = False,
+        source: dict[str, Any] | None = None,
+    ) -> Case:
+        """Start a case. With a ``key`` that matches an open case, that case is returned and counted again instead.
+
+        ``triage`` starts it in triage, waiting for someone to accept, decline or merge it. ``source`` records what
+        started it (a trigger's event), so a triage decision can be sent back."""
         proc = self.processes.get(process)
         with self.db.transaction():
             if key and (existing := self.open_case_by_key(key)):
                 self.db.execute("UPDATE dispatch_cases SET occurrences = occurrences + 1 WHERE id = ?", (existing.id,))
-                self.outbox.record("case.repeated", existing.id,
-                                   {"case_id": existing.id, "occurrences": existing.occurrences + 1},
-                                   entities=existing.entities, correlation=existing.correlation, actor=actor)
+                self.outbox.record(
+                    "case.repeated",
+                    existing.id,
+                    {"case_id": existing.id, "occurrences": existing.occurrences + 1},
+                    entities=existing.entities,
+                    correlation=existing.correlation,
+                    actor=actor,
+                )
                 return self.case(existing.id)
             t = now()
-            case = Case(id=f"case_{new_id()}", process=proc.name, title=title, priority=priority, site=self.cfg.site,
-                        entities=list(entities or []), data=dict(data or {}), key=key,
-                        correlation=correlation, opened=t)
+            case = Case(
+                id=f"case_{new_id()}",
+                process=proc.name,
+                title=title,
+                priority=priority,
+                site=self.cfg.site,
+                entities=list(entities or []),
+                data=dict(data or {}),
+                key=key,
+                correlation=correlation,
+                opened=t,
+                triage=Triage.PENDING if triage else None,
+            )
+            if source:
+                case.data["_source"] = source
             if queue:
                 case.data.setdefault("queue", queue)
             if assignee:
                 case.data.setdefault("assignee", assignee)
             self.db.execute(
                 "INSERT INTO dispatch_cases (id, process, title, state, priority, site, entities, data, key, correlation, "
-                "opened) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (case.id, case.process, case.title, case.state.value, case.priority.value, case.site,
-                 dumps(case.entities), dumps(case.data), key, case.correlation or case.id, iso(t)))
+                "opened, triage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    case.id,
+                    case.process,
+                    case.title,
+                    case.state.value,
+                    case.priority.value,
+                    case.site,
+                    dumps(case.entities),
+                    dumps(case.data),
+                    key,
+                    case.correlation or case.id,
+                    iso(t),
+                    case.triage.value if case.triage else None,
+                ),
+            )
             case.correlation = case.correlation or case.id
-            self.outbox.record("case.opened", case.id, {"case_id": case.id, "process": case.process, "title": title,
-                                                        "priority": priority.value}, entities=case.entities,
-                               correlation=case.correlation, actor=actor)
+            opened: dict[str, Any] = {"case_id": case.id, "process": case.process, "title": title, "priority": priority.value}
+            if case.triage:
+                opened["triage"] = case.triage.value
+            self.outbox.record("case.opened", case.id, opened, entities=case.entities, correlation=case.correlation, actor=actor)
             self._apply(case, proc.start(case), actor)
         return self.case(case.id)
 
@@ -245,35 +359,83 @@ class DispatchService:
     def _open_task(self, case: Case, step: Step, actor: str) -> Task:
         t = now()
         assignee = step.person or (None if (step.role or step.agent) else case.data.get("assignee"))
-        queue = (step.role or (f"agent:{step.agent}" if step.agent else None) or case.data.get("queue")
-                 or self.cfg.default_queue)
+        queue = step.role or (f"agent:{step.agent}" if step.agent else None) or case.data.get("queue") or self.cfg.default_queue
         due = t + parse_duration(step.sla) if step.sla else None
-        task = Task(id=f"task_{new_id()}", case_id=case.id, step=step.name, title=step.title or step.name, queue=queue,
-                    assignee=assignee, priority=case.priority, form=step.form, due=due, created=t, updated=t)
+        task = Task(
+            id=f"task_{new_id()}",
+            case_id=case.id,
+            step=step.name,
+            title=step.title or step.name,
+            queue=queue,
+            assignee=assignee,
+            priority=case.priority,
+            form=step.form,
+            due=due,
+            created=t,
+            updated=t,
+        )
         self.db.execute(
             "INSERT INTO dispatch_tasks (id, case_id, step, title, state, queue, assignee, priority, form, due, escalate_to, "
             "created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (task.id, case.id, task.step, task.title, task.state.value, queue, assignee, task.priority.value,
-             dumps(step.form) if step.form else None, iso(due), step.escalate_to, iso(t), iso(t)))
-        self.outbox.record("task.created", case.id, {"case_id": case.id, "task_id": task.id, "step": step.name,
-                                                     "queue": queue, "assignee": assignee, "due": iso(due)},
-                           entities=case.entities, correlation=case.correlation, actor=actor)
+            (
+                task.id,
+                case.id,
+                task.step,
+                task.title,
+                task.state.value,
+                queue,
+                assignee,
+                task.priority.value,
+                dumps(step.form) if step.form else None,
+                iso(due),
+                step.escalate_to,
+                iso(t),
+                iso(t),
+            ),
+        )
+        self.outbox.record(
+            "task.created",
+            case.id,
+            {
+                "case_id": case.id,
+                "task_id": task.id,
+                "step": step.name,
+                "queue": queue,
+                "assignee": assignee,
+                "due": iso(due),
+                "title": case.title,
+                "priority": case.priority.value,
+            },
+            entities=case.entities,
+            correlation=case.correlation,
+            actor=actor,
+        )
         return task
 
     def _refresh_due(self, case_id: str) -> None:
-        r = self.db.one("SELECT MIN(due) AS due FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed')",
-                        (case_id,))
+        r = self.db.one(
+            "SELECT MIN(due) AS due FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed')", (case_id,)
+        )
         self.db.execute("UPDATE dispatch_cases SET due = ? WHERE id = ?", (r["due"] if r else None, case_id))
 
     def _close(self, case: Case, outcome: str, state: CaseState, actor: str) -> None:
         t = now()
-        self.db.execute("UPDATE dispatch_tasks SET state = 'cancelled', updated = ? WHERE case_id = ? "
-                        "AND state IN ('ready', 'claimed')", (iso(t), case.id))
-        self.db.execute("UPDATE dispatch_cases SET state = ?, outcome = ?, closed = ?, due = NULL WHERE id = ?",
-                        (state.value, outcome, iso(t), case.id))
-        self.outbox.record("case.closed" if state is CaseState.CLOSED else "case.cancelled", case.id,
-                           {"case_id": case.id, "outcome": outcome}, entities=case.entities,
-                           correlation=case.correlation, actor=actor)
+        self.db.execute(
+            "UPDATE dispatch_tasks SET state = 'cancelled', updated = ? WHERE case_id = ? AND state IN ('ready', 'claimed')",
+            (iso(t), case.id),
+        )
+        self.db.execute(
+            "UPDATE dispatch_cases SET state = ?, outcome = ?, closed = ?, due = NULL WHERE id = ?",
+            (state.value, outcome, iso(t), case.id),
+        )
+        self.outbox.record(
+            "case.closed" if state is CaseState.CLOSED else "case.cancelled",
+            case.id,
+            {"case_id": case.id, "outcome": outcome},
+            entities=case.entities,
+            correlation=case.correlation,
+            actor=actor,
+        )
 
     def _open_task_or_fail(self, task_id: str) -> tuple[Task, Case]:
         task = self.task(task_id)
@@ -283,16 +445,24 @@ class DispatchService:
         return task, case
 
     def _event(self, name: str, task: Task, case: Case, actor: str, **data: Any) -> None:
-        self.outbox.record(f"task.{name}", case.id, {"case_id": case.id, "task_id": task.id, **data},
-                           entities=case.entities, correlation=case.correlation, actor=actor)
+        self.outbox.record(
+            f"task.{name}",
+            case.id,
+            {"case_id": case.id, "task_id": task.id, **data},
+            entities=case.entities,
+            correlation=case.correlation,
+            actor=actor,
+        )
 
     async def claim(self, task_id: str, person: str) -> Task:
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
             if task.state is TaskState.CLAIMED and task.assignee != person:
                 raise WorkError(f"task {task_id} is claimed by {task.assignee}")
-            self.db.execute("UPDATE dispatch_tasks SET state = 'claimed', assignee = ?, updated = ? WHERE id = ?",
-                            (person, iso(now()), task_id))
+            self.db.execute(
+                "UPDATE dispatch_tasks SET state = 'claimed', assignee = ?, updated = ? WHERE id = ?",
+                (person, iso(now()), task_id),
+            )
             self._event("claimed", task, case, person, assignee=person)
         return self.task(task_id)
 
@@ -301,21 +471,25 @@ class DispatchService:
             task, case = self._open_task_or_fail(task_id)
             if task.assignee not in (person, None):
                 raise WorkError(f"task {task_id} is {task.assignee}'s to release")
-            self.db.execute("UPDATE dispatch_tasks SET state = 'ready', assignee = NULL, updated = ? WHERE id = ?",
-                            (iso(now()), task_id))
+            self.db.execute(
+                "UPDATE dispatch_tasks SET state = 'ready', assignee = NULL, updated = ? WHERE id = ?", (iso(now()), task_id)
+            )
             self._event("released", task, case, person)
         return self.task(task_id)
 
-    async def handoff(self, task_id: str, by: str, *, person: str | None = None, queue: str | None = None,
-                      agent: str | None = None) -> Task:
+    async def handoff(
+        self, task_id: str, by: str, *, person: str | None = None, queue: str | None = None, agent: str | None = None
+    ) -> Task:
         """Give a task to a person, a role's queue or an agent (exactly one)."""
         if sum(x is not None for x in (person, queue, agent)) != 1:
             raise WorkError("hand off to exactly one of person, queue or agent")
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
             new_queue = queue or (f"agent:{agent}" if agent else task.queue)
-            self.db.execute("UPDATE dispatch_tasks SET state = 'ready', assignee = ?, queue = ?, updated = ? WHERE id = ?",
-                            (person, new_queue, iso(now()), task_id))
+            self.db.execute(
+                "UPDATE dispatch_tasks SET state = 'ready', assignee = ?, queue = ?, updated = ? WHERE id = ?",
+                (person, new_queue, iso(now()), task_id),
+            )
             self._event("handed_off", task, case, by, to_person=person, to_queue=new_queue)
         return self.task(task_id)
 
@@ -328,8 +502,11 @@ class DispatchService:
                 errors = sorted(e.message for e in Draft202012Validator(task.form).iter_errors(result))
                 if errors:
                     raise WorkError("the result doesn't fit the task's form: " + "; ".join(errors))
-            self.db.execute("UPDATE dispatch_tasks SET state = 'done', assignee = COALESCE(assignee, ?), result = ?, "
-                            "updated = ? WHERE id = ?", (by, dumps(result), iso(now()), task_id))
+            self.db.execute(
+                "UPDATE dispatch_tasks SET state = 'done', assignee = COALESCE(assignee, ?), result = ?, "
+                "updated = ? WHERE id = ?",
+                (by, dumps(result), iso(now()), task_id),
+            )
             self._event("completed", task, case, by, step=task.step, result=result)
             self._apply(case, self.processes.get(case.process).advance(case, task, result), by)
         return self.case_detail(case.id)
@@ -341,36 +518,149 @@ class DispatchService:
             case = self.case(case_id)
             if case.state is not CaseState.OPEN:
                 raise WorkError(f"case {case_id} is {case.state.value}")
-            self.outbox.record("case.message", case.id, {"case_id": case.id, "message": name, "data": data},
-                               entities=case.entities, correlation=case.correlation, actor=actor)
+            self.outbox.record(
+                "case.message",
+                case.id,
+                {"case_id": case.id, "message": name, "data": data},
+                entities=case.entities,
+                correlation=case.correlation,
+                actor=actor,
+            )
             self._apply(case, self.processes.get(case.process).message(case, name, data), actor)
         return self.case_detail(case.id)
 
-    async def update_case(self, case_id: str, actor: str, *, priority: Priority | None = None,
-                          close: str | None = None, cancel: str | None = None) -> dict[str, Any]:
+    async def update_case(
+        self, case_id: str, actor: str, *, priority: Priority | None = None, close: str | None = None, cancel: str | None = None
+    ) -> dict[str, Any]:
         with self.db.transaction():
             case = self.case(case_id)
             if case.state is not CaseState.OPEN:
                 raise WorkError(f"case {case_id} is {case.state.value}")
             if priority is not None:
                 self.db.execute("UPDATE dispatch_cases SET priority = ? WHERE id = ?", (priority.value, case_id))
-                self.db.execute("UPDATE dispatch_tasks SET priority = ? WHERE case_id = ? AND state IN ('ready', 'claimed')",
-                                (priority.value, case_id))
-                self.outbox.record("case.updated", case.id, {"case_id": case.id, "priority": priority.value},
-                                   entities=case.entities, correlation=case.correlation, actor=actor)
+                self.db.execute(
+                    "UPDATE dispatch_tasks SET priority = ? WHERE case_id = ? AND state IN ('ready', 'claimed')",
+                    (priority.value, case_id),
+                )
+                self.outbox.record(
+                    "case.updated",
+                    case.id,
+                    {"case_id": case.id, "priority": priority.value},
+                    entities=case.entities,
+                    correlation=case.correlation,
+                    actor=actor,
+                )
             if close is not None:
                 self._close(case, close, CaseState.CLOSED, actor)
             elif cancel is not None:
                 self._close(case, cancel, CaseState.CANCELLED, actor)
         return self.case_detail(case_id)
 
+    # -- triage ----------------------------------------------------------------------------------------------
+    def _in_triage(self, case_id: str, by: str) -> Case:
+        if by.startswith("agent:"):  # autonomy is earned per decision type (Release 2); until then a person triages
+            raise WorkError("triage is a person's decision: an agent can suggest it, not make it")
+        case = self.case(case_id)
+        if case.state is not CaseState.OPEN:
+            raise WorkError(f"case {case_id} is {case.state.value}")
+        if case.triage is not Triage.PENDING:
+            raise WorkError(f"case {case_id} is not in triage" + (f" ({case.triage.value})" if case.triage else ""))
+        return case
+
+    def _triaged(self, case: Case, decision: Triage, by: str, **extra: Any) -> None:
+        """Say so on Relay, with the label the source should learn from and what the source called it."""
+        source = case.data.get("_source") or {}
+        self.outbox.record(
+            "case.triaged",
+            case.id,
+            {
+                "case_id": case.id,
+                "decision": decision.value,
+                "by": by,
+                "label": LABELS[decision.value],
+                "source": source,
+                **extra,
+            },
+            entities=case.entities,
+            correlation=case.correlation,
+            actor=by,
+        )
+
+    async def accept(self, case_id: str, by: str) -> dict[str, Any]:
+        """Take a case out of triage: it goes live, the clock to respond starts now, and the triage task is done."""
+        with self.db.transaction():
+            case = self._in_triage(case_id, by)
+            t = now()
+            self.db.execute(
+                "UPDATE dispatch_cases SET triage = ?, accepted = ? WHERE id = ?", (Triage.ACCEPTED.value, iso(t), case.id)
+            )
+            case.triage, case.accepted = Triage.ACCEPTED, t
+            self._triaged(case, Triage.ACCEPTED, by, accepted=iso(t))
+            rows = self.db.query(
+                "SELECT * FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed') ORDER BY created LIMIT 1",
+                (case.id,),
+            )
+            if rows:  # the triage step is finished by accepting; the process opens what comes next
+                task = _task(rows[0])
+                self.db.execute(
+                    "UPDATE dispatch_tasks SET state = 'done', assignee = COALESCE(assignee, ?), result = ?, "
+                    "updated = ? WHERE id = ?",
+                    (by, dumps({"triage": "accepted"}), iso(t), task.id),
+                )
+                self._event("completed", task, case, by, step=task.step, result={"triage": "accepted"})
+                out = self.processes.get(case.process).advance(case, task, {"triage": "accepted"})
+                if out.close is None:
+                    case.data.setdefault("assignee", by)  # the next step goes to whoever accepted it, unless it says
+                self._apply(case, out, by)
+        return self.case_detail(case_id)
+
+    async def decline(self, case_id: str, by: str, reason: str = "") -> dict[str, Any]:
+        """Not a real problem: the case closes as declined, leaves the metrics, and the source learns it was false."""
+        with self.db.transaction():
+            case = self._in_triage(case_id, by)
+            self.db.execute("UPDATE dispatch_cases SET triage = ? WHERE id = ?", (Triage.DECLINED.value, case.id))
+            self._triaged(case, Triage.DECLINED, by, reason=reason)
+            self._close(case, "declined", CaseState.CANCELLED, by)
+        return self.case_detail(case_id)
+
+    async def merge(self, case_id: str, into: str, by: str) -> dict[str, Any]:
+        """The same problem as an open case: this one closes into it, and the source learns it was consequential."""
+        if into == case_id:
+            raise WorkError("a case can't be merged into itself")
+        with self.db.transaction():
+            case = self._in_triage(case_id, by)
+            target = self.case(into)
+            if target.state is not CaseState.OPEN:
+                raise WorkError(f"case {into} is {target.state.value}")
+            self.db.execute("UPDATE dispatch_cases SET triage = ? WHERE id = ?", (Triage.MERGED.value, case.id))
+            self.db.execute("UPDATE dispatch_cases SET occurrences = occurrences + ? WHERE id = ?", (case.occurrences, target.id))
+            self._triaged(case, Triage.MERGED, by, into=target.id)
+            self.outbox.record(
+                "case.repeated",
+                target.id,
+                {"case_id": target.id, "occurrences": target.occurrences + case.occurrences, "merged": case.id},
+                entities=target.entities,
+                correlation=target.correlation,
+                actor=by,
+            )
+            self._close(case, f"merged into {target.id}", CaseState.CANCELLED, by)
+        return self.case_detail(case_id)
+
+    def triage_queue(self) -> list[Case]:
+        """Open cases waiting in triage, oldest first."""
+        rows = self.db.query("SELECT * FROM dispatch_cases WHERE state = 'open' AND triage = 'pending' ORDER BY opened")
+        return [_case(r) for r in rows]
+
     def sweep(self, at: datetime | None = None) -> list[str]:
         """Escalate every open task past its due time, once: raise its priority, and move it if its step says where."""
         at = at or now()
         done: list[str] = []
         with self.db.transaction():
-            rows = self.db.query("SELECT * FROM dispatch_tasks WHERE state IN ('ready', 'claimed') AND escalated = 0 "
-                                 "AND due IS NOT NULL AND due < ?", (iso(at),))
+            rows = self.db.query(
+                "SELECT * FROM dispatch_tasks WHERE state IN ('ready', 'claimed') AND escalated = 0 "
+                "AND due IS NOT NULL AND due < ?",
+                (iso(at),),
+            )
             for r in rows:
                 task, case = _task(r), self.case(r["case_id"])
                 to = r["escalate_to"]
@@ -378,7 +668,8 @@ class DispatchService:
                     "UPDATE dispatch_tasks SET escalated = 1, priority = ?, queue = COALESCE(?, queue), "
                     "assignee = CASE WHEN ? IS NULL THEN assignee ELSE NULL END, "
                     "state = CASE WHEN ? IS NULL THEN state ELSE 'ready' END, updated = ? WHERE id = ?",
-                    (task.priority.raised().value, to, to, to, iso(at), task.id))
+                    (task.priority.raised().value, to, to, to, iso(at), task.id),
+                )
                 self._event("escalated", task, case, "sla", overdue_since=iso(task.due), to_queue=to)
                 done.append(task.id)
         return done
