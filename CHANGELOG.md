@@ -7,6 +7,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- VS Code picks this folder's own `.venv`: the dev kit no longer sets `python.defaultInterpreterPath` to `${workspaceFolder}/...`, which reported an invalid interpreter in the multi-root workspace, and the dev container writes `/workspaces/ops-os.code-workspace` (areed145/relay#133).
 - One ordered life per case (relay#120). A trigger reads its open and close through one durable consumer,
   `dispatch-<trigger>`, in the order Relay stored them, so after a backlog a close no longer overtakes its open and
   leaves the case open forever; a close that still arrives first is held (`hold`, default 15m) and applied when the

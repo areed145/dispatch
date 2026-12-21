@@ -20,4 +20,6 @@ else
 fi
 echo
 echo "Ready: 'make check' runs lint, types, tests and docs; 'claude' starts Claude Code."
-echo "All seven repos at once: open /workspaces/relay/ops-os.code-workspace."
+if [ -f /workspaces/relay/tools/sync_devkit.py ]; then
+  python3 /workspaces/relay/tools/sync_devkit.py --workspace >/dev/null && echo "All seven repos at once: open /workspaces/ops-os.code-workspace."
+fi
