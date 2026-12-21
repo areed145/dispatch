@@ -48,4 +48,24 @@ def test_mcp_tools_list() -> None:
     mcp = build_server(DispatchService(cfg, Database("memory"), MemoryBus()))
     tools = asyncio.run(mcp.list_tools()) if hasattr(mcp, "list_tools") else asyncio.run(mcp.get_tools())
     names = {t.name for t in tools} if isinstance(tools, list) else set(tools)
-    assert {"start_case", "my_work", "complete_task"} <= names
+    assert {"start_case", "my_work", "complete_task", "triage_queue", "accept_case", "decline_case", "merge_case"} <= names
+
+
+def test_triage_over_http() -> None:
+    with client() as c:
+        svc: DispatchService = c.app.state.service  # type: ignore[attr-defined]
+        import asyncio
+
+        case = asyncio.run(
+            svc.start_case(
+                "triage", "Freezer warm", triage=True, source={"trigger": "t", "kind": "sigint.alert.opened", "ref": "a1"}
+            )
+        )
+        other = asyncio.run(svc.start_case("triage", "Freezer warm again", triage=True))
+        pending = c.get("/cases", headers=H, params={"triage": "pending"}).json()
+        assert {x["id"] for x in pending} == {other.id, case.id}  # both opened within a millisecond: order not fixed
+        assert c.post(f"/cases/{case.id}/accept", headers=H, json={"person": "adam"}).json()["triage"] == "accepted"
+        assert c.post(f"/cases/{case.id}/accept", headers=H, json={"person": "adam"}).status_code == 409
+        r = c.post(f"/cases/{other.id}/merge", headers=H, json={"by": "adam", "into": case.id})
+        assert r.json()["triage"] == "merged"
+        assert c.post("/cases/nope/decline", headers=H, json={"by": "adam"}).status_code == 404

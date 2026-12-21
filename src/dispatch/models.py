@@ -32,6 +32,15 @@ class CaseState(StrEnum):
     CANCELLED = "cancelled"
 
 
+class Triage(StrEnum):
+    """Where a case opened by an alert stands before anyone owns it (the triage incident.io popularized)."""
+
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    DECLINED = "declined"
+    MERGED = "merged"
+
+
 class TaskState(StrEnum):
     READY = "ready"
     CLAIMED = "claimed"
@@ -100,5 +109,7 @@ class Case(BaseModel):
     due: datetime | None = None
     outcome: str | None = None
     occurrences: int = 1
+    triage: Triage | None = None
+    accepted: datetime | None = None
     opened: datetime
     closed: datetime | None = None

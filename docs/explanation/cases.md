@@ -10,6 +10,25 @@ A case can carry a **key**. Starting a case with the key of an open case doesn't
 
 A case's **history** is every event recorded against it, in order: the same rows the outbox publishes on Relay.
 
+## Triage
+
+A case a trigger opens with `triage: true` starts in **triage** (the way incident.io treats what an alert opens):
+nobody owns it yet, and the person on watch decides what it is.
+
+| Verb | What happens | Label sent back to the source |
+|---|---|---|
+| **Accept** | It goes live. `accepted` is stamped (time to accept is measured from `opened`, time to respond from here), the first step's task is done, and the next step goes to whoever accepted it unless the step says otherwise | `true` |
+| **Decline** | Not a real problem. The case is cancelled with outcome `declined`, so it leaves the metrics | `false` (a false alarm) |
+| **Merge** | The same problem as another open case. It is cancelled into that case, whose `occurrences` go up | `consequential` |
+
+Each decision publishes `work.<site>.case.triaged` with the decision, the label and the case's `source`, carrying
+the case's correlation. Sigint listens for it and labels the event that raised the alert, so the alarm's thresholds
+and KPIs learn from every triage; Dispatch never calls Sigint. If the source clears the alert while the case is
+still in triage, the case closes as `cleared`.
+
+Triage is a person's decision. An agent (`agent:<name>`) can suggest accepting or declining, but the verbs refuse
+it until autonomy is earned per decision type.
+
 ## Tasks
 
 Each step of a process opens a task. A task is in a **queue** (a role, such as `ops`, or `agent:<name>` for an

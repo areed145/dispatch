@@ -6,9 +6,12 @@ and `/` needs `Authorization: Bearer <token>`. A running node serves its OpenAPI
 | Route | Does |
 |---|---|
 | `POST /cases` | Start a case: `process`, `title`, `entities`, `data`, `priority`, `key`, `queue`, `assignee` |
-| `GET /cases?state=&process=&entity=&limit=` | Cases, newest first |
+| `GET /cases?state=&process=&entity=&triage=&limit=` | Cases, newest first; `triage=pending` for the triage queue |
 | `GET /cases/{id}` | One case with its tasks and history |
 | `PATCH /cases/{id}` | Change priority, `close` with an outcome, or `cancel` |
+| `POST /cases/{id}/accept` | `{"person": ...}`: take a case out of [triage](../explanation/cases.md#triage); 409 if it isn't in triage |
+| `POST /cases/{id}/decline` | `{"by": ..., "reason": ...}`: close a case in triage as not a real problem |
+| `POST /cases/{id}/merge` | `{"by": ..., "into": <case id>}`: close a case in triage into another open case |
 | `POST /cases/{id}/message` | Send a named message into a running case, such as `cleared` |
 | `GET /work?for=<person>&roles=` | What's waiting on someone (or `agent:<name>`) |
 | `GET /queues` | Unclaimed tasks per queue |

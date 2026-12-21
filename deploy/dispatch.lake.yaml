@@ -1,4 +1,4 @@
-# Dispatch on the lake NUC, beside the Relay hub. Sigint alerts at either house open triage cases here.
+# Dispatch on the lake NUC, beside the Relay hub. Sigint alarms at either house open triage cases here.
 site: lake
 service: dispatch
 store: "sqlite:////var/lib/dispatch/dispatch.db"
@@ -13,9 +13,17 @@ http:
   # token: from DISPATCH_TOKEN
 
 roles:
-  adam: [ops, eng]
+  adam: [on-call, ops, eng]
 
 processes:
+  # Release 1: an alarm is triaged by whoever is on call (paged through the notify bridge), then responded to by
+  # whoever accepted it, and closes when Sigint clears the alarm.
+  alarm:
+    description: Triage an alarm, respond to it, and close when it clears
+    close_on: [cleared]
+    steps:
+      - {name: triage, title: "Accept, decline or merge this alarm", role: on-call, sla: 15m, escalate_to: ops}
+      - {name: respond, title: Do what the alarm's response says, sla: 2h}
   triage:
     description: Look at an alert, then either close it or hand it to engineering with a note
     close_on: [cleared]
@@ -31,11 +39,15 @@ processes:
           properties: {note: {type: string}}
 
 triggers:
-  # Sigint alerts become triage cases, one per alert, closed when Sigint closes the alert.
-  - name: sigint-alerts
+  # Sigint alarms become triage cases, one per alert, closed when Sigint closes the alert. Alerts and events (no
+  # response in their alarm record) don't open cases.
+  - name: sigint-alarms
     open: "sigint.*.alert.opened"
     close: "sigint.*.alert.closed"
-    process: triage
+    when: {data.class: alarm}
+    process: alarm
+    triage: true
+    feedback: data.alert_id
     key: [data.alert_id]
-    title: "Triage {data[monitor]} ({data[severity]})"
-    priority: {field: data.severity, map: {critical: urgent, warning: high}}
+    title: "{data[summary]}"
+    priority: {field: data.priority, map: {urgent: urgent, high: high, normal: normal, low: low}}

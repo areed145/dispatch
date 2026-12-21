@@ -16,6 +16,10 @@ kinds:
     description: A named message reached a running case
     versions:
       1: {type: object, required: [case_id, message], properties: {case_id: {type: string}, message: {type: string}, data: {type: object}}}
+  - kind: work.case.triaged
+    description: A person accepted, declined or merged a case in triage; label is what its source should learn
+    versions:
+      1: {type: object, required: [case_id, decision, by, label], properties: {case_id: {type: string}, decision: {enum: [accepted, declined, merged]}, by: {type: string}, label: {enum: ["true", "false", consequential]}, reason: {type: string}, into: {type: string}, accepted: {type: string}, source: {type: object, properties: {trigger: {type: string}, kind: {type: string}, id: {type: string}, service: {type: string}, site: {type: string}, ref: {}}}}}
   - kind: work.case.closed
     description: A case closed, with its outcome
     versions:

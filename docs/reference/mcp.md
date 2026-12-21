@@ -16,6 +16,8 @@ claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
 | `claim_task` | Take a task |
 | `complete_task` | Finish a task with a result |
 | `send_message` | Send a named message into a running case |
+| `triage_queue` | Open cases waiting in triage, oldest first |
+| `accept_case`, `decline_case`, `merge_case` | Triage a case for a person; refused for `agent:<name>` |
 
 An agent that works tasks, such as Seer, polls `my_work("agent:<name>")`, claims a task, and completes it with its
 answer as the result.

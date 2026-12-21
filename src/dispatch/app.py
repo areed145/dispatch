@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .config import Config
 from .db import Database
-from .models import CaseState, Priority
+from .models import CaseState, Priority, Triage
 from .node import guard, make_bus, mount_basics
 from .service import DispatchService, WorkError
 
@@ -57,6 +57,16 @@ class MessageIn(BaseModel):
     actor: str = "api"
 
 
+class DeclineIn(BaseModel):
+    by: str
+    reason: str = ""
+
+
+class MergeIn(BaseModel):
+    by: str
+    into: str = Field(description="The open case this one is the same problem as")
+
+
 class CaseUpdate(BaseModel):
     actor: str
     priority: Priority | None = None
@@ -90,8 +100,12 @@ def create_app(cfg: Config, service: DispatchService | None = None, *, start: bo
             if start:
                 await svc.stop()
 
-    app = FastAPI(title="Dispatch", version=__version__, lifespan=lifespan,
-                  description="The work system: cases, tasks, queues and SLAs, started from events on Relay.")
+    app = FastAPI(
+        title="Dispatch",
+        version=__version__,
+        lifespan=lifespan,
+        description="The work system: cases, tasks, queues and SLAs, started from events on Relay.",
+    )
     app.state.service = svc
     g = guard(cfg.http.token)
     mount_basics(app, lambda: {"ok": True, "site": cfg.site, "relay": svc.bus.connected})
@@ -107,27 +121,61 @@ def create_app(cfg: Config, service: DispatchService | None = None, *, start: bo
     @app.post("/cases", dependencies=g, status_code=201)
     async def start_case(body: CaseIn) -> dict[str, Any]:
         async def go() -> dict[str, Any]:
-            c = await svc.start_case(body.process, body.title, entities=body.entities, data=body.data,
-                                     priority=body.priority, key=body.key, queue=body.queue, assignee=body.assignee,
-                                     correlation=body.correlation, actor=body.actor)
+            c = await svc.start_case(
+                body.process,
+                body.title,
+                entities=body.entities,
+                data=body.data,
+                priority=body.priority,
+                key=body.key,
+                queue=body.queue,
+                assignee=body.assignee,
+                correlation=body.correlation,
+                actor=body.actor,
+            )
             return svc.case_detail(c.id)
+
         return await call(go)
 
     @app.get("/cases", dependencies=g)
-    async def cases(state: CaseState | None = None, process: str | None = None, entity: str | None = None,
-                    limit: int = Query(100, ge=1, le=1000)) -> list[dict[str, Any]]:
-        return [c.model_dump(mode="json") for c in svc.cases(state=state, process=process, entity=entity, limit=limit)]
+    async def cases(
+        state: CaseState | None = None,
+        process: str | None = None,
+        entity: str | None = None,
+        triage: Triage | None = None,
+        limit: int = Query(100, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        return [
+            c.model_dump(mode="json") for c in svc.cases(state=state, process=process, entity=entity, limit=limit, triage=triage)
+        ]
 
     @app.get("/cases/{case_id}", dependencies=g)
     async def case(case_id: str) -> dict[str, Any]:
         async def go() -> dict[str, Any]:
             return svc.case_detail(case_id)
+
         return await call(go)
 
     @app.patch("/cases/{case_id}", dependencies=g)
     async def update_case(case_id: str, body: CaseUpdate) -> dict[str, Any]:
-        return await call(lambda: svc.update_case(case_id, body.actor, priority=body.priority, close=body.close,
-                                                  cancel=body.cancel))
+        return await call(
+            lambda: svc.update_case(case_id, body.actor, priority=body.priority, close=body.close, cancel=body.cancel)
+        )
+
+    @app.post("/cases/{case_id}/accept", dependencies=g)
+    async def accept(case_id: str, body: Who) -> dict[str, Any]:
+        """Take a case out of triage: it goes live and the clock to respond starts. 409 if it isn't in triage."""
+        return await call(lambda: svc.accept(case_id, body.person))
+
+    @app.post("/cases/{case_id}/decline", dependencies=g)
+    async def decline(case_id: str, body: DeclineIn) -> dict[str, Any]:
+        """Not a real problem: closes as declined, and the source is told it was a false alarm."""
+        return await call(lambda: svc.decline(case_id, body.by, body.reason))
+
+    @app.post("/cases/{case_id}/merge", dependencies=g)
+    async def merge(case_id: str, body: MergeIn) -> dict[str, Any]:
+        """The same problem as another open case: closes into it, and the source is told it was consequential."""
+        return await call(lambda: svc.merge(case_id, body.into, body.by))
 
     @app.post("/cases/{case_id}/message", dependencies=g)
     async def message(case_id: str, body: MessageIn) -> dict[str, Any]:
@@ -153,8 +201,9 @@ def create_app(cfg: Config, service: DispatchService | None = None, *, start: bo
 
     @app.post("/tasks/{task_id}/handoff", dependencies=g)
     async def handoff(task_id: str, body: HandoffIn) -> dict[str, Any]:
-        return (await call(lambda: svc.handoff(task_id, body.by, person=body.person, queue=body.queue,
-                                               agent=body.agent))).model_dump(mode="json")
+        return (
+            await call(lambda: svc.handoff(task_id, body.by, person=body.person, queue=body.queue, agent=body.agent))
+        ).model_dump(mode="json")
 
     @app.post("/tasks/{task_id}/complete", dependencies=g)
     async def complete(task_id: str, body: CompleteIn) -> dict[str, Any]:
