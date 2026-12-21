@@ -1,0 +1,10 @@
+# Work that crosses pieces, or that an Ops OS phase waits on, goes in Relay's repo; see Work tracking in the
+# conventions. Written by relay/tools/sync_devkit.py; change it there, not here.
+blank_issues_enabled: true
+contact_links:
+  - name: Ops OS work that crosses pieces
+    url: https://github.com/areed145/relay/issues/new/choose
+    about: File it in Relay's repo, with a label for each repo where it lands and the phase as its milestone.
+  - name: How work is tracked
+    url: https://areed145.github.io/relay/conventions/#work-tracking
+    about: Labels, triage, epics and how a pull request links its issue.

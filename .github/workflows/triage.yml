@@ -1,0 +1,28 @@
+name: Triage
+
+# Keeps the "needs triage" label honest: a new issue gets it, and it comes off once the issue has a type and a
+# priority (see https://areed145.github.io/relay/conventions/#work-tracking). Written by relay/tools/sync_devkit.py;
+# change it there, not here.
+on:
+  issues:
+    types: [opened, reopened, labeled, unlabeled]
+
+permissions:
+  issues: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          LABELS: ${{ toJSON(github.event.issue.labels.*.name) }}
+        run: |
+          has() { echo "$LABELS" | grep -q "\"$1"; }
+          if has "type: " && has "priority: "; then
+            if has "needs triage"; then gh issue edit "$NUMBER" -R "$REPO" --remove-label "needs triage"; fi
+          elif [ "${{ github.event.action }}" = opened ] || [ "${{ github.event.action }}" = reopened ]; then
+            if ! has "needs triage"; then gh issue edit "$NUMBER" -R "$REPO" --add-label "needs triage"; fi
+          fi

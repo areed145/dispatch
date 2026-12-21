@@ -7,6 +7,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The shared developer kit's work tracking: bug and gap issue forms, a pull request template that links its issue, a Triage workflow that keeps the `needs triage` label honest, a Drills workflow that runs the five drills in `relay/drill/` against each change, and a shorter "Working here" section in `CLAUDE.md`.
 - Triage: a trigger with `triage: true` opens cases in triage. A person accepts (it goes live and `accepted` is
   stamped), declines (cancelled as `declined`) or merges it into another open case, over HTTP
   (`POST /cases/{id}/accept`, `/decline`, `/merge`) and MCP. Each decision publishes `work.<site>.case.triaged` with
