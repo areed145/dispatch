@@ -25,6 +25,11 @@ releases) is https://areed145.github.io/relay/conventions/ (source: `docs/conven
 it in new code, fix a gap when you touch it, and change the page before changing a convention. Relay's
 `tools/check_conventions.py` reports what each repo is missing.
 
+Every domain word, with the piece that owns it, its class or schema name, its subjects and the words not to use, is
+in the glossary at https://areed145.github.io/relay/ops-os/glossary/ (source: `docs/ops-os/glossary.md` in the
+relay repo). Name classes, fields, subjects and screens from it, and add a row in the same pull request when you need
+a new word.
+
 Dispatch's triggers turn events on Relay, such as a Sigint alert, into cases about Lattice entities, and every change
 goes back out on Relay. Agent steps are worked by Seer, a change to equipment is a request to Helm, and Conn shows the
 work and forwards a person's claim or complete.
