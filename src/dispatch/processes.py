@@ -19,20 +19,25 @@ from .plugins import load
 
 
 @dataclass
-class Outcome:
+class NextSteps:
     """What a process wants next: new steps to open, and whether the case closes (with which outcome)."""
 
     steps: list[Step] = field(default_factory=list)
     close: str | None = None
 
 
+# The old name, kept so process plug-ins written against it still load. A case's *outcome* is the word it closes
+# with (see the Ops OS glossary), so new code says NextSteps.
+Outcome = NextSteps
+
+
 class Process(Protocol):
     name: str
     description: str
 
-    def start(self, case: Case) -> Outcome: ...
-    def advance(self, case: Case, task: Task, result: dict[str, Any]) -> Outcome: ...
-    def message(self, case: Case, name: str, data: dict[str, Any]) -> Outcome: ...
+    def start(self, case: Case) -> NextSteps: ...
+    def advance(self, case: Case, task: Task, result: dict[str, Any]) -> NextSteps: ...
+    def message(self, case: Case, name: str, data: dict[str, Any]) -> NextSteps: ...
     def describe(self) -> dict[str, Any]: ...
 
 
@@ -68,20 +73,20 @@ class StepsProcess:
             raise ValueError(f"process {name!r} has repeated step names")
         self.close_on = list(close_on or [])
 
-    def start(self, case: Case) -> Outcome:
-        return Outcome(steps=[self.steps[0]])
+    def start(self, case: Case) -> NextSteps:
+        return NextSteps(steps=[self.steps[0]])
 
-    def advance(self, case: Case, task: Task, result: dict[str, Any]) -> Outcome:
+    def advance(self, case: Case, task: Task, result: dict[str, Any]) -> NextSteps:
         if isinstance(result.get("close"), str):
-            return Outcome(close=result["close"])
+            return NextSteps(close=result["close"])
         names = [s.name for s in self.steps]
         i = names.index(task.step) if task.step in names else len(names) - 1
         if i + 1 < len(self.steps):
-            return Outcome(steps=[self.steps[i + 1]])
-        return Outcome(close=str(result.get("outcome", "done")))
+            return NextSteps(steps=[self.steps[i + 1]])
+        return NextSteps(close=str(result.get("outcome", "done")))
 
-    def message(self, case: Case, name: str, data: dict[str, Any]) -> Outcome:
-        return Outcome(close=name) if name in self.close_on else Outcome()
+    def message(self, case: Case, name: str, data: dict[str, Any]) -> NextSteps:
+        return NextSteps(close=name) if name in self.close_on else NextSteps()
 
     def describe(self) -> dict[str, Any]:
         return {"name": self.name, "type": self.type, "description": self.description, "close_on": self.close_on,
