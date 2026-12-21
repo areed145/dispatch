@@ -1,0 +1,41 @@
+# Dispatch on the lake NUC, beside the Relay hub. Sigint alerts at either house open triage cases here.
+site: lake
+service: dispatch
+store: "sqlite:////var/lib/dispatch/dispatch.db"
+nats:
+  # The hub's NATS, published on the NUC's port 4222. Dispatch connects as the "lake" user, which may publish only
+  # as site lake (work.lake.*) and read anything. Its password comes from DISPATCH_NATS_PASSWORD (see lake.env).
+  servers: ["nats://host.docker.internal:4222"]
+  user: lake
+relay: {enabled: true, kinds: [/etc/dispatch/kinds]}
+http:
+  port: 8100
+  # token: from DISPATCH_TOKEN
+
+roles:
+  adam: [ops, eng]
+
+processes:
+  triage:
+    description: Look at an alert, then either close it or hand it to engineering with a note
+    close_on: [cleared]
+    steps:
+      - {name: look, title: Look at the alert, role: ops, sla: 4h, escalate_to: eng}
+      - name: fix
+        title: Fix the cause
+        role: eng
+        sla: 2d
+        form:
+          type: object
+          required: [note]
+          properties: {note: {type: string}}
+
+triggers:
+  # Sigint alerts become triage cases, one per alert, closed when Sigint closes the alert.
+  - name: sigint-alerts
+    open: "sigint.*.alert.opened"
+    close: "sigint.*.alert.closed"
+    process: triage
+    key: [data.alert_id]
+    title: "Triage {data[monitor]} ({data[severity]})"
+    priority: {field: data.severity, map: {critical: urgent, warning: high}}

@@ -16,7 +16,7 @@ from what Fuzer's workflow engine taught. This page is the handover for whoever 
 | HTTP API, MCP server, CLI (`serve`, `mcp`, `demo`, `check`), console | Built; console is a read-only first cut |
 | SQLite and Postgres storage | SQLite tested; Postgres written against the same SQL, not yet run in CI |
 | BPMN process type | Not started |
-| Running at the houses | Not started |
+| Running at the houses | Deploy files in `deploy/`, checked end to end against Relay's hub config; not yet started on the NUC |
 
 ## Decisions already made
 
@@ -33,8 +33,8 @@ from what Fuzer's workflow engine taught. This page is the handover for whoever 
 ## Next steps
 
 1. **Done when a Sigint alert opens a triage case, and the case closes when the alert clears**, at home: register
-   `examples/kinds/work.yaml` at the Relay hub, add `work` to `topology.domains`, run Dispatch on the lake NUC with
-   the `sigint-alerts` trigger, and watch it in Relay's console.
+   `examples/kinds/work.yaml` at the Relay hub (`work` is already in `topology.domains`), run Dispatch on the lake
+   NUC with the `sigint-alerts` trigger, and watch it in Relay's console. See [Running at home](../getting-started/home.md).
 2. **A BPMN process type** (`dispatch.processes` plug-in): person, agent and automated steps, exclusive gateways,
    timers, messages and called processes; drafts, checks and publishing. Port Fuzer's engine tests as the acceptance
    suite.
