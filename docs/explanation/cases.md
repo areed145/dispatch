@@ -12,7 +12,7 @@ A case's **history** is every event recorded against it, in order: the same rows
 
 ## Triage
 
-A case a trigger opens with `triage: true` starts in **triage**, the way incident.io starts alert-created incidents:
+A case a trigger opens with `triage: true` starts in **triage** (the way incident.io treats what an alert opens):
 nobody owns it yet, and the person on watch decides what it is.
 
 | Verb | What happens | Label sent back to the source |

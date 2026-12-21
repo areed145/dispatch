@@ -33,7 +33,7 @@ class CaseState(StrEnum):
 
 
 class Triage(StrEnum):
-    """Where a case opened by an alert stands before anyone owns it (incident.io's triage)."""
+    """Where a case opened by an alert stands before anyone owns it (the triage incident.io popularized)."""
 
     PENDING = "pending"
     ACCEPTED = "accepted"

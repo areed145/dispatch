@@ -50,4 +50,4 @@ triggers:
     feedback: data.alert_id
     key: [data.alert_id]
     title: "{data[summary]}"
-    priority: {field: data.priority, map: {urgent: urgent, high: high, medium: normal, low: low}}
+    priority: {field: data.priority, map: {urgent: urgent, high: high, normal: normal, low: low}}
