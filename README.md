@@ -1,6 +1,64 @@
-# Dispatch
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="Dispatch" width="96">
+</p>
 
-The work system: cases, tasks, queues, SLAs and escalation, started from events on Relay.
+<h1 align="center">Dispatch</h1>
 
-Part of the areed145 operating system stack (Lattice, Relay, Sigint, Dispatch, Helm, Seer, Conn). The first
-skeleton, its docs and the handover arrive in the first pull request.
+<p align="center">Who does what about it, and by when.</p>
+
+Dispatch is the work system for a stack of small services (Lattice, Relay, Sigint, Dispatch, Helm, Seer, Conn), at
+two houses and in an oil and gas operations center alike. Events arrive on [Relay](https://github.com/areed145/relay);
+Dispatch turns them into work:
+
+- **Cases**, one per thing that needs handling (an alert, a review item, a request), with priority, due date, the
+  Lattice entities it is about, and a full history.
+- **Processes** made of steps for a person, a role's queue or an agent, each with an SLA and a form. Processes are
+  configuration, not code; process types are plug-ins.
+- **Triggers** that subscribe to subjects on Relay and start or close cases, deduplicated so ten alerts on one
+  compressor become one case.
+- **Queues and My work:** claim, release, hand off to a person, a role or an agent, complete.
+- **SLAs and escalation:** a clock per step; a late task is raised in priority and can move to another queue.
+- **Events out:** every change is published on Relay as `work.<site>.case.*` and `work.<site>.task.*`, through an
+  outbox so nothing is lost while NATS is down.
+- **An HTTP API, an MCP server for agents, a command line and a console.**
+
+## The guiding principle
+
+> **Dispatch owns who does what about it, and by when.** **It owns nothing about what things are or how they
+> behave.**
+
+See [Principle and scope](docs/how-it-works/scope.md).
+
+## Quick start
+
+```bash
+pip install "dispatch-work[all] @ git+https://github.com/areed145/dispatch"
+dispatch demo                                          # a fake alert opens a case, its clearing closes it
+dispatch -c examples/dispatch.local.yaml serve         # API and console on http://localhost:8100
+```
+
+```bash
+curl -X POST localhost:8100/cases -H 'content-type: application/json' \
+     -d '{"process": "triage", "title": "Boiler pressure high", "entities": ["ent_01JBOILER"]}'
+curl 'localhost:8100/work?for=adam'
+```
+
+To join Relay, set `relay.enabled: true` (or `DISPATCH_NATS_URL`), and register `examples/kinds/work.yaml` at the hub.
+
+## Docs
+
+- [Overview](docs/index.md) · [Getting started](docs/getting-started/index.md) · [Configuration](docs/getting-started/configuration.md)
+- [Principle and scope](docs/how-it-works/scope.md) · [Cases and tasks](docs/how-it-works/cases.md) · [Processes](docs/how-it-works/processes.md) · [Triggers](docs/how-it-works/triggers.md)
+- [HTTP API](docs/reference/api.md) · [MCP server](docs/reference/mcp.md) · [Events on Relay](docs/reference/events.md)
+- [Project status and next steps](docs/project/index.md)
+
+The styled site is at [areed145.github.io/dispatch](https://areed145.github.io/dispatch/). Run `mkdocs serve` to preview it.
+
+## Development
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e ".[dev,docs]"
+# nats-server 2.10+ on the PATH for the Relay test: https://github.com/nats-io/nats-server/releases
+pytest -q && ruff check . && mypy
+```

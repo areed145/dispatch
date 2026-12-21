@@ -1,0 +1,87 @@
+site_name: Dispatch
+site_description: "The work system: cases, tasks, queues, SLAs and escalation, started from events on Relay."
+repo_url: https://github.com/areed145/dispatch
+repo_name: areed145/dispatch
+site_url: https://areed145.github.io/dispatch/
+edit_uri: edit/HEAD/docs/
+docs_dir: docs
+
+theme:
+  name: material
+  custom_dir: overrides
+  # Brand: these two files and docs/stylesheets/brand.css. branding/ has the script that draws them.
+  logo: assets/logo.svg
+  favicon: assets/favicon.svg
+  font:
+    text: DM Sans
+    code: JetBrains Mono
+  palette:
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle: { icon: material/weather-sunny, name: Light mode }
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle: { icon: material/weather-night, name: Dark mode }
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.indexes
+    - navigation.footer
+    - content.code.copy
+    - content.tabs.link
+    - search.highlight
+
+extra_javascript:
+  - javascripts/vendor/svg-pan-zoom.min.js
+  - javascripts/diagrams.js
+
+extra_css:
+  - stylesheets/brand.css
+  - stylesheets/extra.css
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - footnotes
+  - toc: { permalink: true }
+  - pymdownx.details
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed: { alternate_style: true }
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: diagram
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - getting-started/index.md
+      - Configuration: getting-started/configuration.md
+  - Concepts:
+      - how-it-works/index.md
+      - Principle and scope: how-it-works/scope.md
+      - Cases and tasks: how-it-works/cases.md
+      - Processes: how-it-works/processes.md
+      - Triggers: how-it-works/triggers.md
+  - Reference:
+      - reference/index.md
+      - HTTP API: reference/api.md
+      - MCP server: reference/mcp.md
+      - Events on Relay: reference/events.md
+  - Project:
+      - project/index.md
+
+validation:
+  anchors: warn

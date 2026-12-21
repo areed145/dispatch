@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+
+{# Shared frame with areed145.github.io: an "All projects" pill in the header, next to the theme toggle. #}
+{% block scripts %}
+{{ super() }}
+<script>
+  (function () {
+    var title = document.querySelector(".md-header__title");
+    if (!title || document.querySelector(".ar-home")) return;
+    var a = document.createElement("a");
+    a.className = "ar-home";
+    a.href = "https://areed145.github.io/";
+    a.title = "All of areed145's projects";
+    a.innerHTML = '<img src="https://areed145.github.io/assets/avatar.png" alt="" width="20" height="20"><span>All projects</span>';
+    title.after(a);
+  })();
+</script>
+{% endblock %}

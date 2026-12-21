@@ -1,0 +1,50 @@
+# Dispatch's events on Relay: work.<site>.case.* and work.<site>.task.*. Register these at the hub.
+kinds:
+  - kind: work.case.opened
+    description: A case was started
+    versions:
+      1: {type: object, required: [case_id, process, title, priority], properties: {case_id: {type: string}, process: {type: string}, title: {type: string}, priority: {enum: [low, normal, high, urgent]}}}
+  - kind: work.case.repeated
+    description: An event matched an open case and was counted against it instead of opening another
+    versions:
+      1: {type: object, required: [case_id, occurrences], properties: {case_id: {type: string}, occurrences: {type: integer}}}
+  - kind: work.case.updated
+    description: A case's priority changed
+    versions:
+      1: {type: object, required: [case_id]}
+  - kind: work.case.message
+    description: A named message reached a running case
+    versions:
+      1: {type: object, required: [case_id, message], properties: {case_id: {type: string}, message: {type: string}, data: {type: object}}}
+  - kind: work.case.closed
+    description: A case closed, with its outcome
+    versions:
+      1: {type: object, required: [case_id, outcome], properties: {case_id: {type: string}, outcome: {type: string}}}
+  - kind: work.case.cancelled
+    description: A case was cancelled
+    versions:
+      1: {type: object, required: [case_id, outcome]}
+  - kind: work.task.created
+    description: A step opened as a task in a queue or for a person
+    versions:
+      1: {type: object, required: [case_id, task_id, step], properties: {case_id: {type: string}, task_id: {type: string}, step: {type: string}, queue: {type: [string, "null"]}, assignee: {type: [string, "null"]}, due: {type: [string, "null"]}}}
+  - kind: work.task.claimed
+    description: Someone took a task
+    versions:
+      1: {type: object, required: [case_id, task_id, assignee]}
+  - kind: work.task.released
+    description: A task went back to its queue
+    versions:
+      1: {type: object, required: [case_id, task_id]}
+  - kind: work.task.handed_off
+    description: A task moved to another person, queue or agent
+    versions:
+      1: {type: object, required: [case_id, task_id]}
+  - kind: work.task.completed
+    description: A task was finished with a result
+    versions:
+      1: {type: object, required: [case_id, task_id, step, result]}
+  - kind: work.task.escalated
+    description: A task ran past its SLA
+    versions:
+      1: {type: object, required: [case_id, task_id]}

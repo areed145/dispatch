@@ -1,0 +1,28 @@
+name: Publish docs
+
+# Builds the MkDocs site and pushes it to the gh-pages branch, like Lattice's and Sigint's docs.
+# Runs on every push to the default branch, whatever it is called.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: docs-pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install ".[docs]"
+      - run: mkdocs gh-deploy --strict --force
+        env:
+          NO_MKDOCS_2_WARNING: "1"

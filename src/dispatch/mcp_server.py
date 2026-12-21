@@ -1,0 +1,71 @@
+"""MCP server, so agents can start cases and work tasks with the same operations as the HTTP API.
+
+    dispatch mcp                                   # stdio, for Claude Code / Claude Desktop
+    dispatch mcp --transport http --port 8101      # streamable HTTP
+
+Claude Code: ``claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml``
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .models import CaseState, Priority
+from .service import DispatchService
+
+INSTRUCTIONS = """Dispatch is the work system: cases (one per thing that needs handling) made of tasks (steps for a
+person, a role's queue or an agent), each with an SLA. Typical flow: list_processes -> my_work for a person or
+'agent:<name>' -> get_case for context -> claim_task -> complete_task with a result that fits the task's form.
+Dispatch decides who does what and by when; it never acts on equipment (that is Helm) or judges data (Sigint)."""
+
+
+def build_server(svc: DispatchService) -> Any:
+    from fastmcp import FastMCP
+
+    mcp = FastMCP(name="dispatch", instructions=INSTRUCTIONS)
+
+    @mcp.tool
+    def list_processes() -> list[dict[str, Any]]:
+        """Every process a case can follow, with its steps, SLAs and forms."""
+        return [p.describe() for p in svc.processes.all()]
+
+    @mcp.tool
+    async def start_case(process: str, title: str, entities: list[str] | None = None,
+                         data: dict[str, Any] | None = None, priority: str = "normal",
+                         queue: str | None = None, actor: str = "agent") -> dict[str, Any]:
+        """Start a case. entities are Lattice ids; priority is low, normal, high or urgent."""
+        c = await svc.start_case(process, title, entities=entities, data=data, priority=Priority(priority),
+                                 queue=queue, actor=actor)
+        return svc.case_detail(c.id)
+
+    @mcp.tool
+    def my_work(person: str, roles: list[str] | None = None) -> list[dict[str, Any]]:
+        """What's waiting on a person (or 'agent:<name>'): escalated first, then priority, then due."""
+        return [t.model_dump(mode="json") for t in svc.work_for(person, roles)]
+
+    @mcp.tool
+    def get_case(case_id: str) -> dict[str, Any]:
+        """One case with its tasks and full history."""
+        return svc.case_detail(case_id)
+
+    @mcp.tool
+    def open_cases(entity: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        """Open cases, newest first, optionally only those about one Lattice entity."""
+        return [c.model_dump(mode="json") for c in svc.cases(state=CaseState.OPEN, entity=entity, limit=limit)]
+
+    @mcp.tool
+    async def claim_task(task_id: str, person: str) -> dict[str, Any]:
+        """Take a task so nobody else works it."""
+        return (await svc.claim(task_id, person)).model_dump(mode="json")
+
+    @mcp.tool
+    async def complete_task(task_id: str, by: str, result: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Finish a task. result must fit the task's form; {"close": "<outcome>"} closes the case early."""
+        return await svc.complete(task_id, by, result)
+
+    @mcp.tool
+    async def send_message(case_id: str, name: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Send a named message into a running case, such as 'cleared'."""
+        return await svc.message(case_id, name, data, actor="agent")
+
+    return mcp

@@ -1,0 +1,384 @@
+"""``DispatchService``: every operation, shared by the HTTP API, the MCP server, triggers and the command line.
+
+Every change writes its event to the outbox in the same transaction, so ``work.<site>.case.*`` and
+``work.<site>.task.*`` on Relay always match what Dispatch stored.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from datetime import datetime
+from typing import Any
+
+from jsonschema import Draft202012Validator
+from relay import Envelope, new_id
+
+from .bus import Bus, Outbox
+from .config import Config
+from .db import Database, dumps, iso, loads, now, parse_time
+from .models import Case, CaseState, Priority, Step, Task, TaskState
+from .processes import Outcome, Processes
+from .settings import parse_duration
+from .triggers import Trigger, build
+
+log = logging.getLogger("dispatch.service")
+
+DDL = """
+CREATE TABLE IF NOT EXISTS dispatch_cases (
+  id          TEXT PRIMARY KEY,
+  process     TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  state       TEXT NOT NULL,
+  priority    TEXT NOT NULL,
+  site        TEXT NOT NULL,
+  entities    TEXT NOT NULL,
+  data        TEXT NOT NULL,
+  key         TEXT,
+  correlation TEXT,
+  due         TEXT,
+  outcome     TEXT,
+  occurrences INTEGER NOT NULL DEFAULT 1,
+  opened      TEXT NOT NULL,
+  closed      TEXT
+);
+CREATE INDEX IF NOT EXISTS dispatch_cases_key ON dispatch_cases (key, state);
+CREATE TABLE IF NOT EXISTS dispatch_tasks (
+  id        TEXT PRIMARY KEY,
+  case_id   TEXT NOT NULL REFERENCES dispatch_cases (id),
+  step      TEXT NOT NULL,
+  title     TEXT NOT NULL,
+  state     TEXT NOT NULL,
+  queue     TEXT,
+  assignee  TEXT,
+  priority  TEXT NOT NULL,
+  form      TEXT,
+  result    TEXT,
+  due       TEXT,
+  escalated INTEGER NOT NULL DEFAULT 0,
+  escalate_to TEXT,
+  created   TEXT NOT NULL,
+  updated   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dispatch_tasks_open ON dispatch_tasks (state, queue, assignee)
+"""
+
+
+class WorkError(ValueError):
+    """A request that can't be done as asked: a claimed task, a closed case, a form that doesn't fit."""
+
+
+def _case(r: dict[str, Any]) -> Case:
+    return Case(id=r["id"], process=r["process"], title=r["title"], state=CaseState(r["state"]),
+                priority=Priority(r["priority"]), site=r["site"], entities=loads(r["entities"]), data=loads(r["data"]),
+                key=r["key"], correlation=r["correlation"], due=parse_time(r["due"]), outcome=r["outcome"],
+                occurrences=int(r["occurrences"]), opened=parse_time(r["opened"]) or now(), closed=parse_time(r["closed"]))
+
+
+def _task(r: dict[str, Any]) -> Task:
+    return Task(id=r["id"], case_id=r["case_id"], step=r["step"], title=r["title"], state=TaskState(r["state"]),
+                queue=r["queue"], assignee=r["assignee"], priority=Priority(r["priority"]),
+                form=loads(r["form"]) if r["form"] else None, result=loads(r["result"]) if r["result"] else None,
+                due=parse_time(r["due"]), escalated=bool(r["escalated"]), created=parse_time(r["created"]) or now(),
+                updated=parse_time(r["updated"]) or now())
+
+
+class DispatchService:
+    def __init__(self, cfg: Config, db: Database, bus: Bus) -> None:
+        self.cfg = cfg
+        self.db = db
+        self.bus = bus
+        db.script(DDL)
+        self.outbox = Outbox(db, bus, domain="work")
+        self.processes = Processes(cfg.processes)
+        self.triggers: list[Trigger] = [build(t) for t in cfg.triggers]
+        self._tasks: list[asyncio.Task[None]] = []
+
+    # -- lifecycle -------------------------------------------------------------------------------------------
+    async def start(self) -> None:
+        """Connect to Relay in the background, then subscribe the triggers and start the outbox and SLA sweep."""
+        self._tasks.append(asyncio.create_task(self.connect(), name="dispatch-connect"))
+        self._tasks.append(asyncio.create_task(self._sweeper(), name="dispatch-sla"))
+
+    async def connect(self) -> None:
+        """Connect to Relay, subscribe every trigger with a durable consumer, and start the outbox."""
+        await self.bus.start()
+        for t in self.triggers:
+            for pattern in t.patterns():
+                await self.bus.consume(pattern, f"dispatch-{t.name}-{abs(hash(pattern)) % 10**6}", self._handler(t))
+        self.outbox.start()
+
+    def _handler(self, trigger: Trigger) -> Any:
+        async def on(env: Envelope) -> None:
+            await trigger.handle(env, self)
+        return on
+
+    async def _sweeper(self) -> None:
+        every = parse_duration(self.cfg.sla.sweep).total_seconds()
+        while True:
+            await asyncio.sleep(every)
+            try:
+                self.sweep()
+            except Exception:
+                log.exception("SLA sweep failed")
+
+    async def stop(self) -> None:
+        for t in self._tasks:
+            t.cancel()
+        for t in self._tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await t
+        await self.outbox.stop()
+        await self.bus.close()
+
+    def info(self) -> dict[str, Any]:
+        return {"site": self.cfg.site, "relay": self.cfg.relay.enabled, "connected": self.bus.connected,
+                "unsent_events": self.outbox.unsent(), "processes": [p.name for p in self.processes.all()],
+                "triggers": [t.name for t in self.triggers]}
+
+    # -- reads -----------------------------------------------------------------------------------------------
+    def case(self, case_id: str) -> Case:
+        r = self.db.one("SELECT * FROM dispatch_cases WHERE id = ?", (case_id,))
+        if r is None:
+            raise LookupError(f"no case {case_id!r}")
+        return _case(r)
+
+    def task(self, task_id: str) -> Task:
+        r = self.db.one("SELECT * FROM dispatch_tasks WHERE id = ?", (task_id,))
+        if r is None:
+            raise LookupError(f"no task {task_id!r}")
+        return _task(r)
+
+    def case_detail(self, case_id: str) -> dict[str, Any]:
+        c = self.case(case_id)
+        rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (c.id,))
+        tasks = [_task(r) for r in rows]
+        return c.model_dump(mode="json") | {"tasks": [t.model_dump(mode="json") for t in tasks],
+                                            "history": self.outbox.history(c.id)}
+
+    def cases(self, *, state: CaseState | None = None, process: str | None = None, entity: str | None = None,
+              limit: int = 100) -> list[Case]:
+        sql = "SELECT * FROM dispatch_cases WHERE 1=1"
+        args: list[Any] = []
+        if state:
+            sql += " AND state = ?"
+            args.append(state.value)
+        if process:
+            sql += " AND process = ?"
+            args.append(process)
+        if entity:
+            sql += " AND entities LIKE ?"
+            args.append(f'%"{entity}"%')
+        sql += " ORDER BY opened DESC LIMIT ?"
+        args.append(limit)
+        return [_case(r) for r in self.db.query(sql, args)]
+
+    def open_case_by_key(self, key: str) -> Case | None:
+        r = self.db.one("SELECT * FROM dispatch_cases WHERE key = ? AND state = ?", (key, CaseState.OPEN.value))
+        return _case(r) if r else None
+
+    def roles_of(self, person: str) -> list[str]:
+        return self.cfg.roles.get(person, [])
+
+    def work_for(self, person: str, roles: list[str] | None = None) -> list[Task]:
+        """What's waiting on someone: their own tasks, then unclaimed tasks in their roles' queues.
+
+        Escalated first, then by priority, then by due date. An agent is a person named ``agent:<name>``.
+        """
+        roles = roles if roles is not None else self.roles_of(person)
+        queues = [person, *roles]
+        marks = ",".join("?" for _ in queues)
+        rows = self.db.query(
+            f"SELECT * FROM dispatch_tasks WHERE (assignee = ? AND state IN ('ready', 'claimed')) "
+            f"OR (assignee IS NULL AND state = 'ready' AND queue IN ({marks}))", (person, *queues))
+        tasks = [_task(r) for r in rows]
+        far = datetime.max.replace(tzinfo=now().tzinfo)
+        return sorted(tasks, key=lambda t: (not t.escalated, t.priority.rank, t.due or far, t.created))
+
+    def queues(self) -> list[dict[str, Any]]:
+        rows = self.db.query("SELECT queue, COUNT(*) AS n, SUM(escalated) AS escalated FROM dispatch_tasks "
+                             "WHERE state = 'ready' AND assignee IS NULL GROUP BY queue ORDER BY queue")
+        return [{"queue": r["queue"], "waiting": int(r["n"]), "escalated": int(r["escalated"] or 0)} for r in rows]
+
+    # -- changes ---------------------------------------------------------------------------------------------
+    async def start_case(self, process: str, title: str, *, entities: list[str] | None = None,
+                         data: dict[str, Any] | None = None, priority: Priority = Priority.NORMAL,
+                         key: str | None = None, queue: str | None = None, assignee: str | None = None,
+                         correlation: str | None = None, actor: str = "api") -> Case:
+        """Start a case. With a ``key`` that matches an open case, that case is returned and counted again instead."""
+        proc = self.processes.get(process)
+        with self.db.transaction():
+            if key and (existing := self.open_case_by_key(key)):
+                self.db.execute("UPDATE dispatch_cases SET occurrences = occurrences + 1 WHERE id = ?", (existing.id,))
+                self.outbox.record("case.repeated", existing.id,
+                                   {"case_id": existing.id, "occurrences": existing.occurrences + 1},
+                                   entities=existing.entities, correlation=existing.correlation, actor=actor)
+                return self.case(existing.id)
+            t = now()
+            case = Case(id=f"case_{new_id()}", process=proc.name, title=title, priority=priority, site=self.cfg.site,
+                        entities=list(entities or []), data=dict(data or {}), key=key,
+                        correlation=correlation, opened=t)
+            if queue:
+                case.data.setdefault("queue", queue)
+            if assignee:
+                case.data.setdefault("assignee", assignee)
+            self.db.execute(
+                "INSERT INTO dispatch_cases (id, process, title, state, priority, site, entities, data, key, correlation, "
+                "opened) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (case.id, case.process, case.title, case.state.value, case.priority.value, case.site,
+                 dumps(case.entities), dumps(case.data), key, case.correlation or case.id, iso(t)))
+            case.correlation = case.correlation or case.id
+            self.outbox.record("case.opened", case.id, {"case_id": case.id, "process": case.process, "title": title,
+                                                        "priority": priority.value}, entities=case.entities,
+                               correlation=case.correlation, actor=actor)
+            self._apply(case, proc.start(case), actor)
+        return self.case(case.id)
+
+    def _apply(self, case: Case, out: Outcome, actor: str) -> None:
+        for step in out.steps:
+            self._open_task(case, step, actor)
+        if out.close is not None:
+            self._close(case, out.close, CaseState.CLOSED, actor)
+        self._refresh_due(case.id)
+
+    def _open_task(self, case: Case, step: Step, actor: str) -> Task:
+        t = now()
+        assignee = step.person or (None if (step.role or step.agent) else case.data.get("assignee"))
+        queue = (step.role or (f"agent:{step.agent}" if step.agent else None) or case.data.get("queue")
+                 or self.cfg.default_queue)
+        due = t + parse_duration(step.sla) if step.sla else None
+        task = Task(id=f"task_{new_id()}", case_id=case.id, step=step.name, title=step.title or step.name, queue=queue,
+                    assignee=assignee, priority=case.priority, form=step.form, due=due, created=t, updated=t)
+        self.db.execute(
+            "INSERT INTO dispatch_tasks (id, case_id, step, title, state, queue, assignee, priority, form, due, escalate_to, "
+            "created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (task.id, case.id, task.step, task.title, task.state.value, queue, assignee, task.priority.value,
+             dumps(step.form) if step.form else None, iso(due), step.escalate_to, iso(t), iso(t)))
+        self.outbox.record("task.created", case.id, {"case_id": case.id, "task_id": task.id, "step": step.name,
+                                                     "queue": queue, "assignee": assignee, "due": iso(due)},
+                           entities=case.entities, correlation=case.correlation, actor=actor)
+        return task
+
+    def _refresh_due(self, case_id: str) -> None:
+        r = self.db.one("SELECT MIN(due) AS due FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed')",
+                        (case_id,))
+        self.db.execute("UPDATE dispatch_cases SET due = ? WHERE id = ?", (r["due"] if r else None, case_id))
+
+    def _close(self, case: Case, outcome: str, state: CaseState, actor: str) -> None:
+        t = now()
+        self.db.execute("UPDATE dispatch_tasks SET state = 'cancelled', updated = ? WHERE case_id = ? "
+                        "AND state IN ('ready', 'claimed')", (iso(t), case.id))
+        self.db.execute("UPDATE dispatch_cases SET state = ?, outcome = ?, closed = ?, due = NULL WHERE id = ?",
+                        (state.value, outcome, iso(t), case.id))
+        self.outbox.record("case.closed" if state is CaseState.CLOSED else "case.cancelled", case.id,
+                           {"case_id": case.id, "outcome": outcome}, entities=case.entities,
+                           correlation=case.correlation, actor=actor)
+
+    def _open_task_or_fail(self, task_id: str) -> tuple[Task, Case]:
+        task = self.task(task_id)
+        case = self.case(task.case_id)
+        if not task.open or case.state is not CaseState.OPEN:
+            raise WorkError(f"task {task_id} is {task.state.value} and its case is {case.state.value}")
+        return task, case
+
+    def _event(self, name: str, task: Task, case: Case, actor: str, **data: Any) -> None:
+        self.outbox.record(f"task.{name}", case.id, {"case_id": case.id, "task_id": task.id, **data},
+                           entities=case.entities, correlation=case.correlation, actor=actor)
+
+    async def claim(self, task_id: str, person: str) -> Task:
+        with self.db.transaction():
+            task, case = self._open_task_or_fail(task_id)
+            if task.state is TaskState.CLAIMED and task.assignee != person:
+                raise WorkError(f"task {task_id} is claimed by {task.assignee}")
+            self.db.execute("UPDATE dispatch_tasks SET state = 'claimed', assignee = ?, updated = ? WHERE id = ?",
+                            (person, iso(now()), task_id))
+            self._event("claimed", task, case, person, assignee=person)
+        return self.task(task_id)
+
+    async def release(self, task_id: str, person: str) -> Task:
+        with self.db.transaction():
+            task, case = self._open_task_or_fail(task_id)
+            if task.assignee not in (person, None):
+                raise WorkError(f"task {task_id} is {task.assignee}'s to release")
+            self.db.execute("UPDATE dispatch_tasks SET state = 'ready', assignee = NULL, updated = ? WHERE id = ?",
+                            (iso(now()), task_id))
+            self._event("released", task, case, person)
+        return self.task(task_id)
+
+    async def handoff(self, task_id: str, by: str, *, person: str | None = None, queue: str | None = None,
+                      agent: str | None = None) -> Task:
+        """Give a task to a person, a role's queue or an agent (exactly one)."""
+        if sum(x is not None for x in (person, queue, agent)) != 1:
+            raise WorkError("hand off to exactly one of person, queue or agent")
+        with self.db.transaction():
+            task, case = self._open_task_or_fail(task_id)
+            new_queue = queue or (f"agent:{agent}" if agent else task.queue)
+            self.db.execute("UPDATE dispatch_tasks SET state = 'ready', assignee = ?, queue = ?, updated = ? WHERE id = ?",
+                            (person, new_queue, iso(now()), task_id))
+            self._event("handed_off", task, case, by, to_person=person, to_queue=new_queue)
+        return self.task(task_id)
+
+    async def complete(self, task_id: str, by: str, result: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Finish a task with its form's result. The process decides what opens next, or closes the case."""
+        result = result or {}
+        with self.db.transaction():
+            task, case = self._open_task_or_fail(task_id)
+            if task.form:
+                errors = sorted(e.message for e in Draft202012Validator(task.form).iter_errors(result))
+                if errors:
+                    raise WorkError("the result doesn't fit the task's form: " + "; ".join(errors))
+            self.db.execute("UPDATE dispatch_tasks SET state = 'done', assignee = COALESCE(assignee, ?), result = ?, "
+                            "updated = ? WHERE id = ?", (by, dumps(result), iso(now()), task_id))
+            self._event("completed", task, case, by, step=task.step, result=result)
+            self._apply(case, self.processes.get(case.process).advance(case, task, result), by)
+        return self.case_detail(case.id)
+
+    async def message(self, case_id: str, name: str, data: dict[str, Any] | None = None, actor: str = "api") -> dict[str, Any]:
+        """Send a message into a running case, such as "cleared" when the alert that started it clears."""
+        data = data or {}
+        with self.db.transaction():
+            case = self.case(case_id)
+            if case.state is not CaseState.OPEN:
+                raise WorkError(f"case {case_id} is {case.state.value}")
+            self.outbox.record("case.message", case.id, {"case_id": case.id, "message": name, "data": data},
+                               entities=case.entities, correlation=case.correlation, actor=actor)
+            self._apply(case, self.processes.get(case.process).message(case, name, data), actor)
+        return self.case_detail(case.id)
+
+    async def update_case(self, case_id: str, actor: str, *, priority: Priority | None = None,
+                          close: str | None = None, cancel: str | None = None) -> dict[str, Any]:
+        with self.db.transaction():
+            case = self.case(case_id)
+            if case.state is not CaseState.OPEN:
+                raise WorkError(f"case {case_id} is {case.state.value}")
+            if priority is not None:
+                self.db.execute("UPDATE dispatch_cases SET priority = ? WHERE id = ?", (priority.value, case_id))
+                self.db.execute("UPDATE dispatch_tasks SET priority = ? WHERE case_id = ? AND state IN ('ready', 'claimed')",
+                                (priority.value, case_id))
+                self.outbox.record("case.updated", case.id, {"case_id": case.id, "priority": priority.value},
+                                   entities=case.entities, correlation=case.correlation, actor=actor)
+            if close is not None:
+                self._close(case, close, CaseState.CLOSED, actor)
+            elif cancel is not None:
+                self._close(case, cancel, CaseState.CANCELLED, actor)
+        return self.case_detail(case_id)
+
+    def sweep(self, at: datetime | None = None) -> list[str]:
+        """Escalate every open task past its due time, once: raise its priority, and move it if its step says where."""
+        at = at or now()
+        done: list[str] = []
+        with self.db.transaction():
+            rows = self.db.query("SELECT * FROM dispatch_tasks WHERE state IN ('ready', 'claimed') AND escalated = 0 "
+                                 "AND due IS NOT NULL AND due < ?", (iso(at),))
+            for r in rows:
+                task, case = _task(r), self.case(r["case_id"])
+                to = r["escalate_to"]
+                self.db.execute(
+                    "UPDATE dispatch_tasks SET escalated = 1, priority = ?, queue = COALESCE(?, queue), "
+                    "assignee = CASE WHEN ? IS NULL THEN assignee ELSE NULL END, "
+                    "state = CASE WHEN ? IS NULL THEN state ELSE 'ready' END, updated = ? WHERE id = ?",
+                    (task.priority.raised().value, to, to, to, iso(at), task.id))
+                self._event("escalated", task, case, "sla", overdue_since=iso(task.due), to_queue=to)
+                done.append(task.id)
+        return done

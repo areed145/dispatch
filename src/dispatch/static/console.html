@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dispatch</title>
+<link rel="icon" href="/static/favicon.svg">
+<meta name="theme-color" content="#111217">
+<script>
+  (function () {
+    var t = localStorage.getItem("theme");
+    if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+  })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  /* The shared areed145 tokens (Coconut Barometer, Homelab), as in Relay's console. Accent: Dispatch's lamp. */
+  :root {
+    --bg: #f6f5f3; --surface: #ffffff; --surface-2: #efede9; --fg: #1c1917; --muted: #6f6a65; --line: #e4e1dc;
+    --accent: #c62a1a; --accent-fg: #ffffff; --accent-soft: color-mix(in srgb, #c62a1a 12%, #ffffff);
+    --ok: #15803d; --no: #c62828; --warn: #b45309; --shadow: 0 1px 4px rgba(0,0,0,.12);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #111217; --surface: #181b1f; --surface-2: #22252b; --fg: #f3f1ee; --muted: #9fa1ab; --line: #2c2f35;
+      --accent: #ff4b3a; --accent-fg: #0b0c0f; --accent-soft: color-mix(in srgb, #ff4b3a 16%, #181b1f);
+      --ok: #4ade80; --no: #f87171; --warn: #fbbf24; --shadow: 0 1px 4px rgba(0,0,0,.5);
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #111217; --surface: #181b1f; --surface-2: #22252b; --fg: #f3f1ee; --muted: #9fa1ab; --line: #2c2f35;
+    --accent: #ff4b3a; --accent-fg: #0b0c0f; --accent-soft: color-mix(in srgb, #ff4b3a 16%, #181b1f);
+    --ok: #4ade80; --no: #f87171; --warn: #fbbf24; --shadow: 0 1px 4px rgba(0,0,0,.5);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 "DM Sans", system-ui, sans-serif; }
+  .mono, code, td.mono { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid var(--line); }
+  header .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 17px; letter-spacing: -.01em; }
+  header .brand img { width: 32px; height: 32px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line);
+          color: var(--muted); text-decoration: none; font-size: 13px; background: var(--surface); cursor: pointer; }
+  .pill img { width: 20px; height: 20px; border-radius: 50%; }
+  .pill:hover { border-color: var(--accent); color: var(--fg); }
+  nav { display: flex; gap: 4px; margin-left: 12px; flex-wrap: wrap; }
+  nav button { border: 0; background: none; color: var(--muted); font: 500 13px "DM Sans", sans-serif; padding: 6px 12px;
+               border-radius: 999px; cursor: pointer; }
+  nav button[aria-current="page"] { color: var(--accent); background: var(--accent-soft); }
+  nav button kbd { font: 11px "JetBrains Mono", monospace; opacity: .6; margin-left: 4px; }
+  .spacer { flex: 1; }
+  .status { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); } .dot.no { background: var(--no); }
+  main { padding: 24px; max-width: 1400px; margin: 0 auto; }
+  .intro { color: var(--muted); margin: 0 0 16px; }
+  .table-wrap { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: auto; box-shadow: var(--shadow); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th { background: var(--surface-2); text-align: left; font-size: 12px; font-weight: 600; text-transform: uppercase;
+       letter-spacing: .05em; color: var(--muted); padding: 8px 12px; position: sticky; top: 0; }
+  td { padding: 6px 12px; border-top: 1px solid var(--line); vertical-align: top; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover td, tbody tr.sel td { background: var(--accent-soft); }
+  .chip { display: inline-block; padding: 0 8px; border-radius: 999px; background: var(--surface-2); font-size: 12px; }
+  pre { background: var(--surface-2); border-radius: 6px; padding: 12px; overflow: auto; font: 12px/1.5 "JetBrains Mono", monospace; margin: 16px 0 0; }
+  .empty { padding: 24px; color: var(--muted); text-align: center; }
+  input { height: 36px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--fg);
+          padding: 0 12px; font: 13px "JetBrains Mono", monospace; min-width: 280px; }
+  @media (max-width: 700px) { header { flex-wrap: wrap; padding: 12px; } main { padding: 12px; } .pill span { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><img src="/static/logo.svg" alt="">Dispatch</div>
+  <nav id="tabs"></nav>
+  <span class="spacer"></span>
+  <span class="status"><span class="dot" id="dot"></span><span id="site">…</span></span>
+  <button class="pill" id="theme" title="Light or dark (t)">◐</button>
+  <a class="pill" href="https://areed145.github.io/" title="All of areed145's projects"><img src="https://areed145.github.io/assets/avatar.png" alt=""><span>All projects</span></a>
+</header>
+<main>
+  <p class="intro">Who does what about it, and by when. Keys: <kbd>1</kbd>–<kbd>9</kbd> switch views, <kbd>j</kbd>/<kbd>k</kbd> move, <kbd>r</kbd> refresh, <kbd>t</kbd> theme.</p>
+  <div class="table-wrap"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div>
+  <pre id="detail" hidden></pre>
+</main>
+<script>
+/* Each view is one API list drawn as a table; a row opens its JSON below. Views are Dispatch-specific. */
+const VIEWS = [
+  {
+    "label": "Open cases",
+    "path": "/cases?state=open",
+    "columns": [
+      "id",
+      "title",
+      "process",
+      "priority",
+      "due",
+      "occurrences",
+      "entities"
+    ],
+    "empty": "No open cases."
+  },
+  {
+    "label": "Queues",
+    "path": "/queues",
+    "columns": [
+      "queue",
+      "waiting",
+      "escalated"
+    ],
+    "empty": "Every queue is empty."
+  },
+  {
+    "label": "Closed",
+    "path": "/cases?state=closed&limit=50",
+    "columns": [
+      "id",
+      "title",
+      "process",
+      "outcome",
+      "closed"
+    ]
+  },
+  {
+    "label": "Processes",
+    "path": "/api/processes",
+    "columns": [
+      "name",
+      "type",
+      "description",
+      "close_on"
+    ]
+  }
+];
+let current = 0, rows = [], sel = -1;
+const token = () => localStorage.getItem("dispatch-token") || "";
+async function api(path) {
+  const r = await fetch(path, {headers: token() ? {Authorization: "Bearer " + token()} : {}});
+  if (r.status === 401) { const t = prompt("Dispatch token"); if (t) { localStorage.setItem("dispatch-token", t); return api(path); } }
+  if (!r.ok) throw new Error(r.status + " " + (await r.text()));
+  return r.json();
+}
+function cell(v) {
+  if (v === null || v === undefined) return "";
+  if (Array.isArray(v)) return v.map(x => `<span class="chip">${esc(typeof x === "object" ? JSON.stringify(x) : x)}</span>`).join(" ");
+  if (typeof v === "object") return esc(JSON.stringify(v));
+  return esc(v);
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c])); }
+function drawTabs() {
+  document.getElementById("tabs").innerHTML = VIEWS.map((v, i) =>
+    `<button data-i="${i}" ${i === current ? 'aria-current="page"' : ""}>${esc(v.label)}<kbd>${i + 1}</kbd></button>`).join("");
+  document.querySelectorAll("#tabs button").forEach(b => b.addEventListener("click", () => show(+b.dataset.i)));
+}
+async function show(i) {
+  current = i; sel = -1; drawTabs();
+  const v = VIEWS[i];
+  document.getElementById("head").innerHTML = "<tr>" + v.columns.map(c => `<th>${esc(c)}</th>`).join("") + "</tr>";
+  const body = document.getElementById("rows");
+  document.getElementById("detail").hidden = true;
+  try { rows = await api(v.path); } catch (e) { body.innerHTML = `<tr><td class="empty" colspan="${v.columns.length}">${esc(e.message)}</td></tr>`; return; }
+  if (!Array.isArray(rows)) rows = rows.items || [rows];
+  body.innerHTML = rows.length ? rows.map((r, n) => `<tr data-n="${n}">` + v.columns.map(c => `<td class="${c === "id" ? "mono" : ""}">${cell(r[c])}</td>`).join("") + "</tr>").join("")
+                               : `<tr><td class="empty" colspan="${v.columns.length}">${esc(v.empty || "Nothing here yet.")}</td></tr>`;
+  body.querySelectorAll("tr[data-n]").forEach(tr => tr.addEventListener("click", () => pick(+tr.dataset.n)));
+}
+function pick(n) {
+  sel = n;
+  document.querySelectorAll("#rows tr").forEach(tr => tr.classList.toggle("sel", +tr.dataset.n === n));
+  const d = document.getElementById("detail"); d.hidden = false; d.textContent = JSON.stringify(rows[n], null, 2);
+}
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;
+  if (e.key >= "1" && e.key <= String(VIEWS.length)) show(+e.key - 1);
+  else if (e.key === "j" && rows.length) pick(Math.min(rows.length - 1, sel + 1));
+  else if (e.key === "k" && rows.length) pick(Math.max(0, sel - 1));
+  else if (e.key === "r") show(current);
+  else if (e.key === "t") toggleTheme();
+});
+function toggleTheme() {
+  const dark = document.documentElement.getAttribute("data-theme") === "dark" ||
+    (!document.documentElement.getAttribute("data-theme") && matchMedia("(prefers-color-scheme: dark)").matches);
+  const next = dark ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", next); localStorage.setItem("theme", next);
+}
+document.getElementById("theme").addEventListener("click", toggleTheme);
+async function health() {
+  try { const h = await (await fetch("/healthz")).json(); document.getElementById("site").textContent = h.site || "";
+        document.getElementById("dot").className = "dot " + (h.ok ? "ok" : "no"); }
+  catch { document.getElementById("dot").className = "dot no"; }
+}
+health(); setInterval(health, 15000); show(0);
+</script>
+</body>
+</html>

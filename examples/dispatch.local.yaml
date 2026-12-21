@@ -1,0 +1,41 @@
+# One node on a laptop, alone: no NATS needed. Set relay.enabled (or DISPATCH_NATS_URL) to join Relay.
+site: local
+store: "sqlite:///dispatch.db"
+relay: {enabled: false, kinds: [examples/kinds]}
+http: {port: 8100}
+
+roles:
+  adam: [ops, eng]
+
+processes:
+  triage:
+    description: Look at an alert, then either close it or hand it to engineering with a note
+    close_on: [cleared]
+    steps:
+      - {name: look, title: Look at the alert, role: ops, sla: 4h, escalate_to: eng}
+      - name: fix
+        title: Fix the cause
+        role: eng
+        sla: 2d
+        form:
+          type: object
+          required: [note]
+          properties: {note: {type: string}}
+
+triggers:
+  # Sigint alerts become triage cases, one per alert, closed when Sigint closes the alert.
+  - name: sigint-alerts
+    open: "sigint.*.alert.opened"
+    close: "sigint.*.alert.closed"
+    process: triage
+    key: [data.alert_id]
+    title: "Triage {data[monitor]} ({data[severity]})"
+    priority: {field: data.severity, map: {critical: urgent, warning: high}}
+  # Lattice review items become one queue item each, closed when the item is decided.
+  - name: lattice-reviews
+    open: "lattice.*.review.added"
+    close: "lattice.*.review.decided"
+    process: queue_item
+    queue: data-stewards
+    key: [data.review_id]
+    title: "Settle a suggested match"
