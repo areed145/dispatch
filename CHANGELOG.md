@@ -5,6 +5,16 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Fixed
+
+- One ordered life per case (relay#120). A trigger reads its open and close through one durable consumer,
+  `dispatch-<trigger>`, in the order Relay stored them, so after a backlog a close no longer overtakes its open and
+  leaves the case open forever; a close that still arrives first is held (`hold`, default 15m) and applied when the
+  case opens (relay#108). The old consumers' names came from Python's per-process `hash()`, so each restart made new
+  ones; the new names are stable. A case holds the set of its alerts (`member`, default `feedback`) and clears when the
+  last one clears: a repeat or a merged case's alert keeps it open, and a merged alert's close reaches the case it was
+  merged into (relay#99). `work.<site>.case.closed` and `case.message` list the alerts' states.
+
 ### Added
 
 - The shared developer kit's work tracking: bug and gap issue forms, a pull request template that links its issue, a Triage workflow that keeps the `needs triage` label honest, a Drills workflow that runs the five drills in `relay/drill/` against each change, and a shorter "Working here" section in `CLAUDE.md`.

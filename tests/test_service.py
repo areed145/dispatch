@@ -172,15 +172,18 @@ async def test_triage_accept_decline_merge() -> None:
     ]
     assert all(e.correlation for e in triaged) and triaged[0].correlation == first.id
 
-    # The alert clears: the live case closes.
-    await bus.deliver(
-        Envelope(
+    # Its own alert clears, but a2 was merged into it and is still open: the case waits for it (relay#99).
+    def cleared(n: int) -> Envelope:
+        return Envelope(
             source=Source(service="sigint", site="lake"),
             kind="sigint.alert.closed",
             entities=["ent_FREEZER"],
-            data={"alert_id": "a1"},
+            data={"alert_id": f"a{n}"},
         )
-    )
+
+    await bus.deliver(cleared(1))
+    assert s.case(case.id).state is CaseState.OPEN
+    await bus.deliver(cleared(2))
     assert s.case(case.id).state is CaseState.CLOSED and s.case(case.id).outcome == "cleared"
     await s.outbox.stop()
 

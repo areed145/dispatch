@@ -14,6 +14,14 @@ Every rule lives in configuration; nothing about Sigint, Lattice or Home Assista
         when: {data.class: alarm}             # only events whose fields match open cases (a list: any of them)
         triage: true                          # the case starts in triage: accept, decline or merge
         feedback: data.alert_id               # the source's own id for what started it, sent back with the triage
+        member: data.alert_id                 # names one alert across its open and close (default: feedback)
+        hold: 15m                             # how long a close that arrives before its open waits for it
+
+One case holds the set of its alerts: every alert counted against it (a repeat on its key, or a case merged into it)
+is a member, and the case clears when its last member clears, never on the first close. A trigger's open and close
+are read by one durable consumer, in the order Relay stored them, so after a backlog a close can't overtake its open;
+a close that still arrives first (from another stream, say) is held for ``hold`` and applied when its case opens,
+which then opens already cleared.
 
 A triaged case publishes ``work.<site>.case.triaged`` with the decision, a label for the source (``true`` when
 accepted, ``false`` when declined, ``consequential`` when merged into another case) and the ``source`` it came from:
@@ -32,6 +40,7 @@ from relay.subjects import check_pattern
 
 from .models import Priority
 from .plugins import load
+from .settings import parse_duration
 
 if TYPE_CHECKING:
     from .service import DispatchService
@@ -70,6 +79,8 @@ class RuleConfig(BaseModel):
     when: dict[str, Any] = Field(default_factory=dict)
     triage: bool = False
     feedback: str | None = None
+    member: str | None = None
+    hold: str = "15m"
 
 
 def lookup(env: Envelope, path: str) -> Any:
@@ -105,6 +116,13 @@ class RuleTrigger:
 
     def patterns(self) -> list[str]:
         return [p for p in (self.cfg.open, self.cfg.close) if p]
+
+    def member(self, env: Envelope, key: str) -> str:
+        """The one alert this event is about, the same in its open and its close. Without ``member`` or ``feedback``,
+        the key: every event on a key is then the same alert, and the first close clears the case."""
+        path = self.cfg.member or self.cfg.feedback
+        v = lookup(env, path) if path else None
+        return key if v is None else str(v)
 
     def key(self, env: Envelope, kind: str) -> str:
         parts = []
@@ -162,13 +180,15 @@ class RuleTrigger:
             if not self.wanted(env):
                 return
             data = env.data if isinstance(env.data, dict) else {"value": env.data}
+            key = self.key(env, env.kind)
             await svc.start_case(
                 self.cfg.process,
                 self.title(env),
                 entities=env.entities,
                 data=data,
                 priority=self.priority(env),
-                key=self.key(env, env.kind),
+                key=key,
+                member=self.member(env, key),
                 queue=self.cfg.queue,
                 correlation=env.correlation or env.id,
                 actor=f"trigger:{self.name}",
@@ -176,12 +196,33 @@ class RuleTrigger:
                 source=self.source(env),
             )
         elif self.cfg.close and matches(self.cfg.close, subject):
-            case = svc.open_case_by_key(self.key(env, self._open_kind()))
-            if case is None:
-                log.info("%s: %s matched no open case", self.name, subject)
-                return
+            key = self.key(env, self._open_kind())
             data = env.data if isinstance(env.data, dict) else {"value": env.data}
-            await svc.message(case.id, self.cfg.message, data, actor=f"trigger:{self.name}")
+            await svc.clear(
+                key,
+                self.member(env, key),
+                self.cfg.message,
+                data,
+                actor=f"trigger:{self.name}",
+                hold=parse_duration(self.cfg.hold),
+            )
+
+
+def covering(patterns: list[str]) -> list[str]:
+    """The fewest patterns that cover ``patterns`` from one stream, so one consumer reads them all in stream order:
+    ``sigint.*.alert.opened`` and ``sigint.*.alert.closed`` are ``sigint.*.alert.*``. Patterns in different domains
+    (so different streams) can't share a consumer and are returned as they are."""
+    if len(patterns) < 2 or len({p.split(".", 1)[0] for p in patterns}) > 1:
+        return list(patterns)
+    split = [p.split(".") for p in patterns]
+    if len({len(t) for t in split}) == 1 and not any(">" in t for t in split):
+        return [".".join(tok[0] if len(set(tok)) == 1 else "*" for tok in zip(*split, strict=True))]
+    prefix: list[str] = []
+    for tok in zip(*split, strict=False):
+        if len(set(tok)) > 1 or ">" in tok:
+            break
+        prefix.append(tok[0])
+    return [".".join([*prefix, ">"])]
 
 
 def build(raw: dict[str, Any]) -> Trigger:

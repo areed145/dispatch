@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -21,7 +21,7 @@ from .db import Database, dumps, iso, loads, now, parse_time
 from .models import Case, CaseState, Priority, Step, Task, TaskState, Triage
 from .processes import NextSteps, Processes
 from .settings import parse_duration
-from .triggers import Trigger, build
+from .triggers import Trigger, build, covering
 
 log = logging.getLogger("dispatch.service")
 
@@ -63,8 +63,22 @@ CREATE TABLE IF NOT EXISTS dispatch_tasks (
   created   TEXT NOT NULL,
   updated   TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS dispatch_tasks_open ON dispatch_tasks (state, queue, assignee)
+CREATE INDEX IF NOT EXISTS dispatch_tasks_open ON dispatch_tasks (state, queue, assignee);
+CREATE TABLE IF NOT EXISTS dispatch_held (
+  id      TEXT PRIMARY KEY,
+  key     TEXT NOT NULL,
+  member  TEXT NOT NULL,
+  message TEXT NOT NULL,
+  data    TEXT NOT NULL,
+  actor   TEXT NOT NULL,
+  until   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dispatch_held_key ON dispatch_held (key, member)
 """
+
+# A case's members: every alert counted against it, by the id its trigger gives it, open or cleared.
+ALERTS = "_alerts"
+MERGED_INTO = "_merged_into"
 
 # Columns added after the first release, for stores made before them.
 ADDED_COLUMNS = [("dispatch_cases", "triage", "TEXT"), ("dispatch_cases", "accepted", "TEXT")]
@@ -148,11 +162,16 @@ class DispatchService:
         self._tasks.append(asyncio.create_task(self._sweeper(), name="dispatch-sla"))
 
     async def connect(self) -> None:
-        """Connect to Relay, subscribe every trigger with a durable consumer, and start the outbox."""
+        """Connect to Relay, subscribe every trigger, and start the outbox.
+
+        Each trigger reads its open and close patterns through one durable consumer (``dispatch-<trigger>``), so its
+        events are handled one at a time in the order Relay stored them: after a backlog a close can't overtake its
+        open (relay#108). The name is stable, so a restart picks up where it left off."""
         await self.bus.start()
         for t in self.triggers:
-            for pattern in t.patterns():
-                await self.bus.consume(pattern, f"dispatch-{t.name}-{abs(hash(pattern)) % 10**6}", self._handler(t))
+            patterns = covering(t.patterns())
+            for i, pattern in enumerate(patterns):
+                await self.bus.consume(pattern, f"dispatch-{t.name}" + (f"-{i}" if i else ""), self._handler(t))
         self.outbox.start()
 
     def _handler(self, trigger: Trigger) -> Any:
@@ -286,14 +305,22 @@ class DispatchService:
         actor: str = "api",
         triage: bool = False,
         source: dict[str, Any] | None = None,
+        member: str | None = None,
     ) -> Case:
         """Start a case. With a ``key`` that matches an open case, that case is returned and counted again instead.
 
         ``triage`` starts it in triage, waiting for someone to accept, decline or merge it. ``source`` records what
-        started it (a trigger's event), so a triage decision can be sent back."""
+        started it (a trigger's event), so a triage decision can be sent back. ``member`` names the alert it is about:
+        the case holds the set of them and clears when the last one clears; a close for it that arrived first and is
+        being held is applied now."""
         proc = self.processes.get(process)
         with self.db.transaction():
             if key and (existing := self.open_case_by_key(key)):
+                if member is not None:
+                    alerts = dict(existing.data.get(ALERTS) or {})
+                    alerts[member] = "open"
+                    existing.data[ALERTS] = alerts
+                    self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(existing.data), existing.id))
                 self.db.execute("UPDATE dispatch_cases SET occurrences = occurrences + 1 WHERE id = ?", (existing.id,))
                 self.outbox.record(
                     "case.repeated",
@@ -303,6 +330,8 @@ class DispatchService:
                     correlation=existing.correlation,
                     actor=actor,
                 )
+                if member is not None:
+                    self._take_held(existing, key, member)
                 return self.case(existing.id)
             t = now()
             case = Case(
@@ -320,6 +349,8 @@ class DispatchService:
             )
             if source:
                 case.data["_source"] = source
+            if member is not None:
+                case.data[ALERTS] = {member: "open"}
             if queue:
                 case.data.setdefault("queue", queue)
             if assignee:
@@ -348,6 +379,8 @@ class DispatchService:
                 opened["triage"] = case.triage.value
             self.outbox.record("case.opened", case.id, opened, entities=case.entities, correlation=case.correlation, actor=actor)
             self._apply(case, proc.start(case), actor)
+            if key and member is not None:
+                self._take_held(self.case(case.id), key, member)
         return self.case(case.id)
 
     def _apply(self, case: Case, out: NextSteps, actor: str) -> None:
@@ -432,7 +465,7 @@ class DispatchService:
         self.outbox.record(
             "case.closed" if state is CaseState.CLOSED else "case.cancelled",
             case.id,
-            {"case_id": case.id, "outcome": outcome},
+            {"case_id": case.id, "outcome": outcome, **({"alerts": case.data[ALERTS]} if case.data.get(ALERTS) else {})},
             entities=case.entities,
             correlation=case.correlation,
             actor=actor,
@@ -519,16 +552,70 @@ class DispatchService:
             case = self.case(case_id)
             if case.state is not CaseState.OPEN:
                 raise WorkError(f"case {case_id} is {case.state.value}")
-            self.outbox.record(
-                "case.message",
-                case.id,
-                {"case_id": case.id, "message": name, "data": data},
-                entities=case.entities,
-                correlation=case.correlation,
-                actor=actor,
-            )
-            self._apply(case, self.processes.get(case.process).message(case, name, data), actor)
+            self._message(case, name, data, actor)
         return self.case_detail(case.id)
+
+    def _message(self, case: Case, name: str, data: dict[str, Any], actor: str, *, deliver: bool = True) -> None:
+        """Record a message on a case and, with ``deliver``, hand it to the case's process."""
+        body: dict[str, Any] = {"case_id": case.id, "message": name, "data": data}
+        if case.data.get(ALERTS):
+            body["alerts"] = case.data[ALERTS]
+        self.outbox.record("case.message", case.id, body, entities=case.entities, correlation=case.correlation, actor=actor)
+        if deliver:
+            self._apply(case, self.processes.get(case.process).message(case, name, data), actor)
+
+    async def clear(self, key: str, member: str, name: str, data: dict[str, Any], *, actor: str, hold: timedelta) -> Case | None:
+        """One of a case's alerts cleared. The case is the open one on ``key``, or the one a case on ``key`` was merged
+        into; it gets ``name`` (its process's close message) only when this was its last open alert (relay#99). With
+        no such case yet, the close is held for ``hold`` and applied when the case opens (relay#108)."""
+        with self.db.transaction():
+            case = self.open_case_by_key(key) or self._merged_root(key)
+            if case is None:
+                self.db.execute(
+                    "INSERT INTO dispatch_held (id, key, member, message, data, actor, until) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (str(new_id()), key, member, name, dumps(data), actor, iso(now() + hold)),
+                )
+                log.info("%s: closed before it opened; held for %s", key, hold)
+                return None
+            self._clear_member(case, member, name, data, actor)
+        return self.case(case.id)
+
+    def _clear_member(self, case: Case, member: str, name: str, data: dict[str, Any], actor: str) -> None:
+        alerts = case.data.get(ALERTS)
+        if not alerts:  # a case opened before cases held their alerts: the first close clears it, as it used to
+            self._message(case, name, data, actor)
+            return
+        if alerts.get(member) == "cleared":
+            return  # the same close again
+        alerts = {**alerts, member: "cleared"}
+        case.data[ALERTS] = alerts
+        self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
+        self._message(case, name, {**data, "member": member}, actor, deliver="open" not in alerts.values())
+
+    def _merged_root(self, key: str) -> Case | None:
+        """The open case that the latest case on ``key`` was merged into, following merges into merged cases."""
+        r = self.db.one(
+            "SELECT * FROM dispatch_cases WHERE key = ? AND triage = ? ORDER BY opened DESC LIMIT 1", (key, Triage.MERGED.value)
+        )
+        case = _case(r) if r else None
+        for _ in range(16):
+            if case is None or case.state is CaseState.OPEN:
+                return case
+            into = case.data.get(MERGED_INTO)
+            case = self.case(into) if into else None
+        return None
+
+    def _take_held(self, case: Case, key: str, member: str) -> None:
+        """Apply a close for ``member`` that arrived before its case opened, if one is still held."""
+        r = self.db.one(
+            "SELECT * FROM dispatch_held WHERE key = ? AND member = ? AND until >= ? ORDER BY until LIMIT 1",
+            (key, member, iso(now())),
+        )
+        if r is None:
+            return
+        self.db.execute("DELETE FROM dispatch_held WHERE id = ?", (r["id"],))
+        if case.state is CaseState.OPEN:
+            self._clear_member(case, member, r["message"], loads(r["data"]), r["actor"])
 
     async def update_case(
         self, case_id: str, actor: str, *, priority: Priority | None = None, close: str | None = None, cancel: str | None = None
@@ -638,6 +725,13 @@ class DispatchService:
                 raise WorkError(f"case {into} is {target.state.value}")
             self.db.execute("UPDATE dispatch_cases SET triage = ? WHERE id = ?", (Triage.MERGED.value, case.id))
             self.db.execute("UPDATE dispatch_cases SET occurrences = occurrences + ? WHERE id = ?", (case.occurrences, target.id))
+            # the root now holds the merged case's alerts, and their closes find it through the merged case (#99)
+            if case.data.get(ALERTS):
+                target.data[ALERTS] = {**(target.data.get(ALERTS) or {}), **case.data[ALERTS]}
+                self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(target.data), target.id))
+            case.data[MERGED_INTO] = target.id
+            case.data.pop(ALERTS, None)
+            self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
             self._triaged(case, Triage.MERGED, by, into=target.id)
             self.outbox.record(
                 "case.repeated",
@@ -660,6 +754,7 @@ class DispatchService:
         at = at or now()
         done: list[str] = []
         with self.db.transaction():
+            self.db.execute("DELETE FROM dispatch_held WHERE until < ?", (iso(at),))
             rows = self.db.query(
                 "SELECT * FROM dispatch_tasks WHERE state IN ('ready', 'claimed') AND escalated = 0 "
                 "AND due IS NOT NULL AND due < ?",
