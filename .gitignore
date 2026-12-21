@@ -12,3 +12,5 @@ site/
 !deploy/*.env.example
 dispatch.db
 dispatch.db-*
+.nats/
+.claude/settings.local.json
