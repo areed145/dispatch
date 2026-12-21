@@ -69,6 +69,7 @@ nav:
   - Getting started:
       - getting-started/index.md
       - Configuration: getting-started/configuration.md
+      - Running at home: getting-started/home.md
   - Concepts:
       - how-it-works/index.md
       - Principle and scope: how-it-works/scope.md

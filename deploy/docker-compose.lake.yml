@@ -1,0 +1,19 @@
+# Dispatch on the lake NUC. Start the Relay hub first (areed145/relay, deploy/docker-compose.hub.yml).
+#   cp lake.env.example lake.env   # fill in the NATS password and an API token
+#   docker compose -f docker-compose.lake.yml --env-file lake.env up -d
+services:
+  dispatch:
+    build: ..
+    command: ["dispatch", "serve"]
+    env_file: lake.env
+    environment:
+      DISPATCH_CONFIG: /etc/dispatch/dispatch.yaml
+    ports: ["8100:8100"]
+    extra_hosts: ["host.docker.internal:host-gateway"]   # reach the hub's NATS on the NUC's port 4222
+    volumes:
+      - ./dispatch.lake.yaml:/etc/dispatch/dispatch.yaml:ro
+      - ../examples/kinds:/etc/dispatch/kinds:ro
+      - dispatch-data:/var/lib/dispatch
+    restart: unless-stopped
+volumes:
+  dispatch-data:
