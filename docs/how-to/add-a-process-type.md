@@ -6,7 +6,7 @@ This guide adds a type without changing Dispatch.
 ## 1. Write the class
 
 A process type takes `(name, description=..., **options)`, where the options are the rest of the process's entry
-under `processes:`. It has `name` and `description`, and four methods. Each of the first three returns an `Outcome`:
+under `processes:`. It has `name` and `description`, and four methods. Each of the first three returns a `NextSteps`:
 the steps to open next and, optionally, the outcome to close the case with.
 
 | Method | Called when |
@@ -20,7 +20,7 @@ the steps to open next and, optionally, the outcome to close the case with.
 from typing import Any
 
 from dispatch.models import Case, Step, Task
-from dispatch.processes import Outcome
+from dispatch.processes import NextSteps
 
 
 class Checklist:
@@ -32,15 +32,15 @@ class Checklist:
         self.name, self.description = name, description
         self.steps = [Step(name=f"check-{i}", title=c, role=role) for i, c in enumerate(checks, 1)]
 
-    def start(self, case: Case) -> Outcome:
-        return Outcome(steps=self.steps[:1])
+    def start(self, case: Case) -> NextSteps:
+        return NextSteps(steps=self.steps[:1])
 
-    def advance(self, case: Case, task: Task, result: dict[str, Any]) -> Outcome:
+    def advance(self, case: Case, task: Task, result: dict[str, Any]) -> NextSteps:
         i = [s.name for s in self.steps].index(task.step)
-        return Outcome(steps=[self.steps[i + 1]]) if i + 1 < len(self.steps) else Outcome(close="done")
+        return NextSteps(steps=[self.steps[i + 1]]) if i + 1 < len(self.steps) else NextSteps(close="done")
 
-    def message(self, case: Case, name: str, data: dict[str, Any]) -> Outcome:
-        return Outcome(close=name) if name == "cancelled" else Outcome()
+    def message(self, case: Case, name: str, data: dict[str, Any]) -> NextSteps:
+        return NextSteps(close=name) if name == "cancelled" else NextSteps()
 
     def describe(self) -> dict[str, Any]:
         return {"name": self.name, "type": self.type, "description": self.description,
