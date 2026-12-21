@@ -21,3 +21,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Older stores gain the `triage` and `accepted` columns on start.
+
+### Fixed
+
+- The person who accepts a case in triage is kept on it, so a step after an agent's brief goes to them and not to
+  the default queue.

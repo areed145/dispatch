@@ -610,8 +610,11 @@ class DispatchService:
                 )
                 self._event("completed", task, case, by, step=task.step, result={"triage": "accepted"})
                 out = self.processes.get(case.process).advance(case, task, {"triage": "accepted"})
-                if out.close is None:
-                    case.data.setdefault("assignee", by)  # the next step goes to whoever accepted it, unless it says
+                if out.close is None and "assignee" not in case.data:
+                    # every later step without a role, person or agent goes to whoever accepted it, so keep it on the
+                    # case: a step after an agent's brief is opened from the stored case, not this one
+                    case.data["assignee"] = by
+                    self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
                 self._apply(case, out, by)
         return self.case_detail(case_id)
 
