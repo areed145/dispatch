@@ -19,7 +19,7 @@ from .bus import Bus, Outbox, caused_by
 from .config import Config
 from .db import Database, dumps, iso, loads, now, parse_time
 from .models import Case, CaseState, Priority, Step, Task, TaskState, Triage
-from .processes import Outcome, Processes
+from .processes import NextSteps, Processes
 from .settings import parse_duration
 from .triggers import Trigger, build
 
@@ -350,7 +350,7 @@ class DispatchService:
             self._apply(case, proc.start(case), actor)
         return self.case(case.id)
 
-    def _apply(self, case: Case, out: Outcome, actor: str) -> None:
+    def _apply(self, case: Case, out: NextSteps, actor: str) -> None:
         for step in out.steps:
             self._open_task(case, step, actor)
         if out.close is not None:
