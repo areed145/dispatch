@@ -79,6 +79,8 @@ CREATE INDEX IF NOT EXISTS dispatch_held_key ON dispatch_held (key, member)
 # A case's members: every alert counted against it, by the id its trigger gives it, open or cleared.
 ALERTS = "_alerts"
 MERGED_INTO = "_merged_into"
+# The alarm's time to respond, when its trigger takes it: within_s, the time it is due by, and the steps it times.
+RESPOND = "_respond"
 
 # Columns added after the first release, for stores made before them.
 ADDED_COLUMNS = [("dispatch_cases", "triage", "TEXT"), ("dispatch_cases", "accepted", "TEXT")]
@@ -306,13 +308,16 @@ class DispatchService:
         triage: bool = False,
         source: dict[str, Any] | None = None,
         member: str | None = None,
+        respond_within: timedelta | None = None,
+        respond_steps: list[str] | None = None,
     ) -> Case:
         """Start a case. With a ``key`` that matches an open case, that case is returned and counted again instead.
 
         ``triage`` starts it in triage, waiting for someone to accept, decline or merge it. ``source`` records what
         started it (a trigger's event), so a triage decision can be sent back. ``member`` names the alert it is about:
         the case holds the set of them and clears when the last one clears; a close for it that arrived first and is
-        being held is applied now."""
+        being held is applied now. ``respond_within`` is the alarm's time to respond: the steps in ``respond_steps``
+        (every step when empty) are due that long after the case opens, instead of after their own SLA (relay#112)."""
         proc = self.processes.get(process)
         with self.db.transaction():
             if key and (existing := self.open_case_by_key(key)):
@@ -351,6 +356,12 @@ class DispatchService:
                 case.data["_source"] = source
             if member is not None:
                 case.data[ALERTS] = {member: "open"}
+            if respond_within is not None:
+                case.data[RESPOND] = {
+                    "within_s": round(respond_within.total_seconds(), 3),
+                    "by": iso(t + respond_within),
+                    "steps": list(respond_steps or []),
+                }
             if queue:
                 case.data.setdefault("queue", queue)
             if assignee:
@@ -395,6 +406,9 @@ class DispatchService:
         assignee = step.person or (None if (step.role or step.agent) else case.data.get("assignee"))
         queue = step.role or (f"agent:{step.agent}" if step.agent else None) or case.data.get("queue") or self.cfg.default_queue
         due = t + parse_duration(step.sla) if step.sla else None
+        respond = case.data.get(RESPOND)
+        if respond and (not respond.get("steps") or step.name in respond["steps"]):
+            due = parse_time(respond["by"])  # the alarm's time to respond, counted from when the case opened
         task = Task(
             id=f"task_{new_id()}",
             case_id=case.id,

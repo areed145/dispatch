@@ -157,3 +157,39 @@ def s_now():  # type: ignore[no-untyped-def]
     from dispatch.db import now
 
     return now()
+
+
+# -- time to respond from the alarm (relay#112) --------------------------------------------------------------------
+async def test_a_step_is_due_by_the_alarms_time_to_respond() -> None:
+    """relay#112: the glide slope's record gives 2 minutes and the edge lights' 15; both got the process's SLA."""
+    from dispatch.db import parse_time
+
+    s = await _svc(sla_from={"field": "data.respond_within_s", "steps": ["respond"]})
+    bus: MemoryBus = s.bus  # type: ignore[assignment]
+    await bus.deliver(alert("opened", "gs", respond_within_s=120))
+    await bus.deliver(alert("opened", "lights", respond_within_s=900))
+    await bus.deliver(alert("opened", "none"))  # no time to respond: the step's own SLA
+    cases = {c.key: c for c in s.cases()}
+    for key, within in (("alarms:gs", 120), ("alarms:lights", 900)):
+        case = cases[key]
+        assert case.data["_respond"]["within_s"] == within
+        assert parse_time(case.data["_respond"]["by"]) == case.opened + timedelta(seconds=within)
+    gs = cases["alarms:gs"]
+    triage = next(t for t in s.case_detail(gs.id)["tasks"] if t["step"] == "triage")
+    assert triage["due"] is None  # not one of the steps the alarm times
+    detail = await s.accept(gs.id, "adam")
+    respond = next(t for t in detail["tasks"] if t["step"] == "respond")
+    assert parse_time(respond["due"]) == gs.opened + timedelta(seconds=120)
+    assert "_respond" not in cases["alarms:none"].data
+    await s.outbox.stop()
+
+
+async def test_a_drill_can_scale_the_time_to_respond() -> None:
+    s = await _svc(sla_from={"field": "data.respond_within_s", "scale": 0.01})
+    bus: MemoryBus = s.bus  # type: ignore[assignment]
+    await bus.deliver(alert("opened", "mw-04", respond_within_s=14400))
+    [case] = s.cases()
+    assert case.data["_respond"]["within_s"] == 144
+    [triage] = s.case_detail(case.id)["tasks"]
+    assert triage["due"] is not None  # no steps named: every step is due by it
+    await s.outbox.stop()

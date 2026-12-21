@@ -16,6 +16,10 @@ Every rule lives in configuration; nothing about Sigint, Lattice or Home Assista
         feedback: data.alert_id               # the source's own id for what started it, sent back with the triage
         member: data.alert_id                 # names one alert across its open and close (default: feedback)
         hold: 15m                             # how long a close that arrives before its open waits for it
+        sla_from:                             # the alarm's own time to respond sets the steps' time limit
+          field: data.respond_within_s        # seconds, on the event that opens the case
+          steps: [respond]                    # which steps it times (default: every step)
+          scale: 1.0                          # for drills that compress time: a night in minutes
 
 One case holds the set of its alerts: every alert counted against it (a repeat on its key, or a case merged into it)
 is a member, and the case clears when its last member clears, never on the first close. A trigger's open and close
@@ -32,6 +36,7 @@ calls it.
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -63,6 +68,16 @@ class PriorityRule(BaseModel):
     default: Priority = Priority.NORMAL
 
 
+class SlaFrom(BaseModel):
+    """The alarm's time to respond, read from the event that opens a case, as the due time of its steps (relay#112)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str
+    steps: list[str] = Field(default_factory=list)
+    scale: float = Field(default=1.0, gt=0)
+
+
 class RuleConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -81,6 +96,7 @@ class RuleConfig(BaseModel):
     feedback: str | None = None
     member: str | None = None
     hold: str = "15m"
+    sla_from: SlaFrom | None = None
 
 
 def lookup(env: Envelope, path: str) -> Any:
@@ -116,6 +132,18 @@ class RuleTrigger:
 
     def patterns(self) -> list[str]:
         return [p for p in (self.cfg.open, self.cfg.close) if p]
+
+    def respond_within(self, env: Envelope) -> timedelta | None:
+        """The alarm's time to respond, scaled, or None when the trigger doesn't take it or the event doesn't carry it."""
+        sf = self.cfg.sla_from
+        if sf is None:
+            return None
+        v = lookup(env, sf.field)
+        try:
+            seconds = float(v)
+        except (TypeError, ValueError):
+            return None
+        return timedelta(seconds=seconds * sf.scale) if seconds > 0 else None
 
     def member(self, env: Envelope, key: str) -> str:
         """The one alert this event is about, the same in its open and its close. Without ``member`` or ``feedback``,
@@ -189,6 +217,8 @@ class RuleTrigger:
                 priority=self.priority(env),
                 key=key,
                 member=self.member(env, key),
+                respond_within=self.respond_within(env),
+                respond_steps=self.cfg.sla_from.steps if self.cfg.sla_from else None,
                 queue=self.cfg.queue,
                 correlation=env.correlation or env.id,
                 actor=f"trigger:{self.name}",
