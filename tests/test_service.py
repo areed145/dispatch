@@ -253,3 +253,31 @@ def test_old_stores_gain_the_triage_columns(tmp_path: Any) -> None:
     db = Database(f"sqlite:///{path}")
     DispatchService(config(), db, MemoryBus("dispatch", "lake"))
     assert {"triage", "accepted"} <= {r["name"] for r in db.query("PRAGMA table_info(dispatch_cases)")}
+
+
+async def test_a_step_after_an_agent_goes_to_whoever_accepted() -> None:
+    """triage, an agent's brief, then respond: respond goes to the person who accepted, not the default queue."""
+    from dispatch.bus import MemoryBus
+    from dispatch.db import Database
+
+    from .conftest import config
+
+    alarm = {
+        "close_on": ["cleared"],
+        "steps": [
+            {"name": "triage", "title": "Triage", "role": "ops"},
+            {"name": "brief", "title": "Brief", "agent": "seer"},
+            {"name": "respond", "title": "Respond"},
+        ],
+    }
+    s = DispatchService(config(processes={"alarm": alarm}), Database("memory"), MemoryBus("dispatch", "lake"))
+    await s.connect()
+    case = await s.start_case("alarm", "Unit B tripped", triage=True)
+    await s.accept(case.id, "adam")
+    assert s.case(case.id).data["assignee"] == "adam"
+    [brief] = s.work_for("agent:seer")
+    await s.claim(brief.id, "agent:seer")
+    detail = await s.complete(brief.id, "agent:seer", {"answer": "one lesson"})
+    respond = next(t for t in detail["tasks"] if t["step"] == "respond")
+    assert respond["assignee"] == "adam" and respond["id"] in [x.id for x in s.work_for("adam", [])]
+    await s.outbox.stop()
