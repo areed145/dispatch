@@ -20,9 +20,10 @@ The architecture, with the subjects each piece publishes and what is built or pl
 https://areed145.github.io/relay/ops-os/ (source: `docs/ops-os.md` in the relay repo).
 Keep it current when a link between pieces changes.
 
-How every piece is built (stack, UI, APIs, messages and operations) is https://areed145.github.io/relay/conventions/
-(source: `docs/conventions.md` in the relay repo). Follow it, list any difference in its "Where pieces differ today"
-table, and change the page before changing a convention.
+How every piece is built (repo layout, stack, APIs, messages, data, UI, security, observability, testing and
+releases) is https://areed145.github.io/relay/conventions/ (source: `docs/conventions.md` in the relay repo). Follow
+it in new code, fix a gap when you touch it, and change the page before changing a convention. Relay's
+`tools/check_conventions.py` reports what each repo is missing.
 
 Dispatch's triggers turn events on Relay, such as a Sigint alert, into cases about Lattice entities, and every change
 goes back out on Relay. Agent steps are worked by Seer, a change to equipment is a request to Helm, and Conn shows the
