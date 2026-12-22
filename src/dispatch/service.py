@@ -18,6 +18,7 @@ from relay import Envelope, new_id
 
 from .bus import Bus, Outbox, caused_by
 from .config import Config
+from .consumers import Consumers, Wanted
 from .db import Database, dumps, iso, loads, now, parse_time
 from .errors import WorkError
 from .handover import Handovers, HandoverState
@@ -202,9 +203,10 @@ class DispatchService:
         self.helm = Helm(cfg.helm)
         self.handovers = Handovers(self, cfg.handover)
         self.setups = SetupStore(db)
+        self.consumers = Consumers(db)
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
-        self._heard: set[str] = set()
+        self._heard: dict[str, str] = {}  # the consumers running now, and the pattern each reads
         self._setting_up, self._subscribing = asyncio.Lock(), asyncio.Lock()
         self.processes: Processes
         self.triggers: list[Trigger]
@@ -240,42 +242,58 @@ class DispatchService:
             self.paging.resume()
         self._reading.set()
 
-    def _wanted(self) -> dict[str, tuple[str, Any]]:
-        """Every consumer the node should have now: its durable name, the pattern it reads and what handles it."""
-        out: dict[str, tuple[str, Any]] = {}
+    def _wanted(self) -> list[Wanted]:
+        """Every consumer the node should have now: whose it is, the pattern it reads and a name for a new one."""
+        out: list[Wanted] = []
         own = {t.get("name") for t in self.file.triggers}
         for t in self.triggers:
             for i, pattern in enumerate(covering(t.patterns())):
                 name = f"dispatch-{t.name}" + (f"-{i}" if i else "")
                 if t.name not in own:  # the file's keep the plain names they have always had
                     name += f"-{_mark(pattern)}"
-                out[name] = (pattern, self._handler(t.name))
+                out.append(Wanted(f"trigger:{t.name}", pattern, name))
         for rule in self.cfg.paging.events if self.cfg.paging else []:
             for i, pattern in enumerate(covering(rule.patterns())):
-                out[f"dispatch-page-{rule.name}-{i}-{_mark(pattern)}"] = (pattern, self._page_on(rule.name))
+                out.append(Wanted(f"page:{rule.name}", pattern, f"dispatch-page-{rule.name}-{i}-{_mark(pattern)}"))
+        return out
+
+    def _set_aside(self) -> set[str]:
+        """The triggers and page rules of setups left out for now: their consumers wait until that is put right."""
+        out: set[str] = set()
+        for r in self.setups.rows():
+            if r["site"] in self.left_out:
+                out |= {f"trigger:{t.get('name')}" for t in r["body"].get("triggers", [])}
+                out |= {f"page:{e.get('name')}" for e in r["body"].get("paging", {}).get("events", [])}
         return out
 
     async def _subscribe(self) -> None:
         """Bring the consumers in step with the triggers and page rules. One that can't subscribe doesn't stop the
         others: it is kept in ``unheard``, turns the health check red, and is tried again with each sweep."""
         async with self._subscribing:
-            wanted = self._wanted()
-            for name in self._heard - set(wanted):
-                self._heard.discard(name)
+            wanted = self.consumers.assign(self._wanted(), self._set_aside())
+            stale = self.consumers.stale()
+            for name in (stale | set(self._heard)) - set(wanted):
+                self._heard.pop(name, None)
                 try:
                     await self.bus.forget(name)
+                    self.consumers.drop(name)
                 except Exception as e:
                     log.warning("the consumer %s could not be removed: %s", name, e)
             self.unheard = {}
-            for name, (pattern, handler) in wanted.items():
-                if name in self._heard:
+            for name, w in wanted.items():
+                if self._heard.get(name) == w.pattern:
                     continue
+                kind, _, of = w.owner.partition(":")
                 try:
-                    await self.bus.consume(pattern, name, handler)
-                    self._heard.add(name)
+                    if name in stale:
+                        await self.bus.forget(name)
+                        self.consumers.cleared(name)
+                    await self.bus.consume(w.pattern, name, self._handler(of) if kind == "trigger" else self._page_on(of))
+                    self.consumers.reads(name, w.pattern)
+                    self._heard[name] = w.pattern
                 except Exception as e:
-                    self.unheard[name] = f"{pattern}: {e or type(e).__name__}"
-                    log.error("can't listen to %s: %s", pattern, e or type(e).__name__)
+                    self.unheard[name] = f"{w.pattern}: {e or type(e).__name__}"
+                    log.error("can't listen to %s: %s", w.pattern, e or type(e).__name__)
 
     # -- what each site adds ---------------------------------------------------------------------------------
     def _sound(self, rows: list[dict[str, Any]]) -> tuple[dict[str, Setup], dict[str, str]]:

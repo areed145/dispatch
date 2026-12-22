@@ -243,3 +243,18 @@ async def test_over_relay_a_trigger_taken_away_and_put_back_skips_what_it_missed
                 await eventually(lambda: [c.title for c in svc.cases()] == ["two", "one"])
         finally:
             await svc.stop()
+
+
+async def test_a_setup_left_out_for_now_keeps_its_consumers(tmp_path: Path) -> None:
+    """The file took a name of its own, so the setup doesn't fit until that is put right: its alarms wait for it."""
+    url = f"sqlite:///{tmp_path}/d.db"
+    svc = await node(db=Database(url))
+    await svc.set_up("hewie", setup(), "adam")
+    had = set(svc.bus.durables)  # type: ignore[attr-defined]
+    await svc.stop()
+    svc = await node(bare(processes=HEWIE["processes"]), Database(url))
+    assert svc.left_out and not svc.consumers.stale()
+    await svc.stop()
+    svc = await node(db=Database(url))
+    assert set(svc.bus.durables) == had and not svc.consumers.stale()  # type: ignore[attr-defined]
+    await svc.stop()
