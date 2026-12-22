@@ -371,3 +371,38 @@ async def test_a_quiet_site_opens_a_case_that_closes_when_it_is_back() -> None:
     await bus.deliver(say("back", "hewie"))
     assert s.case(case.id).state is CaseState.CLOSED
     await s.outbox.stop()
+
+
+async def test_a_site_running_out_of_room_opens_a_case_that_closes_when_it_has_room() -> None:
+    """The lake's own triggers, with a site that is quiet as well: two cases, each closed by its own event (relay#235)."""
+    from pathlib import Path
+
+    import pytest
+    import yaml
+    from relay import Kind
+
+    try:
+        Kind.parse("relay.space.low")
+    except ValueError:
+        pytest.skip("the installed relay-bus says nothing about room yet")
+    lake = yaml.safe_load((Path(__file__).parents[1] / "deploy" / "dispatch.lake.yaml").read_text())
+    rules = [t for t in lake["triggers"] if t["name"] in ("quiet-sites", "low-space")]
+    s = DispatchService(config(processes=lake["processes"], triggers=rules), Database("memory"), MemoryBus("dispatch", "lake"))
+    await s.connect()
+    bus: MemoryBus = s.bus  # type: ignore[assignment]
+
+    def say(kind: str, site: str) -> Envelope:
+        data = {"site": site, "summary": f"{site} is running out of room: has 1.0 GB of disk left", "low": ["disk"]}
+        return Envelope(source=Source(service="relay", site="lake"), kind=kind, data=data)
+
+    await bus.deliver(say("relay.site.quiet", "hewie"))
+    await bus.deliver(say("relay.space.low", "hewie"))
+    [low] = [c for c in s.cases() if "room" in c.title]
+    assert low.title == "hewie is running out of room: has 1.0 GB of disk left"
+    assert low.priority is Priority.HIGH and low.triage == "pending" and len(s.cases()) == 2
+    await bus.deliver(say("relay.space.ok", "lake"))
+    await bus.deliver(say("relay.site.back", "hewie"))
+    assert s.case(low.id).state is CaseState.OPEN
+    await bus.deliver(say("relay.space.ok", "hewie"))
+    assert s.case(low.id).state is CaseState.CLOSED
+    await s.outbox.stop()

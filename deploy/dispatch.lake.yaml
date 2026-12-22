@@ -114,3 +114,13 @@ triggers:
     key: [data.site]
     title: "{data[site]} went quiet"
     priority: high
+  # A site running out of room for messages: once it is full, Relay can't take new ones, alarms among them. The hub says
+  # so while there is still room, and says so again when there is enough, which closes the case.
+  - name: low-space
+    open: "relay.*.space.low"
+    close: "relay.*.space.ok"
+    process: alarm
+    triage: true
+    key: [data.site]
+    title: "{data[summary]}"
+    priority: high

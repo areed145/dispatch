@@ -42,7 +42,7 @@ dispatch -c dispatch.yaml check     # lists the processes and triggers it loaded
 Turn Relay on (`relay.enabled: true` and `nats.servers`, or just `DISPATCH_NATS_URL`) and restart. Each trigger uses a
 durable consumer, so a Dispatch that was down catches up on what it missed.
 
-## 4. Open a case when a site goes quiet
+## 4. Open a case when a site goes quiet or runs out of room
 
 Silence from a site is an alarm of its own: its alarms can't reach anyone. Relay's hub publishes `relay.<hub>.site.quiet`
 when a site's heartbeats stop and `relay.<hub>.site.back` when they return, so the same rule turns it into a case:
@@ -57,7 +57,22 @@ when a site's heartbeats stop and `relay.<hub>.site.back` when they return, so t
     priority: high
 ```
 
-Both events are stored only at a hub, so this trigger belongs to the Dispatch that runs there.
+A site running out of disk ends the same way, because Relay then refuses new messages, alarms among them. The hub says so
+while there is still room, with `relay.<hub>.space.low`, and says `relay.<hub>.space.ok` once there is enough:
+
+```yaml
+  - name: low-space
+    open: "relay.*.space.low"
+    close: "relay.*.space.ok"
+    process: triage
+    key: [data.site]
+    title: "{data[summary]}"         # lake is running out of room: has 1.4 GB of disk left (warns under 2.0 GB)
+    priority: high
+```
+
+Dispatch needs a `relay-bus` that knows these two kinds (areed145/relay#235): an older one sends them to dead letters.
+
+These events are stored only at a hub, so these triggers belong to the Dispatch that runs there.
 
 ## 5. Try it without Relay
 
