@@ -20,6 +20,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A step that waits for someone can be claimed only by them, or by whoever it is offered to on its own (#27). Anyone could take it before its assignee had claimed it. When the assignee is away, hand the step to a queue first (`POST /tasks/{id}/handoff`).
 - A page can't be lost silently to an old kinds folder (#24). Dispatch's own kinds ship in the package
   (`src/dispatch/kinds/work.yaml`, moved from `examples/kinds/`) and win over the same ones in `relay.kinds`, so the lake
   no longer mounts them. An event its check refuses is counted as `refused_events` in `/api/info`, turns `ok` false in
