@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from jsonschema import Draft202012Validator
-from relay import Envelope, new_id
+from relay import Envelope, matches, new_id
 
 from .bus import Bus, Outbox, caused_by
 from .config import Config
@@ -439,6 +439,20 @@ class DispatchService:
         if not any(self.on_call(x.to, at).people if at else self._held(cfg, x.to) for x in levels):
             return f"nobody {'now ' if at else ''}holds {' or '.join(dict.fromkeys(repr(x.to) for x in levels))}"
         return None
+
+    def triggers_for(self, subject: str | None = None) -> list[dict[str, Any]]:
+        """The triggers that a recipient rule can name, or those of them that open a case on ``subject``: what each starts,
+        and ``to``, whose queue its first step goes to when no rule says otherwise."""
+        out = []
+        for t in self.triggers:
+            if not isinstance(t, RuleTrigger) or (subject and not matches(t.cfg.open, subject)):
+                continue
+            first: dict[str, Any] = next(
+                (s for s in self.processes.get(t.cfg.process).describe().get("steps", []) if not s.get("agent")), {}
+            )
+            to = first.get("role") or t.cfg.queue or self.cfg.default_queue
+            out.append({"name": t.name, "open": t.cfg.open, "when": t.cfg.when, "process": t.cfg.process, "to": to})
+        return out
 
     def _lost_rules(self, run: Running | None = None) -> list[str]:
         """The rules that reach nobody now, and why: their alarms go where the trigger's process says."""

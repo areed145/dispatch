@@ -211,6 +211,12 @@ def create_app(
         gone = await call(lambda: svc.take_down(site, who.named(by, "by", "api")))
         return gone.model_dump(mode="json", exclude_unset=True)
 
+    @app.get("/api/triggers", summary="The triggers a recipient rule can name")
+    async def triggers(who: Reader, subject: str | None = None) -> list[dict[str, Any]]:
+        """All of them, or those that open a case on ``subject``, such as ``sigint.lake.alert.opened``. ``to`` is whose queue
+        the case goes to when no rule says otherwise."""
+        return svc.triggers_for(subject)
+
     @app.get("/api/recipients", summary="Who hears about single alarms")
     async def recipients(who: Reader) -> list[dict[str, Any]]:
         return [r.model_dump(mode="json") for r in svc.recipients.all()]

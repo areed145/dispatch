@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `GET /api/triggers?subject=` lists the triggers that a recipient rule can name, and whose queue each one's case goes to
+  without one, so a screen can offer them (areed145/relay#200).
 - `PUT /api/recipients/{alarm}` says who hears about one alarm, without sending the site's setup (areed145/relay#199). The
   rule belongs to a trigger, so the alarm still opens one case; its first step goes to another role's queue, or with
   `quiet` there is one page without a sound and no case. A change names the version it changes and is refused when someone

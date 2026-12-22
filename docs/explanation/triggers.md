@@ -113,6 +113,9 @@ curl -X PUT http://dispatch:8093/api/recipients/front-door-open -H "Authorizatio
   -H "Content-Type: application/json" -d '{"trigger": "sigint-alarms", "to": "owner"}'
 ```
 
+`GET /api/triggers?subject=sigint.lake.alert.opened` lists the triggers that hear a site's alarms, and whose queue each one's
+case goes to without a rule.
+
 The path names the alarm by its record in Sigint, which the trigger finds in `data.record` (set `record` on the trigger if
 yours is elsewhere).
 
