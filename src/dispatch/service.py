@@ -227,6 +227,7 @@ class DispatchService:
                 # a durable keeps the pattern it was made with, so a rule that changes its events gets another name
                 mark = hashlib.sha256(pattern.encode()).hexdigest()[:8]
                 await self.bus.consume(pattern, f"dispatch-page-{rule.name}-{i}-{mark}", self._page_on(rule))
+        self.outbox.retry(self.paging.resend if self.paging else lambda kind, data: True)
         self.outbox.start()
         if self.paging:
             self.paging.resume()
@@ -289,12 +290,21 @@ class DispatchService:
         await self.helm.close()
         await self.bus.close()
 
+    def health(self) -> dict[str, Any]:
+        """Whether Dispatch is doing its job: not when Relay's checks refused an event, which may have been a page."""
+        n = self.outbox.refused()
+        out: dict[str, Any] = {"ok": n == 0, "site": self.cfg.site, "relay": self.bus.connected}
+        if n:
+            out["detail"] = f"{n} event{'s' if n > 1 else ''} refused before reaching Relay; see the log, fix it and restart"
+        return out
+
     def info(self) -> dict[str, Any]:
         return {
             "site": self.cfg.site,
             "relay": self.cfg.relay.enabled,
             "connected": self.bus.connected,
             "unsent_events": self.outbox.unsent(),
+            "refused_events": self.outbox.refused(),
             "processes": [p.name for p in self.processes.all()],
             "triggers": [t.name for t in self.triggers],
         }

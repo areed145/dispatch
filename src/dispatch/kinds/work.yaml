@@ -1,4 +1,4 @@
-# Dispatch's events on Relay: work.<site>.case.* and work.<site>.task.*. Register these at the hub.
+# Dispatch's events on Relay: work.<site>.case.* and work.<site>.task.*. Dispatch always checks against this file; the hub needs it too.
 kinds:
   - kind: work.case.opened
     description: A case was started

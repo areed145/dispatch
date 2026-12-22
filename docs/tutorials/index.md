@@ -36,7 +36,7 @@ curl 'localhost:8100/work?for=adam'
 
 ## Join Relay
 
-1. Register Dispatch's kinds at the hub: copy `examples/kinds/work.yaml` into Relay's registry paths, and add `work`
+1. Register Dispatch's kinds at the hub: copy `src/dispatch/kinds/work.yaml` into Relay's registry paths, and add `work`
    to Relay's `topology.domains` so a stream stores `work.>`.
 2. Set `relay.enabled: true` and `nats.servers` in Dispatch's config, or just `DISPATCH_NATS_URL`.
 3. Restart. Triggers subscribe with durable consumers, so Dispatch picks up where it left off after a restart, and

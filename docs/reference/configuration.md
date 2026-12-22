@@ -7,7 +7,7 @@ domain lives here: processes, triggers, roles and queues. `examples/dispatch.loc
 site: lake                         # this node's site, as in Relay
 store: "postgresql://dispatch@db/dispatch"   # or sqlite:///path, or memory
 nats: {servers: ["nats://127.0.0.1:4222"], user: dispatch, password: "..."}
-relay: {enabled: true, kinds: [kinds/]}       # kinds/ lets Dispatch check its own events before sending
+relay: {enabled: true}              # Dispatch's own kinds ship with it; `kinds: [dir/]` adds others to check against
 http:
   port: 8100
   token: "${DISPATCH_TOKEN}"
