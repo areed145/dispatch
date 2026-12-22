@@ -888,10 +888,12 @@ class DispatchService:
                 return self.task(task_id)
             if task.state is TaskState.CLAIMED and task.assignee != person:
                 raise WorkError(f"task {task_id} is claimed by {task.assignee}")
-            self.db.execute(
-                "UPDATE dispatch_tasks SET state = 'claimed', assignee = ?, updated = ? WHERE id = ?",
-                (person, iso(now()), task_id),
-            )
+            if not self.db.execute(  # only the first of two who claim it at once gets it
+                "UPDATE dispatch_tasks SET state = 'claimed', assignee = ?, updated = ? "
+                "WHERE id = ? AND (state = 'ready' OR (state = 'claimed' AND assignee = ?))",
+                (person, iso(now()), task_id, person),
+            ):
+                raise WorkError(f"someone else has just claimed or finished task {task_id}")
             self._event("claimed", task, case, person, assignee=person)
             self._answered(task, person)
         return self.task(task_id)
@@ -1202,18 +1204,13 @@ class DispatchService:
             for r in rows:
                 task, case = _task(r), self.case(r["case_id"])
                 to = r["escalate_to"]
-                self.db.execute(
-                    "UPDATE dispatch_tasks SET escalated = 1, priority = ?, queue = ?, assignee = ?, state = ?, updated = ? "
-                    "WHERE id = ?",
-                    (
-                        task.priority.raised().value,
-                        to or task.queue,
-                        None if to else task.assignee,
-                        TaskState.READY.value if to else task.state.value,
-                        iso(at),
-                        task.id,
-                    ),
-                )
+                move, where = (", queue = ?, assignee = NULL, state = 'ready'", [to]) if to else ("", [])
+                if not self.db.execute(  # another process may have finished or escalated it meanwhile
+                    f"UPDATE dispatch_tasks SET escalated = 1, priority = ?, updated = ?{move} "
+                    "WHERE id = ? AND escalated = 0 AND state IN ('ready', 'claimed')",
+                    [task.priority.raised().value, iso(at), *where, task.id],
+                ):
+                    continue
                 late = self.task(task.id)
                 self._event(
                     "escalated",

@@ -37,6 +37,10 @@ class HelmDown(RuntimeError):
     """Helm didn't answer, or didn't let Dispatch in. Worth asking again."""
 
 
+class HelmSilent(HelmDown):
+    """No answer at all, or none for Dispatch: whatever is asked next would go the same way."""
+
+
 # What Helm answers when it won't do it, whoever asks again. A 401 or a 5xx may be put right.
 REFUSALS = {400, 403, 404, 409, 422}
 
@@ -61,9 +65,11 @@ class Helm:
             r = await self._http.request(method, path, **kw)
             body = r.json()
         except (httpx.HTTPError, ValueError) as e:
-            raise HelmDown(f"Helm did not answer ({type(e).__name__})") from e
+            raise HelmSilent(f"Helm did not answer ({type(e).__name__})") from e
         if r.status_code in REFUSALS:
             raise HelmRefused(str(body.get("detail") if isinstance(body, dict) else body))
+        if r.status_code == 401:
+            raise HelmSilent("Helm answered 401: check Dispatch's token there")
         if r.status_code >= 400:
             raise HelmDown(f"Helm answered {r.status_code}")
         return body
@@ -80,8 +86,8 @@ class Helm:
         try:
             await self._call("POST", f"{path}/reassign", json=body | {"handover_id": handover_id})
         except HelmRefused:
-            # it may have moved already, with the answer lost, and have ended or gone further since
-            if to not in [o.get("name") for o in (await self._call("GET", path)).get("owners") or []]:
+            # it may have moved already, with the answer lost, and have ended since
+            if (await self._call("GET", path)).get("owner") != to:
                 raise
 
     async def close(self) -> None:

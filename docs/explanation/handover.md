@@ -40,7 +40,8 @@ A handover doesn't change the rota. Who is on call is the rota's to say, or an o
 
 `POST /tasks/{id}/handoff` with a `person` is a handover of one step. Both people see it in their work: the task's
 `offer` says who it is offered to and by whom, and claiming it accepts it. If the step ends or escalates to someone else
-first, the offer lapses. Only whoever has a step can offer it to someone, and anyone can offer one that is waiting in a
+first, the offer lapses. Without sign-in, the next person has to be in `roles` or a rota,
+so a misspelled name is refused. Only whoever has a step can offer it to someone, and anyone can offer one that is waiting in a
 queue. A hand-off to a queue or an agent happens at once, because nobody in particular has to agree.
 
 ## An offer nobody answers

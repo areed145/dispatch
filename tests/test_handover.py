@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ from dispatch.bus import MemoryBus
 from dispatch.db import Database, now
 from dispatch.errors import WorkError
 from dispatch.handover import HandoverState, Note, Scope
-from dispatch.helm import Helm, HelmLink
+from dispatch.helm import Helm, HelmDown, HelmLink, HelmSilent
 from dispatch.models import Case, Task, TaskState
 from dispatch.service import DispatchService
 
@@ -36,7 +37,7 @@ class FakeHelm:
     def __init__(self) -> None:
         self.owner = {"cmd_1": "kim", "cmd_2": "ned"}
         self.down = False
-        self.had: dict[str, list[dict[str, Any]]] = {}
+        self.had: dict[str, str] = {}
         self.over: set[str] = set()
         self.asked: list[dict[str, Any]] = []
 
@@ -57,7 +58,7 @@ class FakeHelm:
             )
         if req.method == "GET":  # one command
             cid = req.url.path.split("/")[2]
-            return httpx.Response(200, json={"id": cid, "owners": self.had.get(cid, [])})
+            return httpx.Response(200, json={"id": cid, "owner": self.had.get(cid)})
         cid, body = req.url.path.split("/")[2], json.loads(req.content)
         self.asked.append(body)
         if cid in self.over:
@@ -140,7 +141,7 @@ async def test_every_event_fits_its_schema(svc: DispatchService) -> None:
     await svc.handovers.withdraw((await svc.handovers.offer("kim", person="lee")).id, "kim")
     await svc.handoff(step.id, "kim", person="lee", note="take this")
     await svc.claim(step.id, "lee")
-    schemas = {k["kind"]: k["versions"][1] for k in yaml.safe_load(Path("examples/kinds/work.yaml").read_text())["kinds"]}
+    schemas = {k["kind"]: k["versions"][1] for k in yaml.safe_load(Path("src/dispatch/kinds/work.yaml").read_text())["kinds"]}
     import json
 
     for r in svc.db.query("SELECT kind, data FROM dispatch_events"):
@@ -342,6 +343,7 @@ async def test_an_offer_nobody_can_read_holds_nothing_up(svc: DispatchService) -
     await svc.handoff(other.id, "kim", person="sue")
     svc.db.execute('UPDATE dispatch_handovers SET body = \'{"later": 1, "note": {"x": 1}}\' WHERE task_id IS NULL')
     assert svc.task(step.id).assignee == "kim" and svc.task(other.id).offer
+    assert svc.work_for("lee") == [] and len(svc.handovers.find("kim")) == 1 and await svc.handovers.draft("kim")
     assert step.id in svc.sweep(now() + timedelta(hours=5))
     assert kinds(svc).count("work.handover.escalated") == 1
 
@@ -377,7 +379,7 @@ async def test_a_lost_answer_from_helm_is_not_a_refusal(svc: DispatchService, he
     await kims_case(svc)
     h = await svc.handovers.offer("kim", person="lee")
     helm.over.add("cmd_1")
-    helm.had["cmd_1"] = [{"name": "lee"}]
+    helm.had["cmd_1"] = "lee"
     assert (await svc.handovers.accept(h.id, "lee")).commands[0].state == "moved"
 
 
@@ -389,9 +391,7 @@ async def test_a_silent_helm_is_asked_once_a_sweep(svc: DispatchService, helm: F
     async def silent(*a: Any, **k: Any) -> None:
         nonlocal calls
         calls += 1
-        from dispatch.helm import HelmDown
-
-        raise HelmDown("Helm did not answer")
+        raise HelmSilent("Helm did not answer")
 
     svc.helm.reassign = silent  # type: ignore[method-assign]
     await svc.handovers.accept(a.id, "lee")
@@ -400,3 +400,77 @@ async def test_a_silent_helm_is_asked_once_a_sweep(svc: DispatchService, helm: F
     calls = 0
     await svc.handovers.move_commands()
     assert calls == 1 and all(c.detail for c in svc.handovers.get(a.id).commands)
+
+
+async def test_one_command_helm_fails_on_or_a_bad_row_holds_up_no_other(svc: DispatchService, helm: FakeHelm) -> None:
+    helm.owner = {f"cmd_{i}": "kim" for i in range(3)}
+    real, moved = svc.helm.reassign, []
+
+    async def fails(command_id: str, **k: Any) -> None:
+        if command_id != "cmd_2":
+            raise HelmDown("Helm answered 500")
+        moved.append(command_id)
+        await real(command_id, **k)
+
+    async def silent(*a: Any, **k: Any) -> None:
+        raise HelmSilent("Helm did not answer")
+
+    svc.helm.reassign = silent  # type: ignore[method-assign]
+    made = [await svc.handovers.offer("kim", person="lee", scope=Scope(commands=[f"cmd_{i}"])) for i in range(1)]
+    await svc.handovers.accept(made[0].id, "lee")
+    for i in (1, 2):
+        h = await svc.handovers.offer("kim", person="lee", scope=Scope(commands=[f"cmd_{i}"]))
+        await svc.handovers.accept(h.id, "lee")
+    svc.db.execute('UPDATE dispatch_handovers SET body = \'{"note": {"x": 1}}\' WHERE id = ?', (made[0].id,))
+    svc.helm.reassign = fails  # type: ignore[method-assign]
+    await svc.handovers.move_commands()
+    assert moved == ["cmd_2"] and svc.handovers.get(h.id).commands[0].state == "moved"
+
+
+async def test_an_expired_command_they_once_had_is_not_moved(svc: DispatchService, helm: FakeHelm) -> None:
+    await kims_case(svc)
+    h = await svc.handovers.offer("kim", person="lee")
+    helm.over.add("cmd_1")
+    helm.had["cmd_1"] = "kim"
+    assert (await svc.handovers.accept(h.id, "lee")).commands[0].state == "refused"
+
+
+async def test_a_slow_helm_doesnt_keep_whoever_accepts_waiting(svc: DispatchService, helm: FakeHelm) -> None:
+    helm.owner = {f"cmd_{i}": "kim" for i in range(4)}
+    h = await svc.handovers.offer("kim", person="lee")
+    real, svc.cfg.helm.timeout = svc.helm.reassign, 0.15
+
+    async def slow(*a: Any, **k: Any) -> None:
+        await asyncio.sleep(0.06)
+        await real(*a, **k)
+
+    svc.helm.reassign = slow  # type: ignore[method-assign]
+    states = [c.state for c in (await svc.handovers.accept(h.id, "lee")).commands]
+    assert states[0] == "moved" and states[-1] == "waiting"
+    await svc.handovers.move_commands()
+    assert {c.state for c in svc.handovers.get(h.id).commands} == {"moved"}
+
+
+async def test_another_process_gets_there_first(svc: DispatchService, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two on one Postgres: what the other wrote since this one looked stands."""
+    _, step = await kims_case(svc)
+    await svc.release(step.id, "kim")
+    look = svc.handovers.claimed
+
+    def beaten(task_id: str, person: str) -> bool:
+        svc.db.execute("UPDATE dispatch_tasks SET state = 'claimed', assignee = 'sue' WHERE id = ?", (task_id,))
+        return look(task_id, person)
+
+    with monkeypatch.context() as m:
+        m.setattr(svc.handovers, "claimed", beaten)
+        with pytest.raises(WorkError, match="just claimed"):
+            await svc.claim(step.id, "lee")
+    case = svc.case
+
+    def finished(case_id: str) -> Any:
+        svc.db.execute("UPDATE dispatch_tasks SET state = 'done' WHERE id = ?", (step.id,))
+        return case(case_id)
+
+    monkeypatch.setattr(svc, "case", finished)
+    assert step.id not in svc.sweep(now() + timedelta(days=9))
+    assert svc.task(step.id).state is TaskState.DONE

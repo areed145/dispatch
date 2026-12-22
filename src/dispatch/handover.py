@@ -13,6 +13,7 @@ Handing one step to a person is a handover of one. A whole shift's is everything
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Iterable
 from datetime import datetime
@@ -24,7 +25,7 @@ from relay import new_id
 
 from .db import dumps, iso, loads, now, parse_time
 from .errors import WorkError
-from .helm import HelmDown, HelmRefused
+from .helm import HelmDown, HelmRefused, HelmSilent
 from .models import ActorKind, Case, CaseState, Offer, Task, TaskState
 from .settings import Model, parse_duration
 
@@ -162,6 +163,17 @@ class Handover(BaseModel):
 _COLUMNS = {"id", "state", "by", "person", "role", "task_id", "offered", "due", "escalated", "settled", "settled_by"}
 
 
+def _readable(rows: Iterable[dict[str, Any]]) -> list[Handover]:
+    """These rows' handovers. One that can't be read is logged and left out, so it can't hold up everything else."""
+    out = []
+    for r in rows:
+        try:
+            out.append(_handover(r))
+        except (ValueError, TypeError):
+            log.exception("handover %s can't be read", r["id"])
+    return out
+
+
 def _handover(r: dict[str, Any]) -> Handover:
     return Handover(
         id=r["id"],
@@ -219,17 +231,10 @@ class Handovers:
             sql += f" AND (from_person = ? OR to_person = ? OR settled_by = ?{role})"
             args += [person, person, person, *held]
         rows = self.db.query(sql + " ORDER BY offered DESC, id DESC LIMIT ?", [*args, limit])
-        return [_handover(r) for r in rows]
+        return _readable(rows)
 
     def _offered(self) -> list[Handover]:
-        """The open offers. One that can't be read is logged and left out, so it can't hold up everything else."""
-        out = []
-        for r in self.db.query("SELECT * FROM dispatch_handovers WHERE state = 'offered' ORDER BY offered"):
-            try:
-                out.append(_handover(r))
-            except (ValueError, TypeError):
-                log.exception("handover %s can't be read", r["id"])
-        return out
+        return _readable(self.db.query("SELECT * FROM dispatch_handovers WHERE state = 'offered' ORDER BY offered"))
 
     def offers(self) -> dict[str, Offer]:
         """The steps that are offered to someone who hasn't answered yet."""
@@ -275,7 +280,7 @@ class Handovers:
     async def _commands(self, person: str) -> tuple[list[HandedCommand], list[str]]:
         # some may still be on their way to this person from the handover before, and Helm doesn't list those as theirs
         moving = self.db.query("SELECT * FROM dispatch_handovers WHERE moving = 1 AND settled_by = ?", (person,))
-        late = [c.action for r in moving for c in _handover(r).commands if c.state == "waiting"]
+        late = [c.action for h in _readable(moving) for c in h.commands if c.state == "waiting"]
         problems = [f"{a} is still on its way to {person} from the last handover: check it in Helm" for a in late]
         try:
             got = await self.svc.helm.waiting_on(person)
@@ -456,7 +461,7 @@ class Handovers:
             self._for(h, by, "accept", roles)
             self.take(h, by)
         self.svc.page()
-        await self.move_commands(h.id)
+        await self.move_commands(h.id, within=self.svc.cfg.helm.timeout)  # whoever accepts is waiting for the answer
         return self.get(h.id)
 
     def take(self, h: Handover, by: str) -> None:
@@ -533,31 +538,45 @@ class Handovers:
             self.svc.paging.answer(h.id, by)
         self._record(state.value, h, by)
 
-    async def move_commands(self, handover_id: str | None = None) -> None:
-        """Ask Helm to move the commands of accepted handovers. What it refuses is kept with its reason; while it doesn't
-        answer, they wait for the next sweep."""
+    async def move_commands(self, handover_id: str | None = None, within: float | None = None) -> None:
+        """Ask Helm to move the commands of accepted handovers. What it refuses is kept with its reason; what it couldn't
+        answer for, or not ``within`` this many seconds, waits for the next sweep."""
         where, args = (" AND id = ?", [handover_id]) if handover_id else ("", [])
-        for r in self.db.query(f"SELECT * FROM dispatch_handovers WHERE moving = 1{where} ORDER BY settled", args):
-            h = _handover(r)
-            assert h.settled_by
-            down = ""
+        rows = self.db.query(f"SELECT * FROM dispatch_handovers WHERE moving = 1{where} ORDER BY settled", args)
+        silent = ""
+        try:
+            async with asyncio.timeout(within):
+                for h in _readable(rows):
+                    silent = await self._move(h)
+                    if silent:
+                        return  # the others would wait for the same silence
+        except TimeoutError:
+            log.info("Helm is slow: the rest of the commands move with the next sweep")
+
+    async def _move(self, h: Handover) -> str:
+        """Move one handover's commands, and say why Helm is silent if it is. What moved is kept even if this is cut short."""
+        assert h.settled_by
+        silent = ""
+        try:
             for c in h.commands:
                 if c.state != "waiting":
                     continue
+                c.detail = silent or "Helm hasn't answered yet"
+                if silent:
+                    continue
                 try:
-                    if not down:
-                        await self.svc.helm.reassign(c.id, to=h.settled_by, owner=h.by, handover_id=h.id)
-                        c.state, c.detail = "moved", ""
+                    await self.svc.helm.reassign(c.id, to=h.settled_by, owner=h.by, handover_id=h.id)
+                    c.state, c.detail = "moved", ""
                 except HelmRefused as e:
                     c.state, c.detail = "refused", str(e)
+                except HelmSilent as e:
+                    silent = c.detail = str(e)
                 except HelmDown as e:
-                    down = str(e)
-                if down:
-                    c.detail = down
+                    c.detail = str(e)  # about this command: the next one may be fine
+        finally:
             left = any(c.state == "waiting" for c in h.commands)
             self.db.execute("UPDATE dispatch_handovers SET body = ?, moving = ? WHERE id = ?", (self._body(h), int(left), h.id))
-            if down:
-                return  # the others would wait for the same silence
+        return silent
 
     # -- time --------------------------------------------------------------------------------------------------
     def sweep(self, at: datetime) -> list[str]:
