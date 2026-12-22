@@ -1,0 +1,247 @@
+"""The terminal console, on a real Dispatch in memory."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+from textual import events
+from textual.widgets import DataTable, Static
+
+from dispatch import cli
+from dispatch.app import create_app
+from dispatch.console import Server
+from dispatch.models import Priority
+from dispatch.service import DispatchService
+from dispatch.tui import LISTS, TABS, Ask, DispatchConsole, Help
+
+from .conftest import config
+
+Make = Callable[..., DispatchConsole]
+
+
+@pytest.fixture
+async def svc() -> AsyncIterator[DispatchService]:
+    from dispatch.bus import MemoryBus
+    from dispatch.db import Database
+
+    on_call = {"timezone": "America/Chicago", "rotas": {"ops": [{"people": ["adam", "kate"], "every": "7d",
+                                                                 "since": "2026-12-01T09:00:00"}]}}
+    s = DispatchService(config(roles={"adam": ["ops"], "kate": ["ops"]}, on_call=on_call), Database("memory"),
+                        MemoryBus("dispatch", "lake"))
+    await s.connect()
+    alarm = {"response": "Check the door", "consequence": "The food spoils", "respond_within_s": 7200}
+    await s.start_case("triage", "Freezer is warm", entities=["lt-1"], data=alarm, triage=True, priority=Priority.HIGH)
+    await asyncio.sleep(0.005)  # cases are listed by when they opened, to the millisecond
+    await s.start_case("triage", "Loop pressure is low", entities=["lt-2"])
+    yield s
+    await s.outbox.stop()
+
+
+@pytest.fixture
+def console(svc: DispatchService) -> Make:
+    def make(person: str | None = "adam", **kw: Any) -> DispatchConsole:
+        app = create_app(svc.cfg, svc, start=False)
+        return DispatchConsole(Server("http://dispatch", None, httpx.ASGITransport(app=app)), person=person, splash=False, **kw)
+
+    return make
+
+
+def shown(app: DispatchConsole, selector: str) -> str:
+    """The text a Static holds, as drawn 100 columns wide."""
+    from rich.console import Console
+
+    con = Console(width=100)
+    with con.capture() as got:
+        con.print(app.screen_stack[0].query_one(selector, Static).content)
+    return got.get()
+
+
+async def test_home_says_what_needs_a_person(console: Make, svc: DispatchService) -> None:
+    svc.sweep(datetime.now(UTC) + timedelta(days=1))
+    app = console()
+    async with app.run_test(size=(120, 50)) as p:
+        await p.pause(0.5)
+        home = shown(app, "#home-view")
+        for words in ("1 case waits for triage", "escalated task", "Freezer is warm", "On call", "kate"):
+            assert words in home, words
+
+
+@pytest.mark.parametrize("size", [(140, 45), (48, 34)])
+async def test_every_tab_draws_its_rows_and_the_first_in_full(console: Make, svc: DispatchService, size: tuple[int, int]) -> None:
+    await svc.handoff(svc.work_for("adam")[0].id, "adam", person="kate", note="The valve sticks")
+    app = console()
+    async with app.run_test(size=size) as p:
+        for i, tab in enumerate(LISTS, 2):
+            await p.press(str(i))
+            await p.pause(0.4)
+            table = app.query_one(f"#{tab}-rows", DataTable)
+            assert app.tab == tab and table.row_count == len(app.rows[tab]) > 0, tab
+            assert len(table.columns) == len(LISTS[tab].narrow if size[0] < 70 else LISTS[tab].columns), tab
+            assert len(shown(app, f"#{tab}-detail")) > 40, tab
+        assert "The valve sticks" in shown(app, "#handovers-detail")
+
+
+async def test_a_case_is_triaged_after_a_question(console: Make, svc: DispatchService) -> None:
+    app = console(tab="triage")
+    async with app.run_test(size=(48, 34)) as p:
+        await p.pause(0.5)
+        for words in ("Check the door", "The food spoils", "2 h", "case opened"):
+            assert words in shown(app, "#triage-detail"), words
+        await p.press("a")
+        assert isinstance(app.screen, Ask) and svc.triage_queue()
+        await p.press("escape", "x", *"door", "enter")
+        await p.pause(0.4)
+        assert not svc.triage_queue()
+        [case] = [c for c in svc.cases() if c.title == "Freezer is warm"]
+        assert case.triage == "declined"
+        assert "adam" in [h["actor"] for h in svc.case_detail(case.id)["history"]]
+
+
+async def test_a_task_is_claimed_handed_off_and_done(console: Make, svc: DispatchService) -> None:
+    app = console(tab="work")
+    async with app.run_test(size=(120, 40)) as p:
+        await p.pause(0.5)
+        assert app.rows["work"][0]["case"] == "Freezer is warm"
+        await p.press("c", "enter")
+        await p.pause(0.4)
+        [task] = [t for t in svc.work_for("adam") if t.assignee == "adam"]
+        await p.press("o", *"queue:eng", "enter")
+        await p.pause(0.4)
+        assert svc.queues()[0]["queue"] == "eng"
+        await svc.claim(task.id, "adam")
+        await p.press("r")
+        await p.pause(0.3)
+        app.query_one("#work-rows", DataTable).move_cursor(row=[r["id"] for r in app.rows["work"]].index(task.id))
+        await p.press("d", "enter")
+        await p.pause(0.4)
+        assert svc.task(task.id).state == "done"
+        fix = next(t for t in svc.case_detail(task.case_id)["tasks"] if t["step"] == "fix")
+        await svc.claim(fix["id"], "adam")
+        await p.press("r")
+        await p.pause(0.3)
+        app.query_one("#work-rows", DataTable).move_cursor(row=[r["id"] for r in app.rows["work"]].index(fix["id"]))
+        await p.press("d", "enter")
+        assert isinstance(app.screen, Ask)  # its form needs a note
+        await p.press(*"new valve", "enter")
+        await p.pause(0.4)
+        assert svc.task(fix["id"]).result == {"note": "new valve"}
+
+
+async def test_a_shift_is_offered_and_accepted(console: Make, svc: DispatchService) -> None:
+    await svc.claim(svc.work_for("adam")[0].id, "adam")
+    app = console(tab="handovers")
+    async with app.run_test(size=(120, 40)) as p:
+        await p.pause(0.4)
+        await p.press("o", *"kate", "enter")
+        await p.pause(0.4)
+        assert app.rows["handovers"][0]["person"] == "kate"
+    app = console("kate", tab="handovers")
+    async with app.run_test(size=(120, 40)) as p:
+        await p.pause(0.4)
+        await p.press("a", "enter")
+        await p.pause(0.4)
+        assert app.rows["handovers"][0]["state"] == "accepted"
+
+
+async def test_priority_and_a_refusal_in_dispatchs_words(console: Make, svc: DispatchService) -> None:
+    app = console(tab="cases")
+    async with app.run_test(size=(120, 40), notifications=True) as p:
+        await p.pause(0.5)
+        await p.press("p", *"urgent", "enter")
+        await p.pause(0.4)
+        assert "urgent" in {c.priority for c in svc.cases()}
+        title = app.rows["cases"][0]["title"]
+        assert title == "Loop pressure is low"
+        await p.press("a", "enter")  # it isn't in triage
+        await p.pause(0.4)
+        said = list(app._notifications)[-1]
+        assert said.title == "not done: accept" and "triage" in said.message
+
+
+async def test_without_a_person_it_reads_and_asks_who(console: Make, svc: DispatchService) -> None:
+    app = console(None, tab="work")
+    async with app.run_test(size=(120, 40), notifications=True) as p:
+        await p.pause(0.4)
+        assert "dispatch --person" in shown(app, "#work-detail")
+        await p.press("3")
+        await p.pause(0.3)
+        await p.press("a")
+        assert not isinstance(app.screen, Ask) and "say who you are" in list(app._notifications)[-1].message
+
+
+async def test_double_keys_moves_and_turning_the_screen_keep_the_row(console: Make, svc: DispatchService) -> None:
+    app = console(tab="cases")
+    async with app.run_test(size=(120, 40)) as p:
+        await p.pause(0.5)
+        for opened in ("question_mark", "a"):
+            await p.press(opened)
+            assert isinstance(app.screen, Help | Ask)
+            for _ in range(2):
+                app.post_message(events.Key("escape", None))
+            await p.pause(0.2)
+            assert len(app.screen_stack) == 1
+        table = app.query_one("#cases-rows", DataTable)
+        table.move_cursor(row=1)
+        app.action_act("accept")
+        await p.pause(0.1)
+        assert "Freezer is warm" in str(app.screen.query_one("#what", Static).render())
+        await p.press("escape")
+        await svc.start_case("triage", "New", entities=["lt-3"])
+        await p.press("r")
+        await p.resize_terminal(48, 34)
+        await p.pause(0.4)
+        assert table.cursor_row == 2 and len(table.columns) == 2 and app.shown["cases"] == app.rows["cases"][2]["id"]
+        await p.press("slash", *"freezer", "enter")
+        assert table.row_count == 1
+        await p.press("escape")
+        assert table.row_count == 3
+
+
+async def test_brackets_in_other_peoples_text_are_only_text(console: Make, svc: DispatchService) -> None:
+    odd = "[/x] pump [red]"
+    await svc.start_case("triage", odd, entities=[odd], data={"response": odd, odd: odd}, triage=True)
+    app = console(tab="triage")
+    async with app.run_test(size=(120, 40)) as p:
+        await p.pause(0.5)
+        assert odd in shown(app, "#triage-detail")
+        await p.press("a")
+        assert odd in str(app.screen.query_one("#what", Static).render())
+
+
+@pytest.mark.parametrize("answer", [
+    httpx.ConnectError("refused"), httpx.Response(401), httpx.Response(302, headers={"location": "https://x"}),
+    httpx.Response(200, text="<html>"), httpx.Response(200, json={}),
+])
+async def test_a_dispatch_that_is_not_there_is_said_not_a_crash(answer: Any) -> None:
+    def reply(r: httpx.Request) -> httpx.Response:
+        if isinstance(answer, Exception):
+            raise answer
+        return answer  # type: ignore[no-any-return]
+
+    app = DispatchConsole(Server("http://dispatch", transport=httpx.MockTransport(reply)), person="adam", splash=False)
+    async with app.run_test(size=(120, 40)) as p:
+        await p.pause(0.2)
+        status = shown(app, "#status")
+        assert "no answer from" in status or "DISPATCH_TOKEN" in status or "open that" in status or "isn't" in status \
+            or "not as Dispatch does" in status, status
+
+
+def test_dispatch_with_no_command_opens_the_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[DispatchConsole] = []
+    monkeypatch.setattr(DispatchConsole, "run", lambda self: seen.append(self))
+    monkeypatch.setenv("DISPATCH_URL", "http://lake:8100")
+    monkeypatch.setenv("DISPATCH_TOKEN", "t")
+    with pytest.raises(SystemExit) as ended:
+        cli.main(["--tab", "triage", "--person", "adam", "--no-splash"])
+    assert ended.value.code == 0
+    app = seen[0]
+    assert (app.server.url, app.person, app.first_tab) == ("http://lake:8100", "adam", "triage")
+    assert app.server.http.headers["authorization"] == "Bearer t"
+    with pytest.raises(SystemExit, match="no tab 'x'"):
+        cli.main(["--tab", "x"])
+    assert TABS[0] == "home"

@@ -21,7 +21,7 @@ Dispatch turns them into work:
 - **On call and paging:** rotas say who holds a role now; new and late work pages them, then the next level.
 - **Events out:** every change is published on Relay as `work.<site>.case.*` and `work.<site>.task.*`, through an
   outbox so nothing is lost while NATS is down.
-- **An HTTP API, an MCP server for agents, a command line and a console.**
+- **An HTTP API, an MCP server for agents, a command line and a terminal console, also in the browser and on a phone.**
 
 ## The guiding principle
 
@@ -59,7 +59,7 @@ work and forwards a person's claim or complete.
 ```bash
 pip install "dispatch-work[all] @ git+https://github.com/areed145/dispatch"
 dispatch demo                                          # a fake alert opens a case, its clearing closes it
-dispatch -c examples/dispatch.local.yaml serve         # API and console on http://localhost:8100
+dispatch -c examples/dispatch.local.yaml serve         # terminal console on http://localhost:8100, web page at /web
 ```
 
 ```bash

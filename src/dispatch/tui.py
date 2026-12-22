@@ -1,0 +1,726 @@
+"""The terminal console: Dispatch's main interface for a person, opened by ``dispatch`` with no command and served in the
+browser at ``/`` by ``dispatch serve`` (:mod:`dispatch.terminal`).
+
+It reads a running Dispatch over its HTTP API. ``1`` to ``8`` switch between Home, My work, Triage, Cases, Handovers,
+Queues, On call and Processes; the highlighted row is shown in full below its table. The keys act on that row, for the
+person the console is opened as, and Dispatch decides. Built on `Textual <https://textual.textualize.io>`_, and laid out
+for a phone as well as a wide terminal.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, TypeVar
+
+from rich.console import RenderableType
+from rich.text import Text
+from textual import on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.theme import Theme
+from textual.widget import Widget
+from textual.widgets import Button, DataTable, Footer, Header, Input, Label, Static, TabbedContent, TabPane
+
+from . import console as C
+from .console import (
+    ACCENT,
+    ACCENT_SOFT,
+    BAD,
+    CANVAS,
+    DIM,
+    GOOD,
+    INK,
+    LINE,
+    NARROW,
+    PANEL,
+    WARN,
+    Refused,
+    Row,
+    Server,
+    Unreachable,
+)
+
+THEME = Theme(
+    name="areed145-dark",
+    dark=True,
+    primary=ACCENT,
+    secondary=ACCENT,
+    accent=ACCENT,
+    foreground=INK,
+    background=CANVAS,
+    surface=PANEL,
+    panel=PANEL,
+    success=GOOD,
+    warning=WARN,
+    error=BAD,
+    variables={
+        "block-cursor-background": ACCENT_SOFT,
+        "block-cursor-foreground": INK,
+        "block-cursor-text-style": "none",
+        "footer-key-foreground": ACCENT,
+        "border": LINE,
+        "border-blurred": LINE,
+    },
+)
+W = TypeVar("W", bound=Widget)
+HOME = "home"
+
+
+
+@dataclass(frozen=True)
+class Field:
+    """Something a person types for an action."""
+
+    name: str
+    hint: str
+    needed: bool = False
+
+
+@dataclass(frozen=True)
+class Action:
+    """One thing a key does to the highlighted row: the request it sends, with the person under ``who``."""
+
+    key: str
+    name: str
+    says: str
+    question: str
+    path: str
+    who: str
+    fields: tuple[Field, ...] = ()
+    method: str = "POST"
+    body: Callable[[dict[str, str]], Row] = dict
+
+
+def _handoff(got: dict[str, str]) -> Row:
+    """``kate``, ``queue:ops`` or ``agent:seer``, as the field Dispatch wants it in."""
+    kind, _, name = got["to"].partition(":")
+    to = {kind: name.strip()} if kind in ("queue", "agent") and name.strip() else {"person": got["to"]}
+    return to | {"note": got.get("note", "")}
+
+
+def _offer(got: dict[str, str]) -> Row:
+    kind, _, name = got.pop("to").partition(":")
+    to = {"role": name.strip()} if kind == "role" and name.strip() else {"person": f"{kind}:{name}" if name else kind}
+    return to | {"note": got}
+
+
+REASON = Field("reason", "what was it? the source learns from this")
+TRIAGE = (
+    Action("a", "accept", "accept", "Accept this case: you're on it?", "/cases/{id}/accept", "person"),
+    Action("x", "decline", "false alarm", "Decline this case as a false alarm?", "/cases/{id}/decline", "by", (REASON,)),
+    Action("m", "merge", "part of another", "Which case is this one part of?", "/cases/{id}/merge", "by",
+           (Field("into", "the other case's id", True),)),
+)  # fmt: skip
+CASE = (
+    *TRIAGE,
+    Action("p", "priority", "priority", "Change this case's priority?", "/cases/{id}", "actor",
+           (Field("priority", "low, normal, high or urgent", True),), "PATCH"),
+    Action("e", "close", "close", "Close this case?", "/cases/{id}", "actor", (Field("close", "how it ended", True),), "PATCH"),
+)  # fmt: skip
+TASK = (
+    Action("c", "claim", "claim", "Claim this task?", "/tasks/{id}/claim", "person"),
+    Action("d", "complete", "done", "Complete this task?", "/tasks/{id}/complete", "by"),
+    Action("l", "release", "release", "Put this task back in its queue?", "/tasks/{id}/release", "person"),
+    Action("o", "handoff", "hand off", "Hand this task to whom?", "/tasks/{id}/handoff", "by",
+           (Field("to", "a person, queue:NAME or agent:NAME", True), Field("note", "what they should know")), body=_handoff),
+)  # fmt: skip
+HANDOVER = (
+    Action("a", "take", "accept", "Accept this handover: its work becomes yours?", "/handovers/{id}/accept", "person"),
+    Action("x", "refuse", "decline", "Decline this handover?", "/handovers/{id}/decline", "by", (Field("reason", "why"),)),
+    Action("w", "withdraw", "withdraw", "Take your own offer back?", "/handovers/{id}/withdraw", "person"),
+    Action("o", "offer", "offer mine", "Offer everything you have to whom?", "/handovers", "by",
+           (Field("to", "a person, or role:NAME", True), Field("summary", "written from your work when left out"),
+            Field("watch", "what to keep an eye on"), Field("unusual", "anything out of the ordinary")), body=_offer),
+)  # fmt: skip
+
+
+@dataclass(frozen=True)
+class List:
+    """One tab: what it reads, its columns (a narrow screen shows only ``narrow``), its row's detail and its actions."""
+
+    label: str
+    path: str
+    columns: tuple[str, ...]
+    narrow: tuple[str, ...]
+    key: str
+    empty: str
+    params: tuple[tuple[str, Any], ...] = ()
+    actions: tuple[Action, ...] = ()
+    case: str | None = None  # the row's field with the case to show below
+    detail: Callable[[Row], RenderableType] = C.row_view
+
+
+LISTS: dict[str, List] = {
+    "work": List(
+        "My work",
+        "/work",
+        ("case", "step", "priority", "due", "state", "queue", "assignee", "mark"),
+        ("case", "due", "state"),
+        "id",
+        "nothing is waiting on you",
+        actions=TASK,
+        case="case_id",
+    ),
+    "triage": List(
+        "Triage",
+        "/cases",
+        ("title", "priority", "site", "opened", "due", "occurrences"),
+        ("title", "priority"),
+        "id",
+        "nothing to triage",
+        (("triage", "pending"), ("state", "open"), ("limit", 200)),
+        TRIAGE,
+        "id",
+    ),
+    "cases": List(
+        "Cases",
+        "/cases",
+        ("title", "state", "priority", "process", "opened", "due", "outcome"),
+        ("title", "state"),
+        "id",
+        "no cases yet",
+        (("limit", 200),),
+        CASE,
+        "id",
+    ),
+    "handovers": List(
+        "Handovers",
+        "/handovers",
+        ("by", "person", "role", "state", "offered", "due"),
+        ("by", "person", "state"),
+        "id",
+        "no handovers yet: o offers yours",
+        actions=HANDOVER,
+        detail=C.handover_view,
+    ),
+    "queues": List("Queues", "/queues", ("queue", "waiting", "escalated"), ("queue", "waiting"), "queue", "every queue is empty"),
+    "on_call": List(
+        "On call",
+        "/api/on-call",
+        ("role", "people", "source", "until", "next"),
+        ("role", "people", "until"),
+        "role",
+        "nobody holds a role",
+    ),
+    "processes": List(
+        "Processes",
+        "/api/processes",
+        ("name", "description"),
+        ("name", "description"),
+        "name",
+        "no processes",
+        detail=C.process_view,
+    ),
+}
+TABS = [HOME, *LISTS]
+AT_HOME = ("work", "triage", "handovers", "queues", "on_call")  # what Home reads
+
+HELP = f"""[b {ACCENT}]Keys[/]
+
+[b]1-8[/]    a tab, by its number
+[b]\\[ ][/]    the tab before, the tab after
+[b]↑ ↓[/]    move; the row is in full below
+[b]tab[/]    to the detail below, and back
+[b]/[/]      filter this tab
+[b]esc[/]    clear the filter
+[b]r[/]      refresh now
+[b]q[/]      quit
+
+[b {ACCENT}]On the highlighted row[/]
+[b]My work[/]
+       [b]c[/] claim, [b]d[/] done, [b]l[/] release,
+       [b]o[/] hand off
+[b]Triage, Cases[/]
+       [b]a[/] accept, [b]x[/] false alarm,
+       [b]m[/] part of another case
+[b]Cases[/]
+       [b]p[/] priority, [b]e[/] close
+[b]Handovers[/]
+       [b]a[/] accept, [b]x[/] decline,
+       [b]w[/] withdraw, [b]o[/] offer yours
+
+On a phone, tap a tab, a row or a key,
+and swipe to scroll.
+
+[dim]any key closes this[/]"""
+
+
+class Splash(ModalScreen[None]):
+    DEFAULT_CSS = f"""
+    Splash {{ align: center middle; background: {CANVAS}; }}
+    Splash > Static {{ width: auto; height: auto; }}
+    """
+
+    def compose(self) -> ComposeResult:
+        yield Static(C.banner(self.app.size.width))
+
+    def on_mount(self) -> None:
+        self.set_timer(1.5, self.close)
+
+    def close(self) -> None:
+        if self.is_current:
+            self.dismiss()
+
+    def on_key(self, event: Any) -> None:
+        event.stop()
+        self.close()
+
+    def on_click(self) -> None:
+        self.close()
+
+
+class Help(ModalScreen[None]):
+    DEFAULT_CSS = f"""
+    Help {{ align: center middle; background: {CANVAS} 60%; }}
+    Help > VerticalScroll {{ width: 60; max-width: 96%; height: auto; max-height: 96%; padding: 1 2; background: {PANEL};
+                             border: round {ACCENT}; }}
+    """
+
+    def compose(self) -> ComposeResult:
+        yield VerticalScroll(Static(HELP))
+
+    def close(self) -> None:
+        if self.is_current:  # a second key can be waiting behind the one that closed it
+            self.dismiss()
+
+    def on_key(self, event: Any) -> None:
+        event.stop()
+        self.close()
+
+    def on_click(self) -> None:
+        self.close()
+
+
+class Ask(ModalScreen["dict[str, str] | None"]):
+    """A question before anything is sent: what will happen to what, and what the owner needs to know. Gives the typed
+    fields, or None when the person thinks better of it."""
+
+    DEFAULT_CSS = f"""
+    Ask {{ align: center middle; background: {CANVAS} 60%; }}
+    Ask > VerticalScroll {{ width: 64; max-width: 96%; height: auto; max-height: 96%; padding: 1 2; background: {PANEL};
+                            border: round {ACCENT}; }}
+    Ask Input {{ border: round {LINE}; background: {CANVAS}; }}
+    Ask Input:focus {{ border: round {ACCENT}; }}
+    Ask #what {{ color: {DIM}; margin-bottom: 1; }}
+    Ask #missing {{ color: {BAD}; height: auto; }}
+    Ask Horizontal {{ height: auto; margin-top: 1; }}
+    Ask Button {{ margin-right: 2; min-width: 12; }}
+    """
+    BINDINGS = [Binding("escape", "cancel", "cancel")]
+
+    def __init__(self, question: str, about: str, send: str, fields: list[Field]) -> None:
+        super().__init__()
+        self.question, self.about, self.send = question, about, send
+        self.fields = fields
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(can_focus=False):
+            yield Static(Text(self.question, style=f"bold {INK}"))
+            yield Static(Text(self.about), id="what")
+            for i, f in enumerate(self.fields):
+                yield Label(Text(f.name.replace("_", " "), style=DIM))
+                yield Input(placeholder=f.hint, id=f"field-{i}")
+            yield Static(id="missing")
+            with Horizontal():
+                yield Button(Text(self.send.capitalize()), variant="primary", id="send")
+                yield Button("Cancel", id="cancel")
+
+    def on_mount(self) -> None:
+        self.query(Input if self.fields else Button).first().focus()
+
+    @on(Input.Submitted)
+    @on(Button.Pressed, "#send")
+    def _send(self) -> None:
+        if not self.is_current:  # a second Enter, waiting behind the one that sent it
+            return
+        got = {f.name: self.query_one(f"#field-{i}", Input).value.strip() for i, f in enumerate(self.fields)}
+        missing = [f.name for f in self.fields if f.needed and not got[f.name]]
+        if missing:
+            self.query_one("#missing", Static).update(Text(f"fill in: {', '.join(missing)}"))
+            return
+        self.dismiss({k: v for k, v in got.items() if v})
+
+    @on(Button.Pressed, "#cancel")
+    def action_cancel(self) -> None:
+        if self.is_current:
+            self.dismiss(None)
+
+
+class Rows(DataTable[Any]):
+    """A panel's table."""
+
+    @property
+    def key(self) -> str | None:
+        """The highlighted row's key. The message that says it moved can still be on its way."""
+        rows = self.ordered_rows
+        return rows[self.cursor_row].key.value if 0 <= self.cursor_row < len(rows) else None
+
+
+def pane_for(title: str, tid: str) -> TabPane:
+    """A list's tab: its table over the highlighted row in full. Its actions are keys in both, and come first in the
+    footer, because a phone's footer shows only a few."""
+    keys = [Binding(a.key, f"app.act('{a.name}')", a.says) for a in LISTS[tid].actions]
+    keys += [Binding("slash", "app.filter", "filter"), Binding("escape", "app.unfilter", "clear", show=False)]
+    kind: type[TabPane] = type("ListPane", (TabPane,), {"BINDINGS": keys})
+    table = Rows(id=f"{tid}-rows", cursor_type="row", cursor_foreground_priority="renderable")
+    return kind(title, Vertical(table, VerticalScroll(Static(id=f"{tid}-detail"), classes="page")), id=tid)
+
+
+class DispatchConsole(App[None]):
+    TITLE = "dispatch"
+    ENABLE_COMMAND_PALETTE = False
+    CSS = f"""
+    Screen {{ background: {CANVAS}; }}
+    * {{ scrollbar-background: {CANVAS}; scrollbar-background-hover: {CANVAS}; scrollbar-corner-color: {CANVAS};
+         scrollbar-color: {LINE}; }}
+    Header {{ background: {PANEL}; color: {ACCENT}; }}
+    Footer {{ background: {PANEL}; }}
+    TabbedContent {{ height: 1fr; }}
+    Tabs {{ background: {PANEL}; }}
+    TabPane {{ padding: 0; }}
+    DataTable {{ height: 1fr; background: {CANVAS}; border: round {LINE}; scrollbar-size: 1 1; }}
+    DataTable:focus {{ border: round {ACCENT}; }}
+    DataTable > .datatable--header {{ background: {PANEL}; color: {INK}; text-style: bold; }}
+    DataTable > .datatable--cursor {{ background: {ACCENT_SOFT}; }}
+    .page {{ height: 1fr; border: round {LINE}; padding: 0 1; scrollbar-size: 1 1; }}
+    .page:focus {{ border: round {ACCENT}; }}
+    #filter {{ display: none; height: 3; border: round {ACCENT}; background: {CANVAS}; }}
+    #filter.open {{ display: block; }}
+    #status {{ height: 1; padding: 0 1; background: {PANEL}; color: {DIM}; }}
+    """
+    BINDINGS = [
+        Binding("q", "quit", "quit"),
+        Binding("question_mark", "help", "keys"),
+        *(Binding(str(i), f"tab_at({i})", f"tab {i}", show=False) for i in range(1, 10)),
+        Binding("left_square_bracket", "step(-1)", "tab before", show=False),
+        Binding("right_square_bracket", "step(1)", "tab after", show=False),
+        Binding("r", "refresh", "refresh"),
+    ]
+
+    def __init__(
+        self, server: Server, *, person: str | None = None, tab: str = HOME, splash: bool = True, refresh: float = 5.0
+    ) -> None:
+        super().__init__()
+        self.register_theme(THEME)
+        self.theme = THEME.name
+        self.server = server
+        self.person = person
+        self.first_tab = tab
+        self.splash = splash
+        self.every = refresh
+        self.where = server.url
+        self.info: Row = {}
+        self.home: Row = {}  # what Dispatch said about itself, for Home
+        self.rows: dict[str, list[Row]] = {t: [] for t in LISTS}
+        self.filters: dict[str, str] = {}
+        self.shown: dict[str, str] = {}  # the row each detail shows, by its key
+
+    # -- layout --
+    def compose(self) -> ComposeResult:
+        yield Header(icon="")
+        with TabbedContent(initial=self.first_tab, id="tabs"):
+            with TabPane("1 Home", id=HOME):
+                with VerticalScroll(classes="page", id="home-page"):
+                    yield Static(C.dim("asking Dispatch"), id="home-view")
+            for i, (tid, spec) in enumerate(LISTS.items(), 2):
+                yield pane_for(f"{i} {spec.label}", tid)
+        yield Input(id="filter", placeholder="words to look for")
+        yield Static(id="status")
+        yield Footer(show_command_palette=False)
+
+    def on_mount(self) -> None:
+        self.say("connecting")
+        self._focus()
+        if self.splash:
+            self.push_screen(Splash(), lambda _: self.refresh_bindings())
+        if self.is_web:  # a page starts without the focus, and the footer would hide the row's keys until a tap
+            self.call_after_refresh(setattr, self, "app_focus", True)
+        self.poll()
+
+    async def on_unmount(self) -> None:
+        await self.server.close()
+
+    @property
+    def tab(self) -> str:
+        return self._base("#tabs", TabbedContent).active or self.first_tab
+
+    def _table(self, tid: str) -> Rows:
+        return self._base(f"#{tid}-rows", Rows)
+
+    def _base(self, selector: str, kind: type[W]) -> W:
+        """A widget of the main screen, also while the splash, the keys or a question cover it."""
+        return self.screen_stack[0].query_one(selector, kind)
+
+    def say(self, what: str, style: str = "") -> None:
+        line = Text.assemble(
+            (self.where, f"bold {ACCENT}"), ("  ·  ", DIM), (what, style or DIM), no_wrap=True, overflow="ellipsis"
+        )
+        self._base("#status", Static).update(line)
+
+    def on_resize(self) -> None:
+        self.call_after_refresh(self._redraw)
+
+    def _redraw(self) -> None:
+        if self.tab == HOME:
+            self._draw_home()
+        else:
+            self._draw(self.tab)
+
+    # -- reading --
+    @work(exclusive=True, group="poll")
+    async def poll(self) -> None:
+        """Read the current tab now and then every few seconds."""
+        while True:
+            await self._read(self.tab)
+            await asyncio.sleep(self.every)
+
+    async def _read(self, tid: str) -> None:
+        try:
+            if not self.info:
+                await self._read_who()
+            if tid == HOME:
+                info, *lists = await asyncio.gather(self.server.get("/api/info"), *(self._list(t) for t in AT_HOME))
+                self.rows.update(zip(AT_HOME, lists, strict=True))
+                self.home = info
+                self._draw_home()
+            else:
+                self.rows[tid] = await self._list(tid)
+                self._draw(tid)
+            self._summary(tid)
+        except Unreachable as e:
+            self.say(str(e), BAD)
+        except (KeyError, TypeError, AttributeError):
+            self.say(f"{self.server.url} answers, but not as Dispatch does", BAD)
+
+    async def _read_who(self) -> None:
+        """Who is at the console: whoever the token says, else whoever it was opened as."""
+        info, me = await asyncio.gather(self.server.get("/api/info"), self.server.get("/api/me"))
+        self.person = me["name"] or self.person
+        self.where = self.sub_title = f"{info['site']} · {self.person or 'nobody'}"
+        self.info = info
+
+    async def _list(self, tid: str) -> list[Row]:
+        spec = LISTS[tid]
+        if tid == "work":
+            if not self.person:
+                return []
+            tasks, cases = await asyncio.gather(
+                self.server.get(spec.path, **{"for": self.person}), self.server.get("/cases", state="open", limit=1000)
+            )
+            about = {c["id"]: c["title"] for c in cases}  # a task's own title is its step's, the same in every case
+            return [t | {"case": about.get(t["case_id"], ""), "step": t["title"]} for t in tasks]
+        return list(await self.server.get(spec.path, **dict(spec.params)))
+
+    # -- drawing --
+    def _draw_home(self) -> None:
+        if self.home:
+            narrow = self.size.width < NARROW
+            lists = [(t, LISTS[t].label, LISTS[t].narrow if narrow else LISTS[t].columns) for t in AT_HOME]
+            view = C.home_view(self.size.width - 4, self.home, self.rows, lists)
+            self._base("#home-view", Static).update(view)
+
+    def _visible(self, tid: str) -> dict[str, Row]:
+        want = self.filters.get(tid, "").lower().split()
+        key = LISTS[tid].key
+        return {str(r[key]): r for r in self.rows[tid] if all(w in C.compact(r).lower() for w in want)}
+
+    def _draw(self, tid: str) -> None:
+        """Fill the list's table, staying on the selected row, and show that row in full."""
+        spec, rows = LISTS[tid], self._visible(tid)
+        t = self._table(tid)
+        columns = spec.narrow if self.size.width < NARROW else spec.columns
+        keys = list(rows)
+        held = t.key or self.shown.get(tid)
+        at = keys.index(held) if held in rows else min(t.cursor_row, len(keys) - 1) if held else 0
+        top = t.scroll_y
+        with self.batch_update(), t.prevent(DataTable.RowHighlighted):
+            t.clear(columns=True)
+            t.add_columns(*(C.label(c) for c in columns))
+            for k, r in rows.items():
+                t.add_row(*(C.cell(c, r.get(c)) for c in columns), key=k)
+            if rows:
+                t.move_cursor(row=at, animate=False, scroll=False)
+                t.scroll_to(y=top if at else 0, animate=False)
+        self._detail(tid, keys[at] if rows else None)
+
+    def _detail(self, tid: str, key: str | None) -> None:
+        """Show a row in full: the row itself at once, then the case it is about."""
+        spec, view = LISTS[tid], self._base(f"#{tid}-detail", Static)
+        if key is None:
+            self.shown.pop(tid, None)
+            self.workers.cancel_group(self, "detail")
+            nobody = tid == "work" and not self.person
+            empty = "say who you are to see your work: dispatch --person NAME" if nobody else spec.empty
+            view.update(C.dim("nothing matches the filter" if self.filters.get(tid) else empty))
+            return
+        row = self._visible(tid)[key]
+        if self.shown.get(tid) != key:
+            self.shown[tid] = key
+            view.update(spec.detail(row))
+            if isinstance(view.parent, VerticalScroll):
+                view.parent.scroll_home(animate=False)
+        elif not spec.case:
+            view.update(spec.detail(row))
+        if spec.case:
+            self._fetch(tid, key, str(row[spec.case]))
+
+    @work(exclusive=True, group="detail")
+    async def _fetch(self, tid: str, key: str, case_id: str) -> None:
+        await asyncio.sleep(0.15)  # rows passed on the way to another aren't read
+        try:
+            got = await self.server.get(f"/cases/{case_id}")
+        except Unreachable as e:
+            self.say(str(e), BAD)
+            return
+        if self.shown.get(tid) == key:
+            self._base(f"#{tid}-detail", Static).update(C.case_view(got))
+
+    @on(DataTable.RowHighlighted)
+    def _moved(self, ev: DataTable.RowHighlighted) -> None:
+        tid = (ev.data_table.id or "").removesuffix("-rows")
+        key = self._table(tid).key  # where it is now, not where it was when this was sent
+        if key and key != self.shown.get(tid) and key in self._visible(tid):
+            self._detail(tid, key)
+
+    def _summary(self, tid: str) -> None:
+        if tid == HOME:
+            n = len(C.attention(self.home, self.rows)) if self.home else 0
+            return self.say(f"{n} thing{'s' if n > 1 else ''} to look at" if n else "nothing needs you")
+        total, words = len(self.rows[tid]), self.filters.get(tid)
+        what = f"{len(self._visible(tid)):,} of {total:,} match {words!r}" if words else f"{total:,}"
+        self.say(f"{LISTS[tid].label.lower()}: {what}")
+
+    # -- acting --
+    def action_act(self, name: str) -> None:
+        """Ask before sending: which row, and what Dispatch needs to know."""
+        tid = self.tab
+        action = next((a for a in LISTS[tid].actions if a.name == name), None) if tid in LISTS else None
+        if action is None:
+            return
+        if not self.person:
+            return self.notify("say who you are first: dispatch --person NAME", severity="warning")
+        row = self._visible(tid).get(self._table(tid).key or "")
+        if "{id}" not in action.path:
+            row = {"title": "They get it once they accept; until then it stays yours."}
+        elif row is None:
+            return self.notify("no row to act on", severity="warning")
+        fields = _form(row) if name == "complete" else list(action.fields)
+        path = action.path.format(id=row.get("id"))
+
+        def answered(got: dict[str, str] | None) -> None:
+            if got is not None:
+                self._send(action, path, {"result": _typed(row, got)} if name == "complete" else action.body(got))
+
+        about = str(row.get("title") or "") or f"from {row.get('by')} to {row.get('person') or row.get('role')}"
+        if row.get("case"):
+            about = f"{row['case']}: {about}"
+        self.push_screen(Ask(action.question, about, action.says, fields), answered)
+
+    @work(group="act")
+    async def _send(self, action: Action, path: str, body: Row) -> None:
+        try:
+            await self.server.send(action.method, path, body | {action.who: self.person})
+        except Refused as e:  # in Dispatch's own words
+            self.notify(str(e), title=f"not done: {action.says}", severity="error", timeout=12, markup=False)
+        except Unreachable as e:
+            text = f"{e}. It may have been done all the same: look before you try again."
+            self.notify(text, title=f"no answer: {action.says}", severity="warning", timeout=20, markup=False)
+        else:
+            self.notify(f"done: {action.says}", timeout=5)
+        self.poll()
+
+    # -- keys --
+    def _focus(self) -> None:
+        self._base("#home-page" if self.tab == HOME else f"#{self.tab}-rows", Widget).focus()
+
+    def action_tab(self, name: str) -> None:
+        self._base("#tabs", TabbedContent).active = name
+        self._focus()
+
+    def action_tab_at(self, i: int) -> None:
+        if i <= len(TABS):
+            self.action_tab(TABS[i - 1])
+
+    def action_step(self, by: int) -> None:
+        self.action_tab(TABS[(TABS.index(self.tab) + by) % len(TABS)])
+
+    @on(TabbedContent.TabActivated)
+    def _tab_changed(self) -> None:
+        self._close_filter()
+        self._focus()  # also after a tap on the tab, so that the row's keys work and show
+        if self.is_web:
+            self.open_url(f"#{self.tab}", new_tab=False)  # the page puts it in its address (static/terminal.html)
+        self._redraw()
+        self._summary(self.tab)
+        self.poll()
+
+    def action_refresh(self) -> None:
+        self.say("refreshing")
+        self.poll()
+
+    def action_help(self) -> None:
+        self.push_screen(Help())
+
+    def action_filter(self) -> None:
+        box = self._base("#filter", Input)
+        box.value = self.filters.get(self.tab, "")
+        box.add_class("open")
+        box.focus()
+
+    def _close_filter(self) -> None:
+        box = self._base("#filter", Input)
+        if box.has_class("open"):
+            box.remove_class("open")
+            self._focus()
+
+    @on(Input.Submitted, "#filter")
+    def _filtered(self, ev: Input.Submitted) -> None:
+        self._apply(ev.value.strip())
+        self._close_filter()
+
+    def action_unfilter(self) -> None:
+        self._apply("")
+
+    def _apply(self, words: str) -> None:
+        if self.tab in LISTS:
+            self.filters[self.tab] = words
+            self._draw(self.tab)
+            self._summary(self.tab)
+
+    def on_key(self, event: Any) -> None:
+        if event.key == "escape" and self._base("#filter", Input).has_class("open"):
+            event.stop()
+            self._close_filter()
+
+
+def _form(task: Row) -> list[Field]:
+    """The fields a task's form asks for, from its JSON Schema."""
+    form = task.get("form") or {}
+    needed = form.get("required") or []
+    out = []
+    for name, p in (form.get("properties") or {}).items():
+        choices = " or ".join(map(str, p.get("enum") or []))
+        out.append(Field(name, str(p.get("description") or p.get("title") or choices or p.get("type") or ""), name in needed))
+    return out
+
+
+def _typed(task: Row, got: dict[str, str]) -> Row:
+    """What was typed, as the types the form's schema names. What doesn't fit goes as it is: Dispatch says what's wrong."""
+    properties = (task.get("form") or {}).get("properties") or {}
+    out: Row = {}
+    for k, v in got.items():
+        out[k] = v
+        if properties.get(k, {}).get("type") in ("number", "integer", "boolean", "array", "object"):
+            with contextlib.suppress(ValueError):
+                out[k] = json.loads(v.lower() if v.lower() in ("true", "false") else v, parse_constant=_no_constant)
+    return out
+
+
+def _no_constant(word: str) -> None:
+    raise ValueError(f"{word} is not JSON")

@@ -1,0 +1,389 @@
+"""What the terminal console draws and where it reads from: the banner, the shared colors, a view of each row, and the
+client for a running Dispatch's HTTP API.
+
+The console keeps nothing and works nothing out: every view takes the API's JSON as it comes back. Brand colors appear
+only in the banner; everything else uses the shared areed145 dark tokens (Relay's ``docs/conventions.md``), where color
+means state.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+from rich import box
+from rich.console import Group, RenderableType
+from rich.syntax import Syntax
+from rich.table import Table
+from rich.text import Text
+
+from . import __version__
+
+Row = dict[str, Any]
+
+CANVAS, PANEL, LINE = "#111217", "#181b1f", "#2c2f35"
+INK, DIM = "#f3f1ee", "#9fa1ab"
+ACCENT, ACCENT_SOFT = "#36e8ff", "#163237"
+GOOD, WARN, BAD = "#4ade80", "#fbbf24", "#f87171"
+STATE = {
+    "accepted": GOOD, "done": GOOD, "moved": GOOD, "cleared": GOOD,
+    "urgent": BAD, "refused": BAD, "late": BAD,
+    "high": WARN, "pending": WARN, "offered": WARN, "declined": WARN, "override": WARN,
+    "claimed": ACCENT,
+}  # fmt: skip
+NARROW = 70  # columns: below this the tables drop what the detail below them repeats
+
+# -- the banner: a rack of work tags, one of them wanted --
+TITLE_RAMP = ["#c4754f", "#bf8047", "#ba8b3e", "#c6833a", "#e3673a", "#ff4b3a"]
+MARK_COLORS = {
+    "s": "#8a4a2e",
+    "c": "#efe6cc",
+    "t": "#b8913a",
+    "L": "bold #ff4b3a",
+    "u": "bold #ff4b3a",
+    "o": "#5a5d64",
+}
+MARK = [
+    ("▛▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▜", "sssssssssssssssssss"),
+    ("▌ ▀█▀ ▀█▀ ┄┄┄ ▀█▀ ▐", "s ccc ccc ooo ccc s"),
+    ("▌ ▀█▀ ▀█▀ ▛▀▜ ▀█▀ ▐", "s ccc ccc uuu ccc s"),
+    ("▌ ▀█▀ ▀█▀ ▌!▐ ▀█▀ ▐", "s ccc ccc uuu ccc s"),
+    ("▌ ▀█▀ ▀█▀ ▙▄▟ ▀█▀ ▐", "s ccc ccc uuu ccc s"),
+    ("▌ ▔▔▔ ▔▔▔ ▔▔▔ ▔●  ▐", "s ttt ttt ttt tL  s"),
+    ("▙▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▟", "sssssssssssssssssss"),
+]
+
+
+def banner(width: int = 100) -> Group:
+    """The mark beside the name, or above it where both don't fit."""
+    import pyfiglet
+
+    mark = Text("\n").join(
+        Text.assemble(*((ch, MARK_COLORS.get(p, "")) for ch, p in zip(line, paint, strict=True))) for line, paint in MARK
+    )
+    font = "ansi_shadow" if width >= 64 else "calvin_s"  # the full name doesn't fit on a phone
+    art = [ln.rstrip() for ln in pyfiglet.figlet_format("DISPATCH", font=font, width=200).splitlines() if ln.strip()]
+    title = Text("\n").join(Text(ln, style=f"bold {c}") for ln, c in zip(art, TITLE_RAMP, strict=False))
+    says = Text.assemble(("Who does what, and by when", f"bold {INK}"), (f"  ·  v{__version__}", DIM))
+    words = Text("cases · tasks · queues · handovers", style=DIM)
+    if width < 96:
+        return Group(mark, Text(""), title, Text(""), says, words)
+    head = Table.grid(padding=(0, 3))
+    head.add_column(vertical="middle")
+    head.add_column(vertical="middle")
+    head.add_row(mark, title)
+    return Group(head, Text(""), says, words)
+
+
+# -- reading a Dispatch --
+class Unreachable(Exception):
+    """Dispatch didn't answer, or not as it should; the message is for the reader."""
+
+
+class Refused(Unreachable):
+    """Dispatch understood and said no: nothing was done."""
+
+
+class Server:
+    """A running ``dispatch serve``, over its HTTP API."""
+
+    def __init__(self, url: str, token: str | None = None, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self.url = url.rstrip("/")
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        self.http = httpx.AsyncClient(base_url=self.url, headers=headers, timeout=20, transport=transport)
+
+    async def _call(self, method: str, path: str, **kw: Any) -> Any:
+        try:
+            r = await self.http.request(method, path, **kw)
+        except httpx.HTTPError as e:
+            raise Unreachable(f"no answer from {self.url}: {type(e).__name__}") from e
+        self._check(r, r.text)
+        try:
+            return r.json()
+        except ValueError as e:
+            raise Unreachable(f"{self.url} answered with something that isn't Dispatch's") from e
+
+    async def get(self, path: str, **params: Any) -> Any:
+        return await self._call("GET", path, params={k: v for k, v in params.items() if v is not None})
+
+    async def send(self, method: str, path: str, body: Row) -> Any:
+        return await self._call(method, path, json=body)
+
+    def _check(self, r: httpx.Response, body: str) -> None:
+        if r.status_code == 401:
+            raise Unreachable("this Dispatch needs its token: set DISPATCH_TOKEN")
+        if r.is_redirect:
+            raise Unreachable(f"{self.url} sends us on to {r.headers.get('location')}: open that instead")
+        if r.is_error:
+            kind = Refused if r.status_code in (400, 403, 404, 409, 422) else Unreachable
+            try:
+                detail = json.loads(body)["detail"]
+            except (ValueError, KeyError, TypeError):
+                detail = body[:200]
+            raise kind(detail if isinstance(detail, str) and detail else f"{r.status_code}: {detail or r.reason_phrase}")
+
+    async def close(self) -> None:
+        await self.http.aclose()
+
+
+# -- small parts --
+def dim(s: object) -> Text:
+    return Text(str(s), style=DIM)
+
+
+def heading(s: str) -> Text:
+    return Text(s, style=f"bold {ACCENT}")
+
+
+def moment(iso: Any) -> datetime | None:
+    try:
+        t = datetime.fromisoformat(str(iso))
+    except ValueError:
+        return None
+    return t.astimezone() if t.tzinfo else t.replace(tzinfo=UTC).astimezone()
+
+
+def clock(iso: Any) -> str:
+    """The time, with the day when it isn't today."""
+    t = moment(iso)
+    if t is None:
+        return ""
+    return t.strftime("%H:%M" if t.date() == datetime.now().astimezone().date() else "%b %d %H:%M")
+
+
+def span(seconds: float) -> str:
+    s = max(0, int(seconds))
+    for size, unit in ((86400, "d"), (3600, "h"), (60, "min")):
+        if s >= size * (2 if unit == "d" else 1):
+            return f"{s // size} {unit}"
+    return f"{s} s"
+
+
+def due(iso: Any) -> Text:
+    """How long is left, or how late it is."""
+    t = moment(iso)
+    if t is None:
+        return Text("")
+    left = (t - datetime.now(UTC)).total_seconds()
+    return Text(f"in {span(left)}", style=WARN if left < 900 else "") if left > 0 else Text(f"{span(-left)} late", style=BAD)
+
+
+def compact(data: Any) -> str:
+    return json.dumps(data, default=str, ensure_ascii=False, separators=(", ", ": "))
+
+
+TIMES = {"at", "opened", "closed", "offered", "until", "created", "updated", "accepted", "sent", "next_at", "answered", "expires"}
+
+
+def cell(column: str, v: Any) -> Text:
+    """One value of a row, by its column's name: a person's words stay plain text, never Rich markup."""
+    if v is None or v == "" or v == []:
+        return Text("")
+    if column == "due":
+        return due(v)
+    if column in TIMES:
+        return dim(clock(v) or v)
+    if isinstance(v, bool):
+        word = "yes" if v else "no"
+        return Text(word, style=BAD if column == "escalated" and v else "")
+    if column == "mark":
+        return Text(str(v), style=WARN)
+    if column in ("state", "source", "priority", "triage"):
+        return Text(str(v), style=STATE.get(str(v), DIM))
+    if isinstance(v, list) and all(isinstance(x, (str, int)) for x in v):
+        return Text(", ".join(map(str, v)))
+    return Text(" ".join(v.split()) if isinstance(v, str) else compact(v) if isinstance(v, (dict, list)) else str(v))
+
+
+def label(column: str) -> str:
+    return column.replace("_", " ")
+
+
+def grid(*rows: tuple[str, RenderableType]) -> Table:
+    t = Table.grid(padding=(0, 2))
+    t.add_column(style=DIM, no_wrap=True)
+    t.add_column(overflow="fold")
+    for k, v in rows:
+        t.add_row(Text(k), Text(v) if isinstance(v, str) else v)
+    return t
+
+
+def as_json(data: Any) -> Syntax:
+    text = json.dumps(data, indent=2, default=str, ensure_ascii=False)
+    return Syntax(text, "json", theme="github-dark", background_color=CANVAS, word_wrap=True)
+
+
+def table(*columns: str) -> Table:
+    t = Table(box=box.SIMPLE_HEAD, header_style=f"bold {INK}", border_style=LINE, pad_edge=False)
+    for c in columns:
+        t.add_column(label(c), overflow="ellipsis", no_wrap=True)
+    return t
+
+
+# -- one view per kind of row --
+def row_view(r: Row) -> RenderableType:
+    """A row in full: what its table cuts short, and what it has no column for."""
+    flat = [(label(k), cell(k, v)) for k, v in r.items() if not isinstance(v, dict) and v not in (None, "", [])]
+    out: list[RenderableType] = [grid(*flat)]
+    for k, v in r.items():
+        if isinstance(v, dict) and v:
+            out += [Text(""), heading(label(k)), as_json(v)]
+    return Group(*out)
+
+
+def holder(t: Row) -> str:
+    """Who has a task, or whose queue it waits in, and who it is offered to."""
+    who = str(t.get("assignee") or f"{t.get('queue') or 'no'} queue")
+    offer = t.get("offer") or {}
+    return f"{who}, offered to {offer.get('person') or offer.get('role')} by {offer.get('by')}" if offer else who
+
+
+def case_view(c: Row) -> RenderableType:
+    """One case: what to do about it, its steps, the alerts it holds, who was told, and what happened."""
+    d = c.get("data") or {}
+    out: list[RenderableType] = [Text(str(c.get("title")), style=f"bold {INK}")]
+    out += [Text(str(t["mark"]), style=WARN) for t in c.get("tasks") or [] if t.get("mark") and t.get("state") != "done"]
+    respond = d.get("respond_within_s")
+    facts = (
+        ("do", d.get("response")),
+        ("why it matters", d.get("consequence")),
+        ("likely cause", d.get("cause")),
+        ("respond within", span(float(respond)) if isinstance(respond, (int, float)) and respond else None),
+    )
+    if any(x for _, x in facts):
+        out += [Text(""), grid(*((k, str(x)) for k, x in facts if x))]
+    about: list[tuple[str, RenderableType]] = [
+        ("state", Text.assemble(cell("state", c.get("state")), "  ", cell("triage", c.get("triage")))),
+        ("priority", cell("priority", c.get("priority"))),
+        ("process", str(c.get("process"))),
+        ("site", str(c.get("site"))),
+        ("opened", cell("opened", c.get("opened"))),
+        ("id", str(c.get("id"))),
+    ]
+    if c.get("outcome"):
+        about.insert(1, ("outcome", str(c["outcome"])))
+    if c.get("entities"):
+        about.append(("about", ", ".join(map(str, c["entities"]))))
+    if c.get("impact"):
+        about.append(("affects", ", ".join(str(x.get("name") or x.get("id")) for x in c["impact"])))
+    out += [Text(""), grid(*about)]
+    if c.get("tasks"):
+        out += [Text(""), heading("Steps")]
+        steps = []
+        for t in c["tasks"]:
+            when = due(t.get("due")) if t.get("state") in ("ready", "claimed") else cell("updated", t.get("updated"))
+            said = Text.assemble((str(t.get("title")), INK), (f"  {holder(t)}  ", DIM), when)
+            if t.get("result"):
+                said.append(f"  {compact(t['result'])}", style=DIM)
+            steps.append((str(t.get("state")), said))
+        out.append(grid(*steps))
+    if c.get("alerts"):
+        out += [Text(""), heading(f"Alerts ({len(c['alerts'])})")]
+        out.append(grid(*((str(a.get("state")), Text.assemble((str(a.get("title") or a.get("id")), INK),
+                           (f"  {a['joined']}" if a.get("joined") else "", DIM))) for a in c["alerts"])))  # fmt: skip
+    if c.get("pages"):
+        out += [Text(""), heading("Pages")]
+        out.append(grid(*((clock(p.get("sent")) or "waiting", Text.assemble((", ".join(p.get("paged") or []) or "nobody", INK),
+                           (f"  {p.get('reason')}, {p.get('state')}", DIM))) for p in c["pages"])))  # fmt: skip
+    if c.get("history"):
+        out += [Text(""), heading("What happened")]
+        out.append(grid(*((clock(h.get("at")), Text.assemble((happened(h), INK), (f"  {h.get('actor')}", DIM)))
+                          for h in c["history"])))  # fmt: skip
+    if d:
+        out += [Text(""), heading("Data"), as_json(d)]
+    return Group(*out)
+
+
+def happened(h: Row) -> str:
+    """One event of a case in words: what it was, and the reason or name it carries."""
+    d = h.get("data") or {}
+    what = str(h.get("kind") or "").removeprefix("work.").replace(".", " ")
+    more = d.get("reason") or d.get("mark") or d.get("decision") or d.get("assignee") or d.get("step") or d.get("outcome")
+    return f"{what}: {more}" if more else what
+
+
+def handover_view(h: Row) -> RenderableType:
+    note = h.get("note") or {}
+    out: list[RenderableType] = [
+        grid(
+            ("from", str(h.get("by"))),
+            ("to", str(h.get("person") or f"whoever holds {h.get('role')}")),
+            ("state", cell("state", h.get("state"))),
+            ("offered", cell("offered", h.get("offered"))),
+            ("answer", due(h.get("due")) if h.get("state") == "offered" else Text(str(h.get("reason") or "-"))),
+            ("id", str(h.get("id"))),
+        )
+    ]
+    said = [(k, str(note[k])) for k in ("summary", "watch", "unusual") if note.get(k)]
+    if said:
+        out += [Text(""), heading("Note"), grid(*said)]
+    for name, title in (("cases", "Cases"), ("tasks", "Steps"), ("commands", "Commands")):
+        rows = h.get(name) or []
+        if rows:
+            out += [Text(""), heading(f"{title} ({len(rows)})")]
+            out += [Text.assemble(("• ", DIM), (str(r.get("title") or f"{r.get('action')} on {r.get('target')}"), INK),
+                                  (f"  {r.get('case_title') or r.get('state') or ''}", DIM)) for r in rows]  # fmt: skip
+    for name in ("problems", "skipped"):
+        out += [Text(f"{name}: {x}", style=WARN) for x in h.get(name) or []]
+    return Group(*out)
+
+
+def process_view(p: Row) -> RenderableType:
+    out: list[RenderableType] = [Text(str(p.get("description") or p.get("name")), style=INK)]
+    for i, s in enumerate(p.get("steps") or [], 1):
+        who = s.get("person") or s.get("agent") or (f"{s['role']} queue" if s.get("role") else "the case's queue")
+        rows = [("who", str(who))]
+        rows += [(k, str(s[v])) for k, v in (("time", "sla"), ("then to", "escalate_to")) if s.get(v)]
+        if s.get("form"):
+            rows.append(("form", ", ".join(s["form"].get("properties") or {})))
+        out += [Text(""), heading(f"{i} {s.get('title') or s.get('name')}"), grid(*rows)]
+    if p.get("close_on"):
+        out += [Text(""), dim(f"closes on: {', '.join(p['close_on'])}")]
+    return Group(*out)
+
+
+# -- the first page --
+def attention(info: Row, rows: dict[str, list[Row]]) -> list[Text]:
+    """What needs a person, worst first. Empty when nothing does."""
+
+    def many(n: int, one: str, more: str) -> str:
+        return f"{n} {one if n == 1 else more}"
+
+    out: list[Text] = []
+    if info.get("relay") and not info.get("connected"):
+        out.append(Text("not connected to Relay: no alert can open a case", style=BAD))
+    if n := info.get("refused_events"):
+        out.append(Text(many(n, "event was refused by its check", "events were refused by their checks"), style=BAD))
+    late = [t for t in rows["work"] if (m := moment(t.get("due"))) and m < datetime.now(UTC)]
+    if late:
+        out.append(Text(many(len(late), "task for you is late", "tasks for you are late"), style=BAD))
+    if n := sum(q["escalated"] for q in rows["queues"]):
+        out.append(Text(many(n, "escalated task waits", "escalated tasks wait") + " in a queue", style=BAD))
+    if n := len(rows["triage"]):
+        out.append(Text(many(n, "case waits for triage", "cases wait for triage"), style=WARN))
+    if n := sum(1 for h in rows["handovers"] if h.get("state") == "offered"):
+        out.append(Text(many(n, "handover waits for an answer", "handovers wait for an answer"), style=WARN))
+    if n := len(rows["work"]):
+        out.append(Text(many(n, "task for you", "tasks for you"), style=WARN))
+    return out
+
+
+def home_view(width: int, info: Row, rows: dict[str, list[Row]], lists: list[tuple[str, str, tuple[str, ...]]]) -> RenderableType:
+    """What needs a person, then the first rows of ``lists``: each a name, a title and the columns to show."""
+    todo: list[RenderableType] = [Text.assemble(("• ", DIM), t) for t in attention(info, rows)]
+    top: list[RenderableType] = [] if width < NARROW else [banner(width), Text("")]  # a phone saw it at the start
+    out: list[RenderableType] = [*top, heading("Needs a look"), *(todo or [Text("nothing", style=GOOD)])]
+    for name, title, columns in lists:
+        out += [Text(""), Text.assemble((title, f"bold {ACCENT}"), (f"  {len(rows[name])}", DIM))]
+        if not rows[name]:
+            out.append(dim("nothing"))
+            continue
+        t = table(*columns)
+        for r in rows[name][:5]:
+            t.add_row(*(cell(c, r.get(c)) for c in columns))
+        out.append(t)
+        if len(rows[name]) > 5:
+            out.append(dim(f"and {len(rows[name]) - 5} more"))
+    return Group(*out)

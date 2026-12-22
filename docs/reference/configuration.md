@@ -11,6 +11,10 @@ relay: {enabled: true}              # Dispatch's own kinds ship with it; `kinds:
 http:
   port: 8100
   token: "${DISPATCH_TOKEN}"
+  console: true                     # serve the terminal console at /; when false, / is the web page
+  console_sign_in: true             # a browser gives the token once to open it; DISPATCH_CONSOLE_SIGN_IN
+  console_person: adam              # who it works as; DISPATCH_CONSOLE_PERSON. Without one it only shows things
+  consoles: 8                       # how many can be open at once, about 80 MB each
   callers:                          # services and agents, each with its own token
     - {name: "agent:seer", token: "${SEER_DISPATCH_TOKEN}"}
 sign_in:                            # optional: people sign in, see Who is calling below
@@ -37,6 +41,9 @@ triggers: [...]                     # see Triggers
 | `DISPATCH_STORE` | `store` |
 | `DISPATCH_TOKEN` | `http.token`, the bearer token for the API |
 | `DISPATCH_PORT` | `http.port` |
+| `DISPATCH_CONSOLE_SIGN_IN` | `http.console_sign_in`: `false` lets anyone who can reach Dispatch open the [console](console.md#in-the-browser) |
+| `DISPATCH_CONSOLE_PERSON` | `http.console_person` |
+| `DISPATCH_URL`, `DISPATCH_PERSON` | The Dispatch that `dispatch` with no command opens, and who as |
 | `DISPATCH_NATS_URL` | `nats.servers` (comma-separated), and turns `relay.enabled` on |
 | `DISPATCH_NATS_USER`, `DISPATCH_NATS_PASSWORD`, `DISPATCH_NATS_CREDS` | NATS credentials |
 

@@ -78,7 +78,8 @@ work.
 
     ---
 
-    The same operations for people over HTTP, for agents over MCP, and on a keyboard console.
+    The same operations for people over HTTP, for agents over MCP, and in a [terminal console](reference/console.md),
+    also in the browser and on a phone.
 
     [HTTP API](reference/api.md)
 
@@ -89,7 +90,7 @@ work.
 ```bash
 pip install "dispatch-work[all] @ git+https://github.com/areed145/dispatch"
 dispatch demo                                       # a fake alert opens a case; clearing it closes the case
-dispatch -c examples/dispatch.local.yaml serve      # API and console on http://localhost:8100
+dispatch -c examples/dispatch.local.yaml serve      # terminal console on http://localhost:8100
 ```
 
 ## Part of Ops OS { #ops-os }

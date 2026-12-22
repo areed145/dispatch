@@ -59,6 +59,7 @@ versions follow [Semantic Versioning](https://semver.org/).
   first event of the same step), stored in a new `causation` column of `dispatch_events` and sent in the envelope
   once relay-bus has the field. Published envelopes take the outbox row's id.
 - The home deploy config runs the Release 1 `alarm` process: triage by whoever is on call, then respond (#15).
+- A terminal console: `dispatch` with no command, and in the browser at `/` with textual-serve, on a computer or a phone. It shows what is waiting on you, triage, cases, handovers, queues, who is on call and the processes, and works them. The web page moves to `/web`. `http.console`, `http.console_sign_in`, `http.console_person` and `http.consoles` set how it is served; the lake opens it without a sign-in, as Adam (#29).
 
 ### Changed
 
