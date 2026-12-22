@@ -44,6 +44,7 @@ triggers: [...]                     # see Triggers
 | `DISPATCH_STORE` | `store` |
 | `DISPATCH_TOKEN` | `http.token`, the bearer token for the API |
 | `DISPATCH_PORT` | `http.port` |
+| `OPS_OS_LINKS` | Where a person opens each piece's console, for the `0` key: `conn=:8110,relay=:8096`. The same value for every piece |
 | `DISPATCH_CONSOLE_SIGN_IN` | `http.console_sign_in`: `false` lets anyone who can reach Dispatch open the [console](console.md#in-the-browser) |
 | `DISPATCH_CONSOLE_PERSON` | `http.console_person` |
 | `DISPATCH_URL`, `DISPATCH_PERSON` | The Dispatch that `dispatch` with no command opens, and who as |

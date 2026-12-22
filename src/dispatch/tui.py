@@ -19,7 +19,7 @@ from typing import Any, TypeVar
 from rich.console import RenderableType
 from rich.text import Text
 from textual import on, work
-from textual.app import App, ComposeResult
+from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
@@ -45,6 +45,7 @@ from .console import (
     Server,
     Unreachable,
 )
+from .switcher import Switching
 
 THEME = Theme(
     name="areed145-dark",
@@ -235,6 +236,7 @@ HELP = f"""[b {ACCENT}]Keys[/]
 [b]/[/]      filter this tab
 [b]esc[/]    clear the filter
 [b]r[/]      refresh now
+[b]0[/]      go to another piece, when it is set up
 [b]q[/]      quit
 
 [b {ACCENT}]On the highlighted row[/]
@@ -378,7 +380,7 @@ def pane_for(title: str, tid: str, read_only: bool) -> TabPane:
     return kind(title, Vertical(table, VerticalScroll(Static(id=f"{tid}-detail"), classes="page")), id=tid)
 
 
-class DispatchConsole(App[None]):
+class DispatchConsole(Switching[None]):
     TITLE = "dispatch"
     ENABLE_COMMAND_PALETTE = False
     CSS = f"""
@@ -422,7 +424,7 @@ class DispatchConsole(App[None]):
         self.splash = splash
         self.read_only = read_only
         self.every = refresh
-        self.where = server.url
+        self.where = self.switch_base = server.url
         self.info: Row = {}
         self.home: Row = {}  # what Dispatch said about itself, for Home
         self.rows: dict[str, list[Row]] = {t: [] for t in LISTS}
