@@ -383,10 +383,11 @@ class Paging:
         return r["case_id"] is None or self.svc.case(r["case_id"]).state is CaseState.OPEN
 
     # -- other pieces' events ----------------------------------------------------------------------------------
-    def event(self, rule: PageRule, env: Envelope) -> None:
-        """An event a rule names: page for it, mark the step it is about, or note that it was answered."""
+    def event(self, rule: PageRule, env: Envelope, key: str | None = None) -> None:
+        """An event a rule names: page for it, mark the step it is about, or note that it was answered. ``key`` keeps
+        the pages of rules that share a name apart."""
         subject = str(env.subject)
-        ref = f"{rule.name}:{lookup(env, rule.ref) or env.id}"
+        ref = f"{key or rule.name}:{lookup(env, rule.ref) or env.id}"
         if not (matches(rule.match, subject) and fits(env, rule.when)):
             if any(matches(p, subject) for p in rule.answered_by):
                 data = env.data if isinstance(env.data, dict) else {}
