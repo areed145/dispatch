@@ -51,6 +51,8 @@ triggers: [...]                     # see Triggers
 | `DISPATCH_NATS_URL` | `nats.servers` (comma-separated), and turns `relay.enabled` on |
 | `DISPATCH_NATS_USER`, `DISPATCH_NATS_PASSWORD`, `DISPATCH_NATS_CREDS` | NATS credentials |
 
+An empty `DISPATCH_TOKEN` is the same as an unset one: it never turns off the token the file asks for. To run without a token, leave `http.token` out of the file.
+
 `${NAME}` in `http.token` reads the environment, and Dispatch won't start if it isn't set. In a caller's `token` it does
 too, and a caller whose variable is unset can't get in.
 

@@ -48,6 +48,10 @@ kinds:
     description: A task was finished with a result
     versions:
       1: {type: object, required: [case_id, task_id, step, result]}
+  - kind: work.task.cancelled
+    description: A task ended unfinished because its case did; assignee and queue say who had it, and reason is the case's outcome
+    versions:
+      1: {type: object, required: [case_id, task_id, step, assignee, queue, reason], properties: {case_id: {type: string}, task_id: {type: string}, step: {type: string}, assignee: {type: [string, "null"]}, queue: {type: [string, "null"]}, reason: {type: string}}}
   - kind: work.task.escalated
     description: A task ran past its SLA
     versions:

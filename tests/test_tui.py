@@ -30,8 +30,9 @@ async def svc() -> AsyncIterator[DispatchService]:
     from dispatch.bus import MemoryBus
     from dispatch.db import Database
 
-    on_call = {"timezone": "America/Chicago", "rotas": {"ops": [{"people": ["adam", "kate"], "every": "7d",
-                                                                 "since": "2026-12-01T09:00:00"}]}}
+    began = (datetime.now(UTC) - timedelta(days=1)).isoformat()  # adam's week, whatever day the tests run
+    rota = {"people": ["adam", "kate"], "every": "7d", "since": began}
+    on_call = {"timezone": "America/Chicago", "rotas": {"ops": [rota]}}
     s = DispatchService(config(roles={"adam": ["ops"], "kate": ["ops"]}, on_call=on_call), Database("memory"),
                         MemoryBus("dispatch", "lake"))
     await s.connect()

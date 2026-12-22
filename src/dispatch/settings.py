@@ -125,6 +125,8 @@ def load(cls: type[C], path: str | Path | None = None, **overrides: Any) -> C:
         raw = yaml.safe_load(Path(path).read_text()) or {}
     for var, keys in ENV.items():
         if var in os.environ:
+            if keys == ("http", "token") and not os.environ[var]:
+                continue  # empty is the same as unset: it must not turn off the token the file asks for
             node = raw
             for k in keys[:-1]:
                 node = node.setdefault(k, {})

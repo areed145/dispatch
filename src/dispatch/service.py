@@ -1155,8 +1155,9 @@ class DispatchService:
 
     def _close(self, case: Case, outcome: str, state: CaseState, actor: str) -> None:
         t = now()
-        self.db.execute(
-            "UPDATE dispatch_tasks SET state = 'cancelled', updated = ? WHERE case_id = ? AND state IN ('ready', 'claimed')",
+        rows = self.db.query(
+            "UPDATE dispatch_tasks SET state = 'cancelled', updated = ? WHERE case_id = ? AND state IN ('ready', 'claimed') "
+            "RETURNING *",
             (iso(t), case.id),
         )
         self.db.execute(
@@ -1175,6 +1176,8 @@ class DispatchService:
             correlation=case.correlation,
             actor=actor,
         )
+        for task in sorted(map(_task, rows), key=lambda x: (x.created, x.id)):  # after the case's own event
+            self._event("cancelled", task, case, actor, step=task.step, assignee=task.assignee, queue=task.queue, reason=outcome)
 
     def _open_task_or_fail(self, task_id: str) -> tuple[Task, Case]:
         task = self.task(task_id)

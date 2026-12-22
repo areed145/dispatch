@@ -6,8 +6,9 @@ from typing import Any
 import pytest
 
 from dispatch.bus import MemoryBus
+from dispatch.console import happened
 from dispatch.db import Database, now
-from dispatch.models import CaseState, Priority, TaskState
+from dispatch.models import CaseState, Priority, Step, TaskState
 from dispatch.service import DispatchService, WorkError
 
 from .conftest import ALERTS, config
@@ -40,6 +41,52 @@ async def test_result_can_close_early_and_messages_close(svc: DispatchService) -
     assert detail["state"] == "closed" and all(t["state"] == "cancelled" for t in detail["tasks"])
     with pytest.raises(WorkError):
         await svc.message(a.id, "cleared")
+
+
+@pytest.mark.parametrize("how", ["close", "cancel", "decline", "merge", "message"])
+async def test_a_case_that_ends_says_which_steps_it_cancelled(svc: DispatchService, how: str) -> None:
+    """areed145/relay#211: a step nobody finished read as still waiting."""
+    in_triage = how in ("decline", "merge")
+    into = await svc.start_case("triage", "The root")
+    case = await svc.start_case("triage", "Boiler", entities=["ent_BOILER"], correlation="alert-1", triage=in_triage)
+    if not in_triage:  # one step is done, and the next is with someone
+        await svc.complete(svc.case_detail(case.id)["tasks"][0]["id"], "adam", {"seen": True})
+        await svc.claim(svc.case_detail(case.id)["tasks"][1]["id"], "bea")
+    svc._open_task(svc.case(case.id), Step(name="tell", role="house"), "adam")  # a process may have two steps open at once
+    was = [t for t in svc.case_detail(case.id)["tasks"] if t["state"] in ("ready", "claimed")]
+    assert [(t["step"], t["assignee"], t["queue"]) for t in was] == [
+        ("look", None, "ops") if in_triage else ("fix", "bea", "eng"),
+        ("tell", None, "house"),
+    ]
+    if how == "close":
+        detail = await svc.update_case(case.id, "adam", close="fixed itself")
+    elif how == "cancel":
+        detail = await svc.update_case(case.id, "adam", cancel="a test")
+    elif how == "decline":
+        detail = await svc.decline(case.id, "adam")
+    elif how == "merge":
+        detail = await svc.merge(case.id, into.id, "adam")
+    else:
+        detail = await svc.message(case.id, "cleared", {"by": "sigint"})
+    await svc.outbox.flush()
+    assert isinstance(svc.bus, MemoryBus)
+    ended = [e for e in svc.bus.published if e.kind == "work.task.cancelled"]
+    assert [e.data for e in ended] == [
+        {"case_id": case.id, "task_id": t["id"], "step": t["step"], "assignee": t["assignee"], "queue": t["queue"],
+         "reason": detail["outcome"]}
+        for t in was
+    ]
+    assert all(e.correlation == "alert-1" and e.entities == ["ent_BOILER"] for e in ended)
+    [first] = {e.causation for e in ended}  # what the step that ended the case said first
+    says = {"decline": "work.case.triaged", "merge": "work.case.triaged", "message": "work.case.message"}
+    assert next(e.kind for e in svc.bus.published if e.id == first) == says.get(how, detail["history"][-3]["kind"])
+    assert happened(detail["history"][-1]) == f"task cancelled: tell ({detail['outcome']})"
+    assert [h["kind"] for h in detail["history"]][-3:] == [
+        "work.case.closed" if how in ("close", "message") else "work.case.cancelled",
+        "work.task.cancelled",
+        "work.task.cancelled",
+    ]
+    assert svc.case_detail(into.id)["tasks"][0]["state"] == "ready"
 
 
 async def test_a_step_can_be_handed_to_any_queue_the_config_names() -> None:
