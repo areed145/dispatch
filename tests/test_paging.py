@@ -111,9 +111,51 @@ async def test_a_new_alarm_pages_whoever_is_on_call_and_says_what_it_is() -> Non
     [p] = pages(s)
     [case] = s.cases()
     assert p["to"] == ["adam"] and p["role"] == "on-call" and p["reason"] == "new"  # not kate, who holds the role but is off
-    assert p["title"] == "Alarm a-1" and p["message"].startswith("High at hewie since ") and p["priority"] == "high"
+    assert p["title"] == "Alarm a-1" and p["message"].startswith("High priority. At hewie since ") and p["priority"] == "high"
     assert p["case_id"] == p["tag"] == case.id and not p["quiet"]
     assert s.case_detail(case.id)["pages"][0]["paged"] == ["adam"]
+
+
+def reading(**kw: Any) -> dict[str, Any]:
+    """What Sigint says of a limit, read a moment ago."""
+    r = {"value": 57.0, "unit": "°F", "side": "below", "limit": 60.0, "at": now().isoformat(), "since": now().isoformat()}
+    return {k: v for k, v in (r | kw).items() if v is not None}
+
+
+@pytest.mark.parametrize(
+    ("said", "expected"),
+    [
+        (reading(), "57 °F at hewie, below 60 since {t}"),
+        (reading(value=59.97), "59.97 °F at hewie, below 60 since {t}"),  # not "60 °F, below 60"
+        (reading(value=1482.36, unit="psi", side="above", limit=1450), "1482.4 psi at hewie, above 1450 since {t}"),
+        (reading(value=0.0512, unit="in", side="above", limit=0.05), "0.0512 in at hewie, above 0.05 since {t}"),
+        (reading(value=9, unit="%", limit=15), "9% at hewie, below 15 since {t}"),
+        (reading(limit=None, side=None), "57 °F at hewie, since {t}"),
+        (reading(since="?"), "57 °F at hewie, below 60 since {t}"),
+        (reading(unit=None, value=1, side="above", limit=0.5), "At hewie since {t}"),  # a door: 1 says nothing
+        (reading(value="cold"), "At hewie since {t}"),
+        ("57 °F", "At hewie since {t}"),
+        (None, "At hewie since {t}"),
+    ],
+)
+async def test_a_page_says_what_is_wrong_now(said: Any, expected: str) -> None:
+    s = await _svc()
+    if isinstance(said, dict):  # the cases above were made when the tests were collected
+        said = said | {"at": now().isoformat(), "since": said["since"] if said["since"] == "?" else now().isoformat()}
+    e = alert("opened", "a-1", priority="normal", reading=said)
+    await deliver(s, e)
+    [p] = pages(s)
+    assert s.paging
+    assert p["message"] == expected.format(t=s.paging._clock(e.time)) + ". Tap to respond."  # and no "Normal"
+
+
+async def test_an_old_reading_says_when_it_was_read() -> None:
+    s = await _svc()
+    await deliver(s, alert("opened", "a-1", priority="urgent", reading=reading()))
+    assert s.paging
+    t = s.paging._clock(now())
+    s.page(after(minutes=5.1))
+    assert pages(s)[-1]["message"] == f"Urgent priority. 57 °F at {t} at hewie, below 60 since {t}. Nobody has answered."
 
 
 async def test_nobody_answers_so_it_climbs_the_levels_then_stops() -> None:

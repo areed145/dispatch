@@ -36,6 +36,7 @@ joins it quietly updates the page its root sent.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from functools import partial
@@ -98,11 +99,11 @@ CREATE TABLE IF NOT EXISTS dispatch_rings (
 OPEN_STATES = "('waiting', 'sent')"
 
 TEMPLATES: dict[str, dict[str, str]] = {
-    "new": {"title": "{title}", "message": "{priority} at {site} since {since}{knock_ons}. Tap to triage."},
+    "new": {"title": "{title}", "message": "{urgency}{situation}. Tap to respond."},
     "new_many": {"title": "{count} new cases at {site}", "message": "{titles}"},
     "unanswered": {
         "title": "Unanswered: {title}",
-        "message": "{priority} at {site} since {since}{knock_ons}. Nobody has answered.",
+        "message": "{urgency}{situation}. Nobody has answered.",
     },
     "unanswered_many": {"title": "{count} unanswered cases at {site}", "message": "{titles}"},
     "overdue": {"title": "Overdue: {title}", "message": "{task} was due at {due}."},
@@ -110,6 +111,8 @@ TEMPLATES: dict[str, dict[str, str]] = {
     "cleared": {"title": "Cleared: {title}", "message": "At {site}, from {since} to {until}. Nothing to do."},
     "cleared_many": {"title": "{count} cleared at {site}", "message": "{titles}"},
 }
+FRESH = timedelta(minutes=2)  # a page with a reading older than this says when it was read
+LOUD = (Priority.HIGH, Priority.URGENT)  # priorities a page names: "normal" reads as if nothing is wrong
 LISTED = 3  # titles a page about several cases spells out before it says how many more
 
 
@@ -120,6 +123,23 @@ def _fill(template: str, values: dict[str, Any], fallback: str) -> str:
     except (KeyError, IndexError, AttributeError, TypeError, ValueError) as e:
         log.warning("page template %r doesn't fit (%s); saying %r", template, e, fallback)
         return fallback
+
+
+def _number(v: float, beside: float | None = None) -> str:
+    """A reading as a person says it: 57.2 rather than 57.2000003, but never rounded onto the limit it is past."""
+    short = f"{v:.1f}".removesuffix(".0") if abs(v) >= 10 else f"{v:.3g}"
+    return f"{v:g}" if beside is not None and v != beside and float(short) == beside else short
+
+
+def _finite(v: Any) -> float | None:
+    return float(v) if isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def _instant(v: Any) -> datetime | None:
+    try:
+        return parse_time(v) if isinstance(v, str) else None
+    except ValueError:
+        return None
 
 
 class Level(Model):
@@ -587,19 +607,39 @@ class Paging:
         local = t.astimezone(tz)
         return local.strftime("%H:%M" if local.date() == now().astimezone(tz).date() else "%b %d %H:%M")
 
+    def _situation(self, reading: Any, site: str, since: str, at: datetime) -> str:
+        """What is wrong, in the reading's own numbers when the alarm brought one with a unit: ``57 °F at lake, below 60
+        since 05:50``. Without a unit a number says little to a person (a door's 1), so only where and since when."""
+        r = reading if isinstance(reading, dict) else {}
+        value, limit, unit = _finite(r.get("value")), _finite(r.get("limit")), r.get("unit")
+        if value is None or not unit or not isinstance(unit, str):
+            return f"At {site} since {since}"
+        read = _instant(r.get("at"))
+        then = f" at {self._clock(read)}" if read and at - read > FRESH else ""
+        said = f"{_number(value, limit)}{'' if unit == '%' else ' '}{unit}{then} at {site}"
+        if limit is None or r.get("side") not in ("below", "above"):
+            return f"{said}, since {since}"
+        crossed = _instant(r.get("since"))
+        return f"{said}, {r['side']} {limit:g} since {self._clock(crossed) if crossed else since}"
+
     def _words(self, r: dict[str, Any], at: datetime) -> dict[str, Any]:
         case = self.svc.case(r["case_id"])
         task = self.svc.task(r["task_id"])
         source = case.data.get("_source") or {}
         n = self.db.one("SELECT COUNT(*) AS n FROM dispatch_alerts WHERE case_id = ? AND joined = 'grouped'", (case.id,))
         knock_ons = int(n["n"]) if n else 0
+        more = f", with {knock_ons} knock-on alarm{'s' if knock_ons > 1 else ''}" if knock_ons else ""
+        site = str(source.get("site") or case.site)
+        since = self._clock(parse_time(source.get("time")) or case.opened)
         return {
             "title": case.title,
             "priority": case.priority.value.capitalize(),
-            "site": source.get("site") or case.site,
-            "since": self._clock(parse_time(source.get("time")) or case.opened),
+            "urgency": f"{case.priority.value.capitalize()} priority. " if case.priority in LOUD else "",
+            "situation": self._situation(case.data.get("reading"), site, since, at) + more,
+            "site": site,
+            "since": since,
             "until": self._clock(case.closed or at),
-            "knock_ons": f", with {knock_ons} knock-on alarm{'s' if knock_ons > 1 else ''}" if knock_ons else "",
+            "knock_ons": more,
             "task": task.title,
             "due": self._clock(task.due),
             "process": case.process,
