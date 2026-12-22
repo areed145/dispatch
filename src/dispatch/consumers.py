@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS dispatch_consumers (
   name    TEXT PRIMARY KEY,
   owner   TEXT NOT NULL,
   pattern TEXT NOT NULL,
-  stale   INTEGER NOT NULL
+  stale   INTEGER NOT NULL,
+  lender  TEXT
 )
 """
 BEGUN = ""  # the row that says the names have been written down once
@@ -29,6 +30,7 @@ class Wanted:
     pattern: str
     name: str  # what to call its consumer, if it needs a new one
     site: str = ""  # whose setup has it; none when the config file does
+    twin: str = ""  # the owner in a setup left out for now that takes the same events, so this one goes on for it
 
     @property
     def owner(self) -> str:
@@ -53,8 +55,10 @@ class Consumers:
 
     def assign(self, wanted: list[Wanted], keep: set[str]) -> dict[str, Wanted]:
         """The consumer that reads each wanted pattern, by name. A changed pattern keeps its owner's consumer, and so
-        its place, within a domain. What nothing wants is marked stale, except what belongs to an owner in ``keep``.
-        Whatever NATS has under a stale name must be removed before the name is used, or dropped."""
+        its place, within a domain. A twin's is taken over as it is, and goes back when
+        the one that took it goes. What nothing wants is marked stale, except what
+        belongs to an owner in ``keep``. Whatever NATS has under a stale name must be removed before the name is used,
+        or dropped."""
         with self.db.transaction():
             rows = {r["name"]: r for r in self.db.query("SELECT * FROM dispatch_consumers")}
             first = rows.pop(BEGUN, None) is None
@@ -69,17 +73,23 @@ class Consumers:
                 r = free[n]
                 if step == 0:
                     return bool(r["owner"] == w.owner and r["pattern"] == w.pattern)
+                if step == 2:
+                    theirs = r["owner"] == w.twin or (n in moved and r["lender"] == w.owner)  # taken over, or back
+                    return bool(theirs and r["pattern"] == w.pattern)
                 if _domain(r["pattern"]) != _domain(w.pattern):
                     return False
                 if step == 1:
                     return bool(r["owner"] == w.owner)
                 return n in moved and _whose(r["owner"]) == (w.kind, w.of)  # from a setup to the file, say
 
-            for step in range(2 if first else 3):  # the first time, a setup's own may not be written down yet
+            for step in range(3 if first else 4):  # the first time, a setup's own may not be written down yet
                 for w in list(left):
                     found = next((n for n in free if fits(w, n, step)), None)
                     if found is not None:
                         out[found] = w
+                        if step > 1:
+                            lender = w.twin if step == 2 and free[found]["owner"] == w.twin else None
+                            self.db.execute("UPDATE dispatch_consumers SET lender = ? WHERE name = ?", (lender, found))
                         del free[found]
                         left.remove(w)
             for w in reversed(left):  # of two that want one name, the last had it before names were written down
@@ -97,7 +107,9 @@ class Consumers:
             for name, w in out.items():
                 self.db.execute("UPDATE dispatch_consumers SET owner = ? WHERE name = ?", (w.owner, name))
             for n, r in free.items():
-                if r["owner"] not in keep:
+                if r["lender"] in keep and r["owner"] not in keep:
+                    self.db.execute("UPDATE dispatch_consumers SET owner = lender, lender = NULL WHERE name = ?", (n,))
+                elif r["owner"] not in keep:
                     self.db.execute("UPDATE dispatch_consumers SET stale = 1 WHERE name = ?", (n,))
         return out
 

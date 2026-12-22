@@ -245,3 +245,62 @@ async def test_a_setup_left_out_for_now_catches_up_once_it_fits(tmp_path: Path, 
             await eventually(lambda: seen(svc) == ["door", "while-aside"])
             assert not svc.left_out
             await svc.stop()
+
+
+@pytest.mark.parametrize("change", [{}, {"title": "Freezer"}])
+async def test_a_trigger_and_a_page_rule_copied_from_a_setup_to_the_file_miss_nothing(
+    tmp_path: Path, change: dict[str, Any]
+) -> None:
+    db, rule = tmp_path / "d.db", {"name": "door", "match": "sigint.*.door.opened", "to": "owner", "title": "Door"}
+    setup = Setup.model_validate({"triggers": [FREEZER], "paging": {"events": [rule]}})
+
+    async def start(**kw: Any) -> DispatchService:
+        cfg = config(**{"relay": {"enabled": True}, "nats": {"servers": [url]}, "triggers": [], "paging": {}} | kw)
+        svc = DispatchService(cfg, Database(f"sqlite:///{db}"), RelayBus("dispatch", "lake", [url]))
+        await svc.connect()
+        return svc
+
+    def paged(svc: DispatchService) -> int:
+        return len(svc.db.query("SELECT id FROM dispatch_pages"))
+
+    with nats_server(tmp_path) as url:
+        await apply_streams(url, ["sigint", "work"], site="lake")
+        async with Relay("sigint", "lake", servers=[url]) as sigint:
+            svc = await start()
+            await svc.set_up("hewie", setup, "adam")
+            await svc.stop()
+            await sigint.publish("sigint.alert.opened", {"alert_id": "stopped"})
+            await sigint.publish("sigint.door.opened", {"door": "back"})
+
+            svc = await start(triggers=[FREEZER | change], paging={"events": [rule | change]})
+            assert "hewie" in svc.left_out
+            await eventually(lambda: seen(svc) == ["stopped"] and paged(svc) == 1)
+            await svc.take_down("hewie", "adam")  # what it had is the file's now
+            await sigint.publish("sigint.door.opened", {"door": "side"})
+            await eventually(lambda: paged(svc) == 2)
+            await svc.stop()
+
+
+async def test_a_trigger_that_filters_differently_leaves_the_setups_place_alone(tmp_path: Path) -> None:
+    db, setup = tmp_path / "d.db", Setup(triggers=[FREEZER])
+
+    async def start(*triggers: dict[str, Any]) -> DispatchService:
+        cfg = config(relay={"enabled": True}, nats={"servers": [url]}, triggers=list(triggers))
+        svc = DispatchService(cfg, Database(f"sqlite:///{db}"), RelayBus("dispatch", "lake", [url]))
+        await svc.connect()
+        return svc
+
+    with nats_server(tmp_path) as url:
+        await apply_streams(url, ["sigint", "work"], site="lake")
+        async with Relay("sigint", "lake", servers=[url]) as sigint:
+            svc = await start()
+            await svc.set_up("hewie", setup, "adam")
+            await svc.stop()
+            svc = await start(FREEZER | {"when": {"data.kind": "door"}})
+            await sigint.publish("sigint.alert.opened", {"alert_id": "aside", "kind": "freezer"})
+            await sigint.publish("sigint.alert.opened", {"alert_id": "door", "kind": "door"})
+            await eventually(lambda: seen(svc) == ["door"])
+            await svc.stop()
+            svc = await start()
+            await eventually(lambda: "aside" in seen(svc))
+            await svc.stop()

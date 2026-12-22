@@ -121,6 +121,7 @@ ADDED_COLUMNS = [
     ("dispatch_cases", "triage", "TEXT"),
     ("dispatch_cases", "accepted", "TEXT"),
     ("dispatch_tasks", "mark", "TEXT"),
+    ("dispatch_consumers", "lender", "TEXT"),
 ]
 
 # The label a triage decision gives the source that raised the case.
@@ -141,6 +142,15 @@ def migrate(db: Database) -> None:
 def _mark(pattern: str) -> str:
     """Part of a consumer's name: a durable keeps the pattern it was made with, so a changed one needs another name."""
     return hashlib.sha256(pattern.encode()).hexdigest()[:8]
+
+
+def _same_events(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Whether two triggers, or two page rules, take the same events, whatever they do with them. Only a trigger type
+    itself knows what it goes by, so of any but ``rule`` the two must be the same throughout."""
+    if a.get("type", "rule") != "rule":
+        return a == b
+    keys = ("open", "close", "match", "when")
+    return bool(b) and b.get("type", "rule") == "rule" and all((a.get(k) or None) == (b.get(k) or None) for k in keys)
 
 
 def _aware(t: datetime) -> datetime:
@@ -197,13 +207,13 @@ class DispatchService:
         self.db = db
         self.bus = bus
         db.script(DDL)
+        self.consumers = Consumers(db)
         migrate(db)
         self.outbox = Outbox(db, bus, domain="work")
         self.lattice = Lattice(cfg.lattice)
         self.helm = Helm(cfg.helm)
         self.handovers = Handovers(self, cfg.handover)
         self.setups = SetupStore(db)
-        self.consumers = Consumers(db)
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
         self._heard: dict[str, str] = {}  # the consumers running now, and the pattern each reads
@@ -245,18 +255,26 @@ class DispatchService:
     def _wanted(self) -> list[Wanted]:
         """Every consumer the node should have now: whose it is, the pattern it reads and a name for a new one."""
         out: dict[tuple[str, str], Wanted] = {}
-        own = {t.get("name") for t in self.file.triggers}
+        own = {str(t.get("name")): t for t in self.file.triggers}
+        aside = [(r["site"], r["body"]) for r in self.setups.rows() if r["site"] in self.left_out]
+        their_triggers = {str(t.get("name")): (site, t) for site, b in aside for t in b.get("triggers", [])}
+        their_rules = {str(e.get("name")): (site, e) for site, b in aside for e in b.get("paging", {}).get("events", [])}
         sites = {(kind, of): site for kind, of, site in self._from_setups(aside=False)}
         for t in self.triggers:
+            site, theirs = their_triggers.get(t.name, ("", {}))
+            twin = owner("trigger", t.name, site) if t.name in own and _same_events(own[t.name], theirs) else ""
             for i, pattern in enumerate(covering(t.patterns())):
                 name = f"dispatch-{t.name}" + (f"-{i}" if i else "")
                 if t.name not in own:  # the file's keep the plain names they have always had
                     name += f"-{_mark(pattern)}"
-                out[t.name, name] = Wanted("trigger", t.name, pattern, name, sites.get(("trigger", t.name), ""))
+                out[t.name, name] = Wanted("trigger", t.name, pattern, name, sites.get(("trigger", t.name), ""), twin)
         for rule in self.cfg.paging.events if self.cfg.paging else []:
+            site, theirs = their_rules.get(rule.name, ("", {}))
+            filed = ("page", rule.name) not in sites
+            twin = owner("page", rule.name, site) if filed and _same_events(rule.model_dump(), theirs) else ""
             for i, pattern in enumerate(covering(rule.patterns())):
                 name = f"dispatch-page-{rule.name}-{i}-{_mark(pattern)}"
-                out[rule.name, name] = Wanted("page", rule.name, pattern, name, sites.get(("page", rule.name), ""))
+                out[rule.name, name] = Wanted("page", rule.name, pattern, name, sites.get(("page", rule.name), ""), twin)
         return list(out.values())
 
     def _from_setups(self, *, aside: bool) -> list[tuple[str, str, str]]:

@@ -347,3 +347,40 @@ async def test_page_rules_of_one_name_are_all_read() -> None:
     svc = await node(bare(paging={"events": [PAGE, PAGE | {"match": "sigint.*.other.opened"}]}))
     assert len(svc.bus.durables) == 2  # type: ignore[attr-defined]
     await svc.stop()
+
+
+async def test_a_place_is_kept_while_copies_leave_the_file_one_by_one(tmp_path: Path) -> None:
+    db, both = f"sqlite:///{tmp_path}/d.db", [PAGE, PAGE | {"name": "loud", "match": "relay.*.site.back"}]
+    svc = await node(db=Database(db))
+    await svc.set_up("hewie", Setup.model_validate({"paging": {"events": both}}), "adam")
+    names = "SELECT name FROM dispatch_consumers ORDER BY name"
+    had = svc.db.query(names)
+    await svc.stop()
+    for events in (both, both[1:], []):
+        svc = await node(bare(paging={"events": events}), Database(db))
+        assert ("hewie" in svc.left_out) == bool(events) and svc.db.query(names) == had
+        await svc.stop()
+
+
+async def test_another_sites_rule_doesnt_take_the_place_of_one_left_out(tmp_path: Path) -> None:
+    db = f"sqlite:///{tmp_path}/d.db"
+    svc = await node(db=Database(db))
+    await svc.set_up("hewie", setup(paging=HEWIE["paging"] | {"events": [PAGE]}), "adam")
+    await svc.stop()
+    svc = await node(bare(processes=HEWIE["processes"]), Database(db))
+    await svc.set_up("donald", Setup.model_validate({"paging": {"events": [PAGE]}}), "adam")
+    assert not {w.twin for w in svc._wanted()} - {""}
+    await svc.stop()
+
+
+async def test_a_store_from_before_places_were_lent_still_opens(tmp_path: Path) -> None:
+    db = f"sqlite:///{tmp_path}/d.db"
+    svc = await node(db=Database(db))
+    await svc.set_up("hewie", setup(), "adam")
+    svc.db.execute("ALTER TABLE dispatch_consumers DROP COLUMN lender")
+    had = svc.consumers.stale(), len(svc.db.query("SELECT name FROM dispatch_consumers"))
+    await svc.stop()
+    svc = await node(db=Database(db))
+    assert svc.health()["ok"]
+    assert (svc.consumers.stale(), len(svc.db.query("SELECT lender FROM dispatch_consumers"))) == had
+    await svc.stop()

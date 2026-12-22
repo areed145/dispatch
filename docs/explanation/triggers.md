@@ -10,7 +10,9 @@ for a new trigger, so old alarms don't open cases. A pattern moved to another do
 
 Dispatch writes down the consumers it has (`dispatch_consumers` in its store). A trigger or page rule taken out of the
 config has its consumer removed at the next start, so one put back later starts with what is new. The triggers of a
-site's setup that is left out for now keep theirs, and catch up once it fits again. Each Dispatch needs a store of its own: two on one store would remove each other's.
+site's setup that is left out for now keep theirs, and catch up once it fits again. If the config file has the same
+trigger or page rule by then, the file's goes on from the setup's place instead. Each Dispatch needs a store of its
+own: two on one store would remove each other's.
 
 ## The `rule` type
 
