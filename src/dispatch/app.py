@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Any, TypeVar
 
 from fastapi import FastAPI, HTTPException, Query
@@ -72,6 +73,14 @@ class CaseUpdate(BaseModel):
     priority: Priority | None = None
     close: str | None = None
     cancel: str | None = None
+
+
+class OverrideIn(BaseModel):
+    role: str = Field(examples=["on-call"])
+    person: str
+    by: str
+    ends: datetime = Field(description="When the rota takes over again, with an offset")
+    starts: datetime | None = Field(default=None, description="Now, when left out")
 
 
 def build_service(cfg: Config) -> DispatchService:
@@ -180,6 +189,27 @@ def create_app(cfg: Config, service: DispatchService | None = None, *, start: bo
     @app.post("/cases/{case_id}/message", dependencies=g)
     async def message(case_id: str, body: MessageIn) -> dict[str, Any]:
         return await call(lambda: svc.message(case_id, body.name, body.data, actor=body.actor))
+
+    @app.get("/api/on-call", dependencies=g, summary="Who is on call")
+    async def who_is_on(role: str | None = None, at: datetime | None = None) -> list[dict[str, Any]]:
+        """Who holds each role now (or ``at``), why (``override``, ``rota`` or ``role``), until when, and who is next."""
+        if at is not None and at.tzinfo is None:
+            raise HTTPException(400, "at needs its offset, such as 2026-12-24T18:00:00-06:00")
+        rota = [svc.on_call(role, at)] if role else svc.rota(at)
+        return [o.model_dump(mode="json") for o in rota]
+
+    @app.get("/api/on-call/overrides", dependencies=g, summary="Overrides that haven't ended")
+    async def overrides() -> list[dict[str, Any]]:
+        return [o.model_dump(mode="json") for o in svc.overrides()]
+
+    @app.post("/api/on-call/overrides", dependencies=g, status_code=201, summary="Put someone on call for a while")
+    async def override(body: OverrideIn) -> dict[str, Any]:
+        o = await call(lambda: svc.override(body.role, body.person, body.by, ends=body.ends, starts=body.starts))
+        return o.model_dump(mode="json")
+
+    @app.delete("/api/on-call/overrides/{override_id}", dependencies=g, summary="Take an override away")
+    async def restore(override_id: str, by: str) -> dict[str, Any]:
+        return (await call(lambda: svc.restore(override_id, by))).model_dump(mode="json")
 
     @app.get("/work", dependencies=g)
     async def work(for_: str = Query(alias="for"), roles: str | None = None) -> list[dict[str, Any]]:

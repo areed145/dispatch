@@ -63,13 +63,18 @@ def _demo(cfg: Config, a: argparse.Namespace) -> None:
 
 
 def _check(cfg: Config, a: argparse.Namespace) -> None:
+    from .db import now
+    from .oncall import on_call
     from .processes import Processes
     from .triggers import build
 
     procs = Processes(cfg.processes)
     trig = [build(t) for t in cfg.triggers]
+    on = {r: on_call(r, now(), cfg.on_call, cfg.roles, []).people for r in cfg.on_call.rotas}
+    pages = sorted(cfg.paging.escalation) if cfg.paging else []
     print(json.dumps({"site": cfg.site, "store": cfg.store.split("@")[-1], "relay": cfg.relay.enabled,
-                      "processes": [p.name for p in procs.all()], "triggers": [t.name for t in trig]}, indent=2))
+                      "processes": [p.name for p in procs.all()], "triggers": [t.name for t in trig],
+                      "on_call": on, "pages": pages}, indent=2))
 
 
 def main(argv: list[str] | None = None) -> None:

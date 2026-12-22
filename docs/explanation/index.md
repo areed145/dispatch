@@ -16,3 +16,4 @@ flowchart LR
 - [Cases and tasks](cases.md): the records, their states, queues, claims, SLAs and escalation.
 - [Processes](processes.md): steps, forms and how a case moves.
 - [Triggers](triggers.md): how events on Relay start and close cases.
+- [On call and paging](paging.md): who holds a role now, and who is told that work waits.

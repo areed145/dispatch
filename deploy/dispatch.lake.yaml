@@ -15,6 +15,24 @@ http:
 roles:
   adam: [on-call, ops, eng]
 
+on_call:
+  timezone: America/Chicago
+  rotas:
+    on-call: [{people: [adam]}]     # add a person and `every: 7d, since: ...` to take turns
+
+# Who is told that work waits, and how often while nobody answers. Relay's pager only knows each person's phone.
+paging:
+  escalation:
+    on-call: [{to: on-call}, {to: on-call, after: 5m}]
+  cleared: note                     # an alarm that cleared before anyone answered: a short note, or `drop`
+  events:
+    - name: expired                 # nobody approved a command in time: whoever has the step hears of it
+      match: control.*.command.expired
+      ref: data.command_id
+      title: "Not approved in time: {data[action]}"
+      message: "For {title}"
+      mark: "{data[action]} was not approved in time ({time})"
+
 processes:
   # Release 1: an alarm is triaged by whoever is on call (paged through the notify bridge), then responded to by
   # whoever accepted it, and closes when Sigint clears the alarm.

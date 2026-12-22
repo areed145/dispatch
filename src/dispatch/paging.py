@@ -1,0 +1,630 @@
+"""Paging: who is told that work is waiting, in what order, and in how many pages (areed145/relay#121).
+
+Dispatch decides and Relay delivers. Every page is addressed to people: a queue or a level names a role, and Dispatch
+resolves it to whoever holds the role when the page goes out (:mod:`dispatch.oncall`). It leaves as
+``work.<site>.page.*`` with its words already written; Relay's notify bridge only knows each person's phone.
+
+    paging:
+      escalation:                       # the queues that page, and who is paged next while nobody answers
+        on-call:
+          - {to: on-call}               # at once
+          - {to: on-call, after: 5m}    # then again
+          - {to: owner, after: 10m}     # then someone else
+      batch: 30s                        # more pages to the same person within this go as one
+      settle: 10s                       # news that comes late (a link was down) waits this long to be overtaken
+      cleared: note                     # an alarm that cleared before anyone answered: a short note, or ``drop``
+      events:                           # other pieces' events that need a person
+        - name: approvals
+          match: control.*.command.requested
+          when: {data.state: pending}
+          answered_by: [control.*.command.approved, control.*.command.rejected, control.*.command.expired]
+          ref: data.command_id
+          to: supervisor
+          about: command
+          title: "Approve {data[action]}"
+        - name: expired
+          match: control.*.command.expired
+          ref: data.command_id          # no ``to``: whoever has the case's open step
+          title: "Not approved in time: {data[action]}"
+          mark: "{data[action]} was not approved in time"
+
+One page row is one thing somebody has to answer: a task waiting in a queue, a task that ran late, or an event. It
+climbs its levels until someone answers (claims, completes or triages it), and one case has one page: a knock-on that
+joins it quietly updates the page its root sent.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from functools import partial
+from typing import TYPE_CHECKING, Any, Literal
+
+from pydantic import Field, field_validator
+from relay import Envelope, matches, new_id
+from relay.subjects import check_pattern
+
+from .db import dumps, iso, loads, now, parse_time
+from .models import Case, CaseState, Priority, Task
+from .settings import Model, parse_duration
+from .triggers import _Safe, fits, lookup
+
+if TYPE_CHECKING:
+    from .service import DispatchService
+
+log = logging.getLogger("dispatch.paging")
+
+DDL = """
+CREATE TABLE IF NOT EXISTS dispatch_pages (
+  id        TEXT PRIMARY KEY,
+  ref       TEXT NOT NULL,
+  case_id   TEXT,
+  task_id   TEXT,
+  reason    TEXT NOT NULL,
+  queue     TEXT,
+  person    TEXT,
+  about     TEXT NOT NULL,
+  title     TEXT,
+  message   TEXT,
+  data      TEXT NOT NULL,
+  cause     TEXT,
+  priority  TEXT NOT NULL,
+  state     TEXT NOT NULL,
+  level     INTEGER NOT NULL DEFAULT 0,
+  next_at   TEXT,
+  update_at TEXT,
+  tag       TEXT,
+  paged     TEXT NOT NULL DEFAULT '[]',
+  created   TEXT NOT NULL,
+  sent      TEXT,
+  settled   TEXT,
+  by        TEXT
+);
+CREATE INDEX IF NOT EXISTS dispatch_pages_ref ON dispatch_pages (ref);
+CREATE INDEX IF NOT EXISTS dispatch_pages_case ON dispatch_pages (case_id, state);
+CREATE INDEX IF NOT EXISTS dispatch_pages_state ON dispatch_pages (state);
+CREATE TABLE IF NOT EXISTS dispatch_rings (
+  person TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  at     TEXT NOT NULL,
+  rank   INTEGER NOT NULL,
+  PRIMARY KEY (person, reason)
+)
+"""
+
+# A page's states: waiting to go out, sent and unanswered, clearing (its alarm cleared; the note is still to go), then
+# how it ended.
+OPEN_STATES = "('waiting', 'sent')"
+
+TEMPLATES: dict[str, dict[str, str]] = {
+    "new": {"title": "{title}", "message": "{priority} at {site} since {since}{knock_ons}. Tap to triage."},
+    "new_many": {"title": "{count} new cases at {site}", "message": "{titles}"},
+    "unanswered": {
+        "title": "Unanswered: {title}",
+        "message": "{priority} at {site} since {since}{knock_ons}. Nobody has answered.",
+    },
+    "unanswered_many": {"title": "{count} unanswered cases at {site}", "message": "{titles}"},
+    "overdue": {"title": "Overdue: {title}", "message": "{task} was due at {due}."},
+    "overdue_many": {"title": "{count} overdue at {site}", "message": "{titles}"},
+    "cleared": {"title": "Cleared: {title}", "message": "At {site}, from {since} to {until}. Nothing to do."},
+    "cleared_many": {"title": "{count} cleared at {site}", "message": "{titles}"},
+}
+LISTED = 3  # titles a page about several cases spells out before it says how many more
+
+
+def _fill(template: str, values: dict[str, Any], fallback: str) -> str:
+    """A deployment's template filled in, or ``fallback``: a page with plainer words beats no page."""
+    try:
+        return template.format_map(_Safe(values))
+    except (KeyError, IndexError, AttributeError, TypeError, ValueError) as e:
+        log.warning("page template %r doesn't fit (%s); saying %r", template, e, fallback)
+        return fallback
+
+
+class Level(Model):
+    """One rung of a queue's escalation: the role to page, and how long after the rung before it."""
+
+    to: str
+    after: str = "0s"
+
+    @field_validator("after")
+    @classmethod
+    def _after(cls, v: str) -> str:
+        parse_duration(v)
+        return v
+
+
+class Template(Model):
+    title: str | None = None
+    message: str | None = None
+
+
+class PageRule(Model):
+    """An event of another piece that a person has to hear about, such as a command that waits or expired."""
+
+    name: str
+    match: str
+    when: dict[str, Any] = Field(default_factory=dict)
+    answered_by: list[str] = Field(default_factory=list)
+    ref: str = "id"
+    to: str | None = None
+    about: Literal["case", "command"] = "case"
+    title: str
+    message: str = ""
+    mark: str | None = None
+
+    @field_validator("match")
+    @classmethod
+    def _match(cls, v: str) -> str:
+        return str(check_pattern(v))
+
+    @field_validator("answered_by")
+    @classmethod
+    def _answered(cls, v: list[str]) -> list[str]:
+        return [check_pattern(p) for p in v]
+
+    def patterns(self) -> list[str]:
+        return [self.match, *self.answered_by]
+
+
+class PagingConfig(Model):
+    escalation: dict[str, list[Level]] = Field(default_factory=dict)
+    batch: str = "30s"
+    sweep: str = "5s"
+    settle: str = "10s"
+    cleared: Literal["note", "drop"] = "note"
+    templates: dict[str, Template] = Field(default_factory=dict)
+    events: list[PageRule] = Field(default_factory=list)
+
+    @field_validator("batch", "sweep", "settle")
+    @classmethod
+    def _duration(cls, v: str) -> str:
+        parse_duration(v)
+        return v
+
+    @field_validator("escalation")
+    @classmethod
+    def _levels(cls, v: dict[str, list[Level]]) -> dict[str, list[Level]]:
+        if empty := [q for q, levels in v.items() if not levels]:
+            raise ValueError(f"escalation for {empty} needs at least one level")
+        return v
+
+    @field_validator("templates")
+    @classmethod
+    def _known(cls, v: dict[str, Template]) -> dict[str, Template]:
+        if bad := sorted(set(v) - set(TEMPLATES)):
+            raise ValueError(f"no page template {bad} (have: {sorted(TEMPLATES)})")
+        return v
+
+
+class Paging:
+    """The notification policy, run over the service's own tables. What changes a page runs in the caller's
+    transaction, beside the change to the work; :meth:`tick` sends each page in one of its own."""
+
+    def __init__(self, svc: DispatchService, cfg: PagingConfig) -> None:
+        self.svc = svc
+        self.cfg = cfg
+        self.db = svc.db
+        self.batch = parse_duration(cfg.batch)
+        self.settle = parse_duration(cfg.settle)
+        svc.db.script(DDL)
+
+    # -- what needs a page -------------------------------------------------------------------------------------
+    def levels(self, queue: str) -> list[Level]:
+        """A queue's escalation, or just whoever holds the role when it has none."""
+        return self.cfg.escalation.get(queue) or [Level(to=queue)]
+
+    def _add(
+        self,
+        ref: str,
+        reason: str,
+        *,
+        case: Case | None,
+        task: Task | None = None,
+        queue: str | None = None,
+        person: str | None = None,
+        about: str = "case",
+        title: str | None = None,
+        message: str | None = None,
+        data: dict[str, Any] | None = None,
+        priority: Priority = Priority.NORMAL,
+        cause: str | None = None,
+        published: datetime | None = None,
+    ) -> None:
+        t = now()
+        first = parse_duration(self.levels(queue)[0].after) if queue else timedelta(0)
+        if published and t - published > self.settle:  # a backlog: its close or its answer may be right behind it
+            first = max(first, self.settle)
+        self.db.execute(
+            "INSERT INTO dispatch_pages (id, ref, case_id, task_id, reason, queue, person, about, title, message, data, "
+            "cause, priority, state, next_at, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)",
+            (
+                f"page_{new_id()}",
+                ref,
+                case.id if case else None,
+                task.id if task else None,
+                reason,
+                queue,
+                person,
+                about,
+                title,
+                message,
+                dumps(data or {}),
+                cause,
+                priority.value,
+                iso(t + first),
+                iso(t),
+            ),
+        )
+
+    def waiting(self, task: Task, case: Case) -> None:
+        """A task is waiting in a queue: page it when the queue has an escalation."""
+        if task.assignee is None and task.queue in self.cfg.escalation:
+            published = parse_time((case.data.get("_source") or {}).get("sent"))
+            self._add(task.id, "new", case=case, task=task, queue=task.queue, priority=task.priority, published=published)
+
+    def overdue(self, task: Task, case: Case) -> None:
+        """A task ran past its SLA: tell the queue it is in now, or the person who has it."""
+        self.answer(task.id, "sla", "escalated")
+        if task.assignee is not None:
+            if not task.assignee.startswith("agent:"):
+                self._add(task.id, "overdue", case=case, task=task, person=task.assignee, priority=task.priority)
+        elif task.queue and not task.queue.startswith("agent:"):
+            self._add(task.id, "overdue", case=case, task=task, queue=task.queue, priority=task.priority)
+
+    def reprioritized(self, case: Case, priority: Priority) -> None:
+        """A case's page is as urgent as the case is now."""
+        self.db.execute(
+            f"UPDATE dispatch_pages SET priority = ? WHERE case_id = ? AND state IN {OPEN_STATES}", (priority.value, case.id)
+        )
+
+    def joined(self, case: Case) -> None:
+        """A knock-on joined the case: its unanswered page is brought up to date, quietly, once the burst is over."""
+        self.db.execute(
+            "UPDATE dispatch_pages SET update_at = ? WHERE case_id = ? AND state = 'sent' AND update_at IS NULL "
+            "AND reason != 'event'",
+            (iso(now() + self.batch), case.id),
+        )
+
+    # -- what ends one -----------------------------------------------------------------------------------------
+    def answer(self, ref: str, by: str, state: str = "answered") -> None:
+        """Someone took it: no more levels."""
+        where = f"(ref = ? OR task_id = ?) AND state IN {OPEN_STATES}"
+        rows = self.db.query(f"SELECT * FROM dispatch_pages WHERE {where}", (ref, ref))
+        self.db.execute(
+            f"UPDATE dispatch_pages SET state = ?, by = ?, settled = ?, next_at = NULL, update_at = NULL WHERE {where}",
+            (state, by, iso(now()), ref, ref),
+        )
+        self._refresh({r["tag"] for r in rows})
+
+    def case_ended(self, case: Case, by: str, *, cleared: bool) -> None:
+        """The case is over. When its alarm cleared with nobody answering, whoever was or would have been paged gets a
+        note instead, or nothing when the policy is ``drop`` and the page never left. A page about other cases too
+        is brought up to date rather than replaced by a note."""
+        rows = self.db.query(  # an event's page to a role, such as a command to approve, outlives the case
+            f"SELECT * FROM dispatch_pages WHERE case_id = ? AND task_id IS NOT NULL AND state IN {OPEN_STATES}", (case.id,)
+        )
+        t = iso(now())
+        for r in rows:
+            alone = r["tag"] is None or all(x["case_id"] == case.id for x in self._open_on(r["tag"]))
+            tell = cleared and alone and r["reason"] != "event" and (r["tag"] is not None or self.cfg.cleared == "note")
+            self.db.execute(
+                "UPDATE dispatch_pages SET state = ?, by = ?, settled = ?, next_at = ?, update_at = NULL WHERE id = ?",
+                ("clearing" if tell else "cleared" if cleared else "answered", by, t, t if tell else None, r["id"]),
+            )
+        self._refresh({r["tag"] for r in rows})
+
+    def _open_on(self, tag: str) -> list[dict[str, Any]]:
+        """The unanswered pages that are on phones under one tag."""
+        return self.db.query(
+            f"SELECT * FROM dispatch_pages WHERE tag = ? AND state IN {OPEN_STATES} ORDER BY created, id", (tag,)
+        )
+
+    def _refresh(self, tags: set[str | None]) -> None:
+        """Bring the pages under these tags up to date at the next tick, if they still say something."""
+        for tag in tags - {None}:
+            self.db.execute(
+                "UPDATE dispatch_pages SET update_at = ? WHERE tag = ? AND state = 'sent' AND reason != 'event'",
+                (iso(now()), tag),
+            )
+
+    def resume(self) -> None:
+        """After a start: whatever came due while Dispatch was down waits for ``settle``, so an answer or a close in the
+        backlog is read before anyone is rung."""
+        over = iso(now() + self.settle)
+        self.db.execute(
+            "UPDATE dispatch_pages SET next_at = ? WHERE state IN ('waiting', 'sent', 'clearing') AND next_at < ?", (over, over)
+        )
+
+    # -- other pieces' events ----------------------------------------------------------------------------------
+    def event(self, rule: PageRule, env: Envelope) -> None:
+        """An event a rule names: page for it, mark the step it is about, or note that it was answered."""
+        subject = str(env.subject)
+        ref = f"{rule.name}:{lookup(env, rule.ref) or env.id}"
+        if not (matches(rule.match, subject) and fits(env, rule.when)):
+            if any(matches(p, subject) for p in rule.answered_by):
+                data = env.data if isinstance(env.data, dict) else {}
+                self.answer(ref, str(data.get("by") or env.source.service))
+            return
+        open_or_same = f"ref = ? AND (cause = ? OR state IN {OPEN_STATES})"
+        if self.db.one(f"SELECT id FROM dispatch_pages WHERE {open_or_same}", (ref, env.id)):
+            return  # the same message again, or more of what someone was already told
+        case = self.svc.case_by_correlation(env.correlation)
+        task = self.svc.open_step(case) if case else None
+        words = _Safe(
+            site=env.source.site,
+            kind=env.kind,
+            title=case.title if case else "",
+            time=self._clock(env.time),
+            data=_Safe(env.data if isinstance(env.data, dict) else {}),
+        )
+        if rule.mark and task and case:
+            self.svc.mark_task(task, case, _fill(rule.mark, words, rule.name), actor=f"page:{rule.name}")
+        queue = rule.to or (task.queue if task and task.assignee is None else None)
+        person = None
+        if case and not rule.to and queue is None:  # while an agent has the step, whoever accepted the case
+            person = task.assignee if task else case.data.get("assignee")
+        kept = {k: v for k, v in (env.data if isinstance(env.data, dict) else {}).items() if k.endswith("_id")}
+        self._add(
+            ref,
+            "event",
+            case=case,
+            task=None if rule.to else task,
+            queue=queue,
+            person=person,
+            about=rule.about,
+            title=_fill(rule.title, words, rule.name),
+            message=_fill(rule.message, words, ""),
+            data=kept | {"entities": env.entities, "correlation": env.correlation or env.id, "site": env.source.site},
+            priority=case.priority if case else Priority.NORMAL,
+            cause=env.id,
+            published=env.sent,
+        )
+
+    # -- sending -----------------------------------------------------------------------------------------------
+    def tick(self, at: datetime | None = None) -> int:
+        """Send every page that is due. Pages to the same people for the same reason go as one, and once someone has
+        been rung, the next go together when ``batch`` is over, unless one is more urgent."""
+        at = at or now()
+        rows = self.db.query(
+            "SELECT * FROM dispatch_pages WHERE state IN ('waiting', 'sent', 'clearing') AND next_at IS NOT NULL "
+            "AND next_at <= ? ORDER BY created, id",
+            (iso(at),),
+        )
+        steps: list[Callable[[], int]] = []
+        groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+        for r in rows:
+            to = self._recipients(r, at)
+            if to is None:
+                steps.append(partial(self._unrouted, r))
+                continue
+            r["to"], r["role"], r["rung"] = to
+            r["why"] = "cleared" if r["state"] == "clearing" else r["reason"]
+            if r["why"] in ("new", "overdue") and r["rung"] > 0:
+                r["why"] = "unanswered"
+            if r["reason"] == "event" or (r["why"] == "cleared" and r["tag"]):  # says one thing, or replaces one
+                steps.append(partial(self._send, [r], at))
+            else:
+                groups.setdefault((r["why"], *r["to"]), []).append(r)
+        steps += [partial(self._ring, why, people, group, at) for (why, *people), group in groups.items()]
+        sent = sum(self._alone(step) for step in steps)
+        for r in self.db.query("SELECT DISTINCT tag FROM dispatch_pages WHERE update_at <= ?", (iso(at),)):
+            self._alone(partial(self._update, r["tag"], at))
+        return sent
+
+    def _alone(self, step: Callable[[], int]) -> int:
+        """One page in its own transaction: one that fails is logged and tried again, and the others still go."""
+        try:
+            with self.db.transaction():
+                return step()
+        except Exception:
+            log.exception("a page failed")
+            return 0
+
+    def _ring(self, why: str, people: list[str], group: list[dict[str, Any]], at: datetime) -> int:
+        go = self._not_too_soon(why, people, group, at)
+        return self._send(go, at) if go else 0
+
+    def _recipients(self, r: dict[str, Any], at: datetime) -> tuple[list[str], str | None, int] | None:
+        """Who this page goes to now, under which role, and the level that is: the next level someone holds."""
+        if r["state"] == "clearing" and loads(r["paged"]):
+            return loads(r["paged"]), None, 0
+        if r["person"]:
+            return [r["person"]], None, 0
+        if r["queue"]:
+            levels = self.levels(r["queue"])
+            for i in range(int(r["level"]), len(levels)):
+                if people := self.svc.on_call(levels[i].to, at).people:
+                    return people, levels[i].to, i
+        return None
+
+    def _unrouted(self, r: dict[str, Any]) -> int:
+        """Nobody holds any role left to page: say so on Relay and in the log rather than lose it."""
+        if r["state"] == "clearing":
+            self.db.execute("UPDATE dispatch_pages SET state = 'cleared', next_at = NULL WHERE id = ?", (r["id"],))
+            return 0
+        log.error("nobody to page about %s: no one holds %s", r["ref"], r["queue"] or "the step")
+        state = r["state"] if r["sent"] else "unrouted"
+        self.db.execute("UPDATE dispatch_pages SET state = ?, next_at = NULL WHERE id = ?", (state, r["id"]))
+        self._record("page.unrouted", [r], {"page_id": r["id"], "queue": r["queue"], "reason": r["reason"]})
+        return 0
+
+    def _not_too_soon(self, why: str, people: list[str], group: list[dict[str, Any]], at: datetime) -> list[dict[str, Any]]:
+        marks = ",".join("?" for _ in people)
+        rings = self.db.query(
+            f"SELECT * FROM dispatch_rings WHERE reason = ? AND at > ? AND person IN ({marks})",
+            (why, iso(at - self.batch), *people),
+        )
+        go = group
+        if rings:
+            rank = min(int(x["rank"]) for x in rings)
+            go = [r for r in group if why != "cleared" and Priority(r["priority"]).rank < rank]
+            over = max(parse_time(x["at"]) or at for x in rings) + self.batch
+            for r in group:
+                if r not in go:
+                    self.db.execute("UPDATE dispatch_pages SET next_at = ? WHERE id = ?", (iso(over), r["id"]))
+        if go:
+            top = min(Priority(r["priority"]).rank for r in go)
+            for p in people:
+                self.db.execute(
+                    "INSERT INTO dispatch_rings (person, reason, at, rank) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT (person, reason) DO UPDATE SET at = excluded.at, rank = excluded.rank",
+                    (p, why, iso(at), top),
+                )
+        return go
+
+    def _send(self, rows: list[dict[str, Any]], at: datetime) -> int:
+        """One page for ``rows``, which share who it goes to and why."""
+        first = rows[0]
+        clearing = first["why"] == "cleared"
+        tag = self._tag(rows)
+        left = {r["tag"]: loads(r["paged"]) for r in rows if r["tag"] and r["tag"] != tag}
+        for r in rows:
+            r["tag"] = tag
+            paged = list(dict.fromkeys([*loads(r["paged"]), *first["to"]]))
+            levels = self.levels(r["queue"]) if r["queue"] else []
+            rung = int(r["rung"]) + 1
+            more = not clearing and rung < len(levels)
+            state = "cleared" if clearing else "sent" if r["queue"] else "told"  # who has it already isn't asked twice
+            self.db.execute(
+                "UPDATE dispatch_pages SET state = ?, level = ?, next_at = ?, update_at = NULL, tag = ?, paged = ?, "
+                "sent = COALESCE(sent, ?) WHERE id = ?",
+                (
+                    state,
+                    rung,
+                    iso(at + parse_duration(levels[rung].after)) if more else None,
+                    tag,
+                    dumps(paged),
+                    iso(at),
+                    r["id"],
+                ),
+            )
+        withdraw = clearing and self.cfg.cleared == "drop"
+        body = self._body(rows, first["why"], first["to"], at) | {"role": first["role"], "level": int(first["rung"])}
+        kind = "page.cleared" if clearing else "page.requested"
+        self._record(kind, rows, body | {"quiet": clearing, "withdraw": withdraw, "final": clearing})
+        for old, paged in left.items():  # these cases moved to another page: the one they were on goes, or says less
+            if not self._open_on(old):
+                gone = body | {"tag": old, "to": paged, "quiet": True, "withdraw": True, "final": True}
+                self._record("page.updated", rows, gone)
+        self._refresh(set(left))
+        return 1
+
+    def _tag(self, rows: list[dict[str, Any]]) -> str:
+        """What the page replaces on a phone: the one page these cases are on already, when they are all of it, so the
+        next level takes its place. Otherwise a new one, so it can't replace a page that still says something else."""
+        tags = {r["tag"] for r in rows}
+        if len(tags) == 1 and (tag := tags.pop()):
+            if {x["id"] for x in self._open_on(tag)} <= {r["id"] for r in rows}:
+                return str(tag)
+        if len(rows) > 1:
+            return f"pages_{new_id()}"
+        return str(rows[0]["ref"] if rows[0]["reason"] == "event" else rows[0]["case_id"])
+
+    def _update(self, tag: str, at: datetime) -> int:
+        """Say again, without a sound, what an unanswered page is about now."""
+        self.db.execute("UPDATE dispatch_pages SET update_at = NULL WHERE tag = ?", (tag,))
+        rows = [r for r in self._open_on(tag) if r["state"] == "sent" and r["reason"] != "event"]
+        if rows:
+            why = rows[0]["reason"] if int(rows[0]["level"]) <= 1 else "unanswered"
+            body = self._body(rows, why, loads(rows[0]["paged"]), at)
+            self._record("page.updated", rows, body | {"quiet": True, "withdraw": False, "final": False})
+        return len(rows)
+
+    # -- words -------------------------------------------------------------------------------------------------
+    def _clock(self, t: datetime | None) -> str:
+        """A time as the people on the rota read it, with the day when it isn't today."""
+        if t is None:
+            return "?"
+        tz = self.svc.cfg.on_call.tz
+        local = t.astimezone(tz)
+        return local.strftime("%H:%M" if local.date() == now().astimezone(tz).date() else "%b %d %H:%M")
+
+    def _words(self, r: dict[str, Any], at: datetime) -> dict[str, Any]:
+        case = self.svc.case(r["case_id"])
+        task = self.svc.task(r["task_id"])
+        source = case.data.get("_source") or {}
+        n = self.db.one("SELECT COUNT(*) AS n FROM dispatch_alerts WHERE case_id = ? AND joined = 'grouped'", (case.id,))
+        knock_ons = int(n["n"]) if n else 0
+        return {
+            "title": case.title,
+            "priority": case.priority.value.capitalize(),
+            "site": source.get("site") or case.site,
+            "since": self._clock(parse_time(source.get("time")) or case.opened),
+            "until": self._clock(case.closed or at),
+            "knock_ons": f", with {knock_ons} knock-on alarm{'s' if knock_ons > 1 else ''}" if knock_ons else "",
+            "task": task.title,
+            "due": self._clock(task.due),
+            "process": case.process,
+        }
+
+    def _body(self, rows: list[dict[str, Any]], why: str, to: list[str], at: datetime) -> dict[str, Any]:
+        """What the page says, and where a tap on it goes."""
+        first = rows[0]
+        out: dict[str, Any] = {
+            "page_id": first["id"],
+            "tag": first["tag"],
+            "to": to,
+            "reason": why,
+            "about": first["about"],
+            "at": iso(at),
+            "count": len(rows),
+            "priority": min((Priority(r["priority"]) for r in rows), key=lambda p: p.rank).value,
+        }
+        if first["reason"] == "event":
+            data = loads(first["data"])
+            ids = {k: v for k, v in data.items() if k.endswith("_id")}
+            return ids | out | {"title": first["title"], "message": first["message"], "case_id": first["case_id"]}
+        words = [self._words(r, at) for r in rows]
+        values = dict(words[0])
+        if len(rows) == 1:
+            out |= {"case_id": first["case_id"], "task_id": first["task_id"]}
+        else:
+            sites = list(dict.fromkeys(w["site"] for w in words))
+            rest = len(rows) - LISTED
+            values |= {
+                "count": len(rows),
+                "site": " and ".join(sites) if len(sites) < 3 else f"{len(sites)} sites",
+                "titles": "; ".join(w["title"] for w in words[:LISTED]) + (f"; and {rest} more" if rest > 0 else ""),
+            }
+            out |= {"about": "triage", "cases": [r["case_id"] for r in rows]}
+        name = why if len(rows) == 1 else f"{why}_many"
+        for part in ("title", "message"):
+            standard = TEMPLATES[name][part].format_map(_Safe(values))
+            template = getattr(self.cfg.templates.get(name), part, None)
+            out[part] = _fill(template, values, standard) if template else standard
+        return out
+
+    def _record(self, kind: str, rows: list[dict[str, Any]], body: dict[str, Any]) -> None:
+        cases = [self.svc.case(r["case_id"]) for r in rows if r["case_id"]]
+        data = loads(rows[0]["data"])
+        entities = [e for c in cases for e in c.entities] or data.get("entities") or []
+        self.svc.outbox.record(
+            kind,
+            cases[0].id if cases else rows[0]["ref"],
+            {k: v for k, v in body.items() if v is not None},
+            entities=list(dict.fromkeys(entities)),
+            correlation=cases[0].correlation if cases else data.get("correlation"),
+            actor="paging",
+        )
+
+    # -- reads -------------------------------------------------------------------------------------------------
+    def of(self, case: Case) -> list[dict[str, Any]]:
+        """Every page about a case: why, who it went to, and how it ended."""
+        rows = self.db.query("SELECT * FROM dispatch_pages WHERE case_id = ? ORDER BY created, id", (case.id,))
+        return [
+            {
+                "id": r["id"],
+                "task_id": r["task_id"],
+                "reason": r["reason"],
+                "queue": r["queue"],
+                "paged": loads(r["paged"]),
+                "state": r["state"],
+                "level": int(r["level"]),
+                "sent": r["sent"],
+                "next": r["next_at"] if case.state is CaseState.OPEN else None,
+                "by": r["by"],
+            }
+            for r in rows
+        ]

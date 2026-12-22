@@ -18,6 +18,7 @@ Dispatch turns them into work:
   compressor become one case.
 - **Queues and My work:** claim, release, hand off to a person, a role or an agent, complete.
 - **SLAs and escalation:** a clock per step; a late task is raised in priority and can move to another queue.
+- **On call and paging:** rotas say who holds a role now; new and late work pages them, then the next level.
 - **Events out:** every change is published on Relay as `work.<site>.case.*` and `work.<site>.task.*`, through an
   outbox so nothing is lost while NATS is down.
 - **An HTTP API, an MCP server for agents, a command line and a console.**

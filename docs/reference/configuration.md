@@ -12,6 +12,8 @@ http: {port: 8100, token: "..."}
 
 roles:                              # who is in which role, until the shared sign-in supplies it
   adam: [ops, eng]
+on_call: {...}                      # who holds a role now: see On call below
+paging: {...}                       # who is told work waits: see Paging below. Without it Dispatch pages nobody
 default_queue: default
 sla: {sweep: 30s}                   # how often late tasks are looked for
 lattice: {url: "http://lattice:8095", namespace: home, token: "...", timeout: 3}   # optional: see Lattice below
@@ -35,3 +37,69 @@ triggers: [...]                     # see Triggers
 `lattice.url` turns on the question a trigger's `impact` asks: what is downstream of this entity? `namespace` is the
 Lattice namespace the site's entities are in, `token` its bearer token when it has one, and `timeout` the seconds a
 case waits for the answer. After a failure Dispatch leaves Lattice alone for a minute and opens cases without an impact.
+
+## On call
+
+```yaml
+on_call:
+  timezone: America/Chicago          # the clock shifts are read on, and pages are written in (default UTC)
+  rotas:
+    operator:                        # a role
+      - {people: [kim], starts: "18:00", ends: "06:00"}
+      - {people: [lee], starts: "06:00", ends: "18:00", days: [mon, tue, wed, thu, fri]}
+    on-call:
+      - {people: [adam, kate], every: 7d, since: 2026-12-21T09:00:00}
+```
+
+| Key | Means |
+|---|---|
+| `people` | Everyone on during the shift, or, with `every`, who takes turns |
+| `starts`, `ends` | Times of day. `ends` at or before `starts` is the next morning; the default is the whole day |
+| `days` | The days the shift starts on (`mon` to `sun`); every day when left out |
+| `every`, `since` | A rotation: how long each turn is, and when the first person's first turn started, in local time |
+
+Everyone whose shift covers the moment is on. `dispatch check` prints who that is now.
+
+## Paging
+
+```yaml
+paging:
+  escalation:                        # only the queues named here page when work arrives
+    on-call:
+      - {to: on-call}
+      - {to: on-call, after: 5m}     # counted from the level before
+      - {to: owner, after: 10m}
+  batch: 30s
+  settle: 10s
+  cleared: note
+  events:
+    - name: approvals
+      match: control.*.command.requested
+      when: {data.state: pending}
+      answered_by: [control.*.command.approved, control.*.command.rejected, control.*.command.expired]
+      ref: data.command_id
+      to: supervisor
+      about: command
+      title: "Approve {data[action]} at {site}"
+    - name: expired
+      match: control.*.command.expired
+      ref: data.command_id
+      title: "Not approved in time: {data[action]}"
+      message: "For {title}"
+      mark: "{data[action]} was not approved in time ({time})"
+```
+
+| Key | Means |
+|---|---|
+| `escalation.<queue>` | Levels, in order: the role to page and how long `after` the level before |
+| `batch` | After a page, how long the next ones to the same person for the same reason wait to go as one (30s) |
+| `settle` | How long an alarm that arrived this late or later waits for its own close (10s) |
+| `cleared` | `note` (default) or `drop`: what becomes of a page nobody answered whose alarm cleared |
+| `sweep` | How often due pages are looked for (5s) |
+| `templates` | The words: `new`, `unanswered`, `overdue` and `cleared`, and each with `_many` for a page about several cases. Each has a `title` and a `message`, with `{title}`, `{priority}`, `{site}`, `{since}`, `{until}`, `{knock_ons}`, `{task}`, `{due}`, `{process}`, and `{count}` and `{titles}` in the `_many` ones |
+| `events[].match`, `when` | The event that needs a person, as in a trigger |
+| `events[].ref` | What makes two messages the same page (default: the message's id) |
+| `events[].answered_by` | Events with the same `ref` that end it. They must be in `match`'s domain, so both are read in order |
+| `events[].to` | A role, paged through that queue's levels. Left out: whoever has the open step of the case with the event's correlation |
+| `events[].about` | `case` or `command`: what a tap opens |
+| `events[].title`, `message`, `mark` | Templates with `{site}`, `{kind}`, `{time}`, `{title}` (the case's) and `{data[...]}`. `mark` is put on the open step |

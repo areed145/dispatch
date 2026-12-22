@@ -72,6 +72,11 @@ def build_server(svc: DispatchService) -> Any:
         return await svc.complete(task_id, by, result)
 
     @mcp.tool
+    def who_is_on_call(role: str | None = None) -> list[dict[str, Any]]:
+        """Who holds each role now, or one role: the people, why, until when, and who is next."""
+        return [o.model_dump(mode="json") for o in ([svc.on_call(role)] if role else svc.rota())]
+
+    @mcp.tool
     def triage_queue() -> list[dict[str, Any]]:
         """Open cases waiting in triage (accept, decline or merge), oldest first."""
         return [c.model_dump(mode="json") for c in svc.triage_queue()]

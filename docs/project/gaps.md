@@ -9,8 +9,6 @@ What Dispatch doesn't cover yet, and the questions still open. Gaps that span pi
   outside tests ([relay#10](https://github.com/areed145/relay/issues/10)).
 - **Only straight-line processes.** The `steps` type has no gateways, timers or called processes; that waits on BPMN
   ([relay#16](https://github.com/areed145/relay/issues/16)).
-- **Escalation reaches no one.** Dispatch marks a late task escalated and moves it, but nothing sends the page, text
-  or Teams message ([relay#36](https://github.com/areed145/relay/issues/36)).
 - **Roles are config.** Who is in which role comes from `roles:` until the shared sign-in supplies it
   ([relay#35](https://github.com/areed145/relay/issues/35)).
 - **Postgres hasn't run in CI.** The SQL is the same as SQLite's, but untested on Postgres.
