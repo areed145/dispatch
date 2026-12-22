@@ -26,6 +26,11 @@ triggers:
       field: data.respond_within_s       # seconds, on the event that opens the case
       steps: [respond]                   # optional: the steps it times (default: every step)
       scale: 1.0                         # optional: for drills that compress time
+    group_by: data.root_entity           # optional: a knock-on alert joins the open case about its root
+    window: 4h                           # optional: if that case opened at most this long before the alert
+    impact:                              # optional: ask Lattice what the case affects (needs lattice.url)
+      depth: 6                           # how many relations away to look (1 to 12)
+      priority: {service: high}          # affecting this entity kind makes the case at least this urgent
 ```
 
 **Filters.** `when` maps envelope paths to the value they must have. Sigint marks each alert's class (`alarm`,
@@ -49,6 +54,26 @@ Because one consumer reads both patterns in order, a backlog (a site reconnectin
 Dispatch an alert's close before its open. A close that still comes first, with no case to clear, is held for `hold`;
 if its open arrives in that time, the case opens and clears at once. `work.<site>.case.closed` lists the case's alerts
 and their state, so a person who closes it by hand records which were still open.
+
+**One failure, one case.** A compressor trips and every well it feeds alarms. Sigint marks each of those alerts as a
+knock-on and names the root in `root_entity`. With `group_by`, such an alert joins the open case of the same trigger
+about that entity. It becomes one of the case's alerts and has no triage, task or page of its own, so one failure is
+one page, and the case stays open until the last alert clears.
+
+- If its root has no open case (it cleared, or never needed one), or that case is older than `window`, the alert opens
+  its own, and the next knock-on of the same root joins that one.
+- A more urgent knock-on raises the case and its open tasks to its priority.
+- If a person merges the root's case into another, later knock-ons follow it there.
+- If a person declines the root as a false alarm, its knock-ons weren't its consequences: those still open get a new
+  case together, back in triage.
+
+`GET /cases/{id}` lists the case's `alerts` with what each is about, its state and how it joined.
+
+**What a case affects.** With `impact` and [`lattice.url`](../reference/configuration.md#lattice), Dispatch asks Lattice what is downstream of the
+entities when it opens a case, along the relations the ontology marks with `impact`. The answer is on the case
+(`impact`: each entity's id, name, kind and how far away it is) and in `work.<site>.case.opened`. `priority` raises a
+case that affects an entity of a given kind: a pump alarm matters because of the house's water. A Lattice that is slow
+or down never holds a case back; the case opens without an impact.
 
 **Time to respond.** An alarm record says how long an operator has to respond (ISA-18.2's time to respond; Sigint
 sends it as `respond_within_s`). With `sla_from`, the case keeps it (`data._respond`: `within_s`, the time it is

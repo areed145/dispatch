@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import Field
 
+from .lattice import LatticeLink
 from .processes import ProcessConfig
 from .settings import Model, NodeConfig, load
 
@@ -22,6 +23,7 @@ class Config(NodeConfig):
     roles: dict[str, list[str]] = Field(default_factory=dict)
     default_queue: str = "default"
     sla: SlaConfig = Field(default_factory=SlaConfig)
+    lattice: LatticeLink = Field(default_factory=LatticeLink)
 
 
 def load_config(path: str | Path | None = None, **overrides: Any) -> Config:

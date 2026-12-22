@@ -17,8 +17,8 @@ is stored once and causation can name it.
 
 | Kind | When |
 |---|---|
-| `work.case.opened` | A case started |
-| `work.case.repeated` | An event matched an open case's key |
+| `work.case.opened` | A case started, with its `impact` when Lattice was asked |
+| `work.case.repeated` | An alert was counted against an open case: it matched the case's key, was merged by a person, or was grouped under its root (`joined: grouped`, with the `alert` and its `title`) |
 | `work.case.updated` | Priority changed |
 | `work.case.message` | A named message reached the case; for a trigger's case, `alerts` holds each alert's state |
 | `work.case.triaged` | A person accepted, declined or merged a case in triage, with the `label` for its source (`true`, `false`, `consequential`) and the `source` it came from |

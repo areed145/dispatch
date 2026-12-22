@@ -19,6 +19,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- One failure, one case (areed145/relay#72). A trigger's `group_by: data.root_entity` folds an alert that names its
+  root into that root's open case, within `window`, with no triage, task or page of its own; declining the root gives
+  the knock-ons still open a case again. `impact` asks Lattice (`lattice.url`) what a new case affects, keeps it on the
+  case and can raise the priority by entity kind. `GET /cases/{id}` lists `alerts` and `impact`, and `GET /cases?entity=`
+  also finds the case that holds an alert about the entity.
 - The lake's config opens a case when a site goes quiet (`relay.*.site.quiet`) and closes it when the site is back, with how to add it in *Start cases from events* (areed145/relay#110). Needs a Relay hub and relay-bus with site liveness.
 - The shared developer kit's work tracking: bug and gap issue forms, a pull request template that links its issue, a Triage workflow that keeps the `needs triage` label honest, a Drills workflow that runs the five drills in `relay/drill/` against each change, and a shorter "Working here" section in `CLAUDE.md`.
 - Triage: a trigger with `triage: true` opens cases in triage. A person accepts (it goes live and `accepted` is

@@ -48,6 +48,7 @@ triggers:
     process: alarm
     triage: true
     feedback: data.alert_id
+    group_by: data.root_entity      # an alarm Sigint marks as a knock-on joins the case of the one that caused it
     key: [data.alert_id]
     title: "{data[summary]}"
     priority: {field: data.priority, map: {urgent: urgent, high: high, normal: normal, low: low}}

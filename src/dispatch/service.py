@@ -18,10 +18,11 @@ from relay import Envelope, new_id
 from .bus import Bus, Outbox, caused_by
 from .config import Config
 from .db import Database, dumps, iso, loads, now, parse_time
+from .lattice import Lattice
 from .models import Case, CaseState, Priority, Step, Task, TaskState, Triage
 from .processes import NextSteps, Processes
 from .settings import parse_duration
-from .triggers import Trigger, build, covering
+from .triggers import Group, Trigger, build, covering
 
 log = logging.getLogger("dispatch.service")
 
@@ -73,12 +74,28 @@ CREATE TABLE IF NOT EXISTS dispatch_held (
   actor   TEXT NOT NULL,
   until   TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS dispatch_held_key ON dispatch_held (key, member)
+CREATE INDEX IF NOT EXISTS dispatch_held_key ON dispatch_held (key, member);
+CREATE TABLE IF NOT EXISTS dispatch_alerts (
+  case_id  TEXT NOT NULL REFERENCES dispatch_cases (id),
+  member   TEXT NOT NULL,
+  key      TEXT,
+  title    TEXT NOT NULL,
+  entities TEXT NOT NULL,
+  joined   TEXT NOT NULL,
+  at       TEXT NOT NULL,
+  start    TEXT,
+  PRIMARY KEY (case_id, member)
+);
+CREATE INDEX IF NOT EXISTS dispatch_alerts_key ON dispatch_alerts (key)
 """
 
 # A case's members: every alert counted against it, by the id its trigger gives it, open or cleared.
 ALERTS = "_alerts"
 MERGED_INTO = "_merged_into"
+# What a case may be joined on: the trigger that opened it and the entity its first alert is about, or is a knock-on of.
+GROUP = "_group"
+# What Lattice said is downstream of the case's entities when it opened: [{id, name, kind, depth}], nearest first.
+IMPACT = "_impact"
 # The alarm's time to respond, when its trigger takes it: within_s, the time it is due by, and the steps it times.
 RESPOND = "_respond"
 
@@ -153,6 +170,7 @@ class DispatchService:
         db.script(DDL)
         migrate(db)
         self.outbox = Outbox(db, bus, domain="work")
+        self.lattice = Lattice(cfg.lattice)
         self.processes = Processes(cfg.processes)
         self.triggers: list[Trigger] = [build(t) for t in cfg.triggers]
         self._tasks: list[asyncio.Task[None]] = []
@@ -199,6 +217,7 @@ class DispatchService:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await t
         await self.outbox.stop()
+        await self.lattice.close()
         await self.bus.close()
 
     def info(self) -> dict[str, Any]:
@@ -230,8 +249,34 @@ class DispatchService:
         tasks = [_task(r) for r in rows]
         return c.model_dump(mode="json") | {
             "tasks": [t.model_dump(mode="json") for t in tasks],
+            "alerts": self.alerts_of(c),
+            "impact": c.data.get(IMPACT) or [],
             "history": self.outbox.history(c.id),
         }
+
+    def alerts_of(self, case: Case) -> list[dict[str, Any]]:
+        """Every alert counted against a case, in the order they joined it: what it says, what it is about, whether it
+        is still open, and how it joined (``opened`` the case, ``repeated`` on its key, ``grouped`` under its root, or
+        ``merged`` with another case by a person)."""
+        states = case.data.get(ALERTS) or {}
+        rows = self.db.query("SELECT * FROM dispatch_alerts WHERE case_id = ? ORDER BY at, member", (case.id,))
+        out = [
+            {
+                "id": r["member"],
+                "title": r["title"],
+                "entities": loads(r["entities"]),
+                "state": states.get(r["member"], "cleared"),
+                "joined": r["joined"],
+                "at": r["at"],
+            }
+            for r in rows
+        ]
+        known = {a["id"] for a in out}  # a case from before the table has only its alerts' ids and states
+        return out + [
+            {"id": m, "title": None, "entities": [], "state": st, "joined": None, "at": None}
+            for m, st in states.items()
+            if m not in known
+        ]
 
     def cases(
         self,
@@ -254,8 +299,9 @@ class DispatchService:
             sql += " AND process = ?"
             args.append(process)
         if entity:
-            sql += " AND entities LIKE ?"
-            args.append(f'%"{entity}"%')
+            # about it, or holding an alert about it
+            sql += " AND (entities LIKE ? OR id IN (SELECT case_id FROM dispatch_alerts WHERE entities LIKE ?))"
+            args += [f'%"{entity}"%'] * 2
         sql += " ORDER BY opened DESC LIMIT ?"
         args.append(limit)
         return [_case(r) for r in self.db.query(sql, args)]
@@ -310,6 +356,8 @@ class DispatchService:
         member: str | None = None,
         respond_within: timedelta | None = None,
         respond_steps: list[str] | None = None,
+        group: Group | None = None,
+        impact: list[dict[str, Any]] | None = None,
     ) -> Case:
         """Start a case. With a ``key`` that matches an open case, that case is returned and counted again instead.
 
@@ -317,15 +365,37 @@ class DispatchService:
         started it (a trigger's event), so a triage decision can be sent back. ``member`` names the alert it is about:
         the case holds the set of them and clears when the last one clears; a close for it that arrived first and is
         being held is applied now. ``respond_within`` is the alarm's time to respond: the steps in ``respond_steps``
-        (every step when empty) are due that long after the case opens, instead of after their own SLA (relay#112)."""
+        (every step when empty) are due that long after the case opens, instead of after their own SLA (relay#112).
+
+        ``group`` lets a knock-on alert join the open case about its root instead of opening one (:meth:`joins`).
+        ``impact`` is what Lattice says is downstream of the entities, kept on the case and sent when it opens."""
         proc = self.processes.get(process)
         with self.db.transaction():
+            if key and member is not None and not self.open_case_by_key(key) and (root := self.joins(key, group)):
+                # enough to open a case for it after all, if its root turns out to be a false alarm
+                start = {
+                    "process": process,
+                    "title": title,
+                    "entities": list(entities or []),
+                    "data": dict(data or {}),
+                    "priority": priority.value,
+                    "queue": queue,
+                    "correlation": correlation,
+                    "triage": triage,
+                    "source": source,
+                    "respond_within_s": respond_within.total_seconds() if respond_within is not None else None,
+                    "respond_steps": respond_steps,
+                    "group": group.model_dump(mode="json") if group else None,
+                }
+                self._group(root, key, member, priority, start, actor)
+                return self.case(root.id)
             if key and (existing := self.open_case_by_key(key)):
                 if member is not None:
                     alerts = dict(existing.data.get(ALERTS) or {})
                     alerts[member] = "open"
                     existing.data[ALERTS] = alerts
                     self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(existing.data), existing.id))
+                    self._add_alert(existing.id, member, key, title, entities or [], "repeated")
                 self.db.execute("UPDATE dispatch_cases SET occurrences = occurrences + 1 WHERE id = ?", (existing.id,))
                 self.outbox.record(
                     "case.repeated",
@@ -356,6 +426,10 @@ class DispatchService:
                 case.data["_source"] = source
             if member is not None:
                 case.data[ALERTS] = {member: "open"}
+            if group is not None:
+                case.data[GROUP] = {"trigger": group.trigger, "about": [group.root] if group.root else case.entities}
+            if impact:
+                case.data[IMPACT] = impact
             if respond_within is not None:
                 case.data[RESPOND] = {
                     "within_s": round(respond_within.total_seconds(), 3),
@@ -388,11 +462,112 @@ class DispatchService:
             opened: dict[str, Any] = {"case_id": case.id, "process": case.process, "title": title, "priority": priority.value}
             if case.triage:
                 opened["triage"] = case.triage.value
+            if impact:
+                opened["impact"] = impact
+            if member is not None:
+                self._add_alert(case.id, member, key, title, case.entities, "opened")
             self.outbox.record("case.opened", case.id, opened, entities=case.entities, correlation=case.correlation, actor=actor)
             self._apply(case, proc.start(case), actor)
             if key and member is not None:
                 self._take_held(self.case(case.id), key, member)
         return self.case(case.id)
+
+    def _add_alert(
+        self,
+        case_id: str,
+        member: str,
+        key: str | None,
+        title: str,
+        entities: list[str],
+        joined: str,
+        start: dict[str, Any] | None = None,
+    ) -> None:
+        self.db.execute(
+            "INSERT INTO dispatch_alerts (case_id, member, key, title, entities, joined, at, start) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (case_id, member) DO NOTHING",
+            (
+                case_id,
+                member,
+                key,
+                title,
+                dumps(entities),
+                joined,
+                now().isoformat(timespec="microseconds"),  # a flood's alerts join within a millisecond, in order
+                dumps(start) if start else None,
+            ),
+        )
+
+    def joins(self, key: str, group: Group | None) -> Case | None:
+        """The open case an alert on ``key`` would join instead of opening one: the one on its key, the one it is
+        already grouped in, or the newest one of ``group``'s trigger about its root and opened in its window (followed
+        into the case a person merged that one into)."""
+        if found := self.open_case_by_key(key) or self._grouped_case(key):
+            return found
+        if group is None or group.root is None:
+            return None
+        rows = self.db.query(
+            "SELECT * FROM dispatch_cases WHERE (state = ? OR triage = ?) AND data LIKE ? ORDER BY opened DESC",
+            (CaseState.OPEN.value, Triage.MERGED.value, f'%"{group.root}"%'),
+        )
+        for case in map(_case, rows):
+            on = case.data.get(GROUP) or {}
+            if on.get("trigger") != group.trigger or group.root not in on.get("about", []) or case.opened < group.since:
+                continue
+            if root := self._follow(case):
+                return root
+        return None
+
+    def _grouped_case(self, key: str) -> Case | None:
+        """The open case the alert on ``key`` was grouped into."""
+        rows = self.db.query(
+            "SELECT case_id FROM dispatch_alerts WHERE key = ? AND joined = 'grouped' ORDER BY at DESC", (key,)
+        )
+        return next((c for r in rows if (c := self.case(r["case_id"])).state is CaseState.OPEN), None)
+
+    def _group(self, case: Case, key: str, member: str, priority: Priority, start: dict[str, Any], actor: str) -> None:
+        """Count a knock-on alert against its root's case: one of its alerts, with no triage, task or page of its own.
+        A more urgent one raises the case and its open tasks."""
+        alerts = dict(case.data.get(ALERTS) or {})
+        if alerts.get(member) == "open":
+            return  # the same message again
+        alerts[member] = "open"
+        case.data[ALERTS] = alerts
+        self._add_alert(case.id, member, key, start["title"], start["entities"], "grouped", start)
+        self.db.execute(
+            "UPDATE dispatch_cases SET data = ?, occurrences = occurrences + 1 WHERE id = ?", (dumps(case.data), case.id)
+        )
+        self.outbox.record(
+            "case.repeated",
+            case.id,
+            {
+                "case_id": case.id,
+                "occurrences": case.occurrences + 1,
+                "alert": member,
+                "title": start["title"],
+                "joined": "grouped",
+            },
+            entities=list(dict.fromkeys([*case.entities, *start["entities"]])),
+            correlation=case.correlation,
+            actor=actor,
+        )
+        if priority.rank < case.priority.rank:
+            self._set_priority(case, priority, actor)
+        self._take_held(case, key, member)
+
+    def _set_priority(self, case: Case, priority: Priority, actor: str) -> None:
+        self.db.execute("UPDATE dispatch_cases SET priority = ? WHERE id = ?", (priority.value, case.id))
+        self.db.execute(
+            "UPDATE dispatch_tasks SET priority = ? WHERE case_id = ? AND state IN ('ready', 'claimed')",
+            (priority.value, case.id),
+        )
+        self.outbox.record(
+            "case.updated",
+            case.id,
+            {"case_id": case.id, "priority": priority.value},
+            entities=case.entities,
+            correlation=case.correlation,
+            actor=actor,
+        )
 
     def _apply(self, case: Case, out: NextSteps, actor: str) -> None:
         for step in out.steps:
@@ -583,7 +758,7 @@ class DispatchService:
         into; it gets ``name`` (its process's close message) only when this was its last open alert (relay#99). With
         no such case yet, the close is held for ``hold`` and applied when the case opens (relay#108)."""
         with self.db.transaction():
-            case = self.open_case_by_key(key) or self._merged_root(key)
+            case = self.open_case_by_key(key) or self._grouped_case(key) or self._merged_root(key)
             if case is None:
                 self.db.execute(
                     "INSERT INTO dispatch_held (id, key, member, message, data, actor, until) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -611,7 +786,11 @@ class DispatchService:
         r = self.db.one(
             "SELECT * FROM dispatch_cases WHERE key = ? AND triage = ? ORDER BY opened DESC LIMIT 1", (key, Triage.MERGED.value)
         )
-        case = _case(r) if r else None
+        return self._follow(_case(r)) if r else None
+
+    def _follow(self, start: Case) -> Case | None:
+        """A case, or the open one it was merged into, following merges into merged cases."""
+        case: Case | None = start
         for _ in range(16):
             if case is None or case.state is CaseState.OPEN:
                 return case
@@ -639,19 +818,7 @@ class DispatchService:
             if case.state is not CaseState.OPEN:
                 raise WorkError(f"case {case_id} is {case.state.value}")
             if priority is not None:
-                self.db.execute("UPDATE dispatch_cases SET priority = ? WHERE id = ?", (priority.value, case_id))
-                self.db.execute(
-                    "UPDATE dispatch_tasks SET priority = ? WHERE case_id = ? AND state IN ('ready', 'claimed')",
-                    (priority.value, case_id),
-                )
-                self.outbox.record(
-                    "case.updated",
-                    case.id,
-                    {"case_id": case.id, "priority": priority.value},
-                    entities=case.entities,
-                    correlation=case.correlation,
-                    actor=actor,
-                )
+                self._set_priority(case, priority, actor)
             if close is not None:
                 self._close(case, close, CaseState.CLOSED, actor)
             elif cancel is not None:
@@ -726,6 +893,22 @@ class DispatchService:
             self.db.execute("UPDATE dispatch_cases SET triage = ? WHERE id = ?", (Triage.DECLINED.value, case.id))
             self._triaged(case, Triage.DECLINED, by, reason=reason)
             self._close(case, "declined", CaseState.CANCELLED, by)
+            rows = self.db.query(
+                "SELECT * FROM dispatch_alerts WHERE case_id = ? AND joined = 'grouped' ORDER BY at, member", (case.id,)
+            )
+            left = [r for r in rows if (case.data.get(ALERTS) or {}).get(r["member"]) == "open" and r["start"]]
+            for r in left:  # the root was a false alarm, so these were not its consequences: they still need someone
+                s: dict[str, Any] = loads(r["start"])
+                within = s.pop("respond_within_s")
+                s["priority"] = Priority(s["priority"])
+                s["group"] = Group.model_validate(s["group"]) if s["group"] else None
+                await self.start_case(
+                    **s,
+                    key=r["key"],
+                    member=r["member"],
+                    respond_within=timedelta(seconds=within) if within is not None else None,
+                    actor=by,
+                )
         return self.case_detail(case_id)
 
     async def merge(self, case_id: str, into: str, by: str) -> dict[str, Any]:
@@ -743,6 +926,11 @@ class DispatchService:
             if case.data.get(ALERTS):
                 target.data[ALERTS] = {**(target.data.get(ALERTS) or {}), **case.data[ALERTS]}
                 self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(target.data), target.id))
+            self.db.execute(
+                "UPDATE dispatch_alerts SET case_id = ?, joined = CASE WHEN joined = 'opened' THEN 'merged' ELSE joined END "
+                "WHERE case_id = ? AND member NOT IN (SELECT member FROM dispatch_alerts WHERE case_id = ?)",
+                (target.id, case.id, target.id),
+            )
             case.data[MERGED_INTO] = target.id
             case.data.pop(ALERTS, None)
             self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
