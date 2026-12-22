@@ -423,9 +423,9 @@ class DispatchService:
         """What a person said about an alarm that a trigger hears."""
         return next((r for r in self.recipients.all() if (r.rule.trigger, r.alarm) == (trigger, alarm)), None)
 
-    def unheard_rule(self, rule: RecipientRule, run: Running | None = None) -> str | None:
-        """Why nobody would hear by a rule, or None when someone would. People who sign in may hold a role that this
-        node can't list, so then a role is taken at its word."""
+    def unheard_rule(self, rule: RecipientRule, run: Running | None = None, *, at: datetime | None = None) -> str | None:
+        """Why nobody would hear by a rule, or None when someone would: ever, or at the time ``at``. Pages go to who the
+        config says holds a role, so one that people hold only by signing in pages nobody."""
         cfg, triggers = (run.cfg, run.triggers) if run else (self.cfg, self.triggers)
         if not isinstance(next((t for t in triggers if t.name == rule.trigger), None), RuleTrigger):
             return f"there is no trigger {rule.trigger!r} that opens cases by a rule"
@@ -436,8 +436,8 @@ class DispatchService:
             levels = levels[:1]  # it isn't an escalation: only the first is told
             if parse_duration(levels[0].after) >= NEWS:
                 return f"{rule.to!r} is first paged after {levels[0].after}, and a quiet page isn't sent that late"
-        if cfg.sign_in is None and not any(self._held(cfg, x.to) for x in levels):
-            return f"nobody holds {' or '.join(dict.fromkeys(repr(x.to) for x in levels))}"
+        if not any(self.on_call(x.to, at).people if at else self._held(cfg, x.to) for x in levels):
+            return f"nobody {'now ' if at else ''}holds {' or '.join(dict.fromkeys(repr(x.to) for x in levels))}"
         return None
 
     def _lost_rules(self, run: Running | None = None) -> list[str]:
@@ -461,7 +461,7 @@ class DispatchService:
                 raise ValueError(f"nobody would hear of it: {why}")
             plan = RecipientPlan(alarm=alarm, changed=changed, version=old.version if old else None)
             if not self._held(self.cfg, rule.to):
-                plan.warnings.append(f"no one here is known to hold {rule.to!r}: it is up to who signs in with it")
+                plan.warnings.append(f"no one here is known to hold {rule.to!r}, so who can take the case is up to who signs in")
             if self.paging is None:
                 plan.warnings.append("this node pages nobody: the case waits in the queue")
             if dry_run or not changed:
@@ -1066,7 +1066,8 @@ class DispatchService:
         assignee = step.person or (None if (step.role or step.agent) else case.data.get("assignee")) or None
         queue = step.role or (f"agent:{step.agent}" if step.agent else None) or case.data.get("queue") or self.cfg.default_queue
         to = case.data.get(TO)
-        if to and not self.db.one("SELECT id FROM dispatch_tasks WHERE case_id = ?", (case.id,)):  # its first step
+        people = "SELECT id FROM dispatch_tasks WHERE case_id = ? AND COALESCE(queue, '') NOT LIKE 'agent:%'"
+        if to and not step.agent and not self.db.one(people, (case.id,)):  # the first step that is not an agent's
             assignee, queue = None, to
         due = t + parse_duration(step.sla) if step.sla else None
         respond = case.data.get(RESPOND)

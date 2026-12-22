@@ -7,13 +7,14 @@ says otherwise for one alarm, named by its record, such as one a person made on 
     {"trigger": "sigint-alarms", "to": "owner"}
 
 It belongs to a trigger rather than being one, so an alarm never opens two cases: the trigger still reads the event,
-opens the case, joins a knock-on to its root and clears it. Only the first step's queue changes, and with it who is paged.
+opens the case, joins a knock-on to its root and clears it. Only the first step that people do changes
+queue, and with it who is paged.
 With ``quiet`` there is no case: whoever holds the role gets one page without a sound. The trigger's ``record`` says which
 field names the alarm. An alarm with a rule is heard even when the trigger's own ``when`` would leave it out, since a
 person said who should hear it.
 
-A rule is checked when it is saved, but a later setup can take its role away. An alarm is never lost to that: it opens a case
-where the process says, and the health check says which rule reaches nobody.
+A rule is checked when it is saved, but a later setup can take its role away, and a rota can have hours that nobody covers.
+An alarm is never lost to that: it opens a case where the process says. The health check names a rule that reaches nobody.
 
 Rules are kept beside the setups, so sending a site's setup again leaves them.
 """

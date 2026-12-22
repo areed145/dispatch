@@ -55,6 +55,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from relay import Envelope
 from relay.subjects import check_pattern
 
+from .db import now
 from .models import Priority
 from .plugins import load
 from .settings import parse_duration
@@ -253,7 +254,7 @@ class RuleTrigger:
             told = svc.recipient_for(self.name, lookup(env, self.cfg.record))  # a person said who hears about this one
             if told is None and not self.wanted(env):
                 return
-            if told is not None and (why := svc.unheard_rule(told.rule)):  # the setup changed since: someone still has to
+            if told is not None and (why := svc.unheard_rule(told.rule, at=now())):  # not any more, or not at this hour
                 log.warning("nobody hears of %r by its recipient rule, so it goes where %s says: %s", told.alarm, self.name, why)
                 told = None
             if told is not None and told.rule.quiet:

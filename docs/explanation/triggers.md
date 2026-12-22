@@ -118,13 +118,16 @@ yours is elsewhere).
 
 - **It belongs to a trigger, so there is one case.** The trigger still opens the case, joins a knock-on to its root and
   clears it. A second trigger for the same alarm would open a second case.
-- **Only the first step moves**, to the queue of the role in `to`. Whoever holds that role is paged, by its escalation if it
+- **Only the first step that people do moves**, to the queue of the role in `to`. Whoever holds that role is paged, by its escalation if it
   has one. The later steps go where the process says.
 - **`quiet: true` opens no case.** Whoever holds the role gets one page without a sound. Like every quiet page, it isn't sent
   when it is more than 10 minutes old, such as after an outage.
 - **A rule wins over the trigger's `when`.** An alert the trigger leaves out is heard when it has a rule.
 - **A rule nobody would hear is refused**, such as one to a role that nobody holds. If a later setup takes the role away, the
-  setup's `warnings` and `/healthz` say so, and the alarm opens a case where the process says.
+  setup's `warnings` and `/healthz` say so, and the alarm opens a case where the process says. The same goes for an hour
+  when nobody is on call for the role. As for every page, the config says who holds a role, not who signs in with it.
+- **A knock-on is told with its root.** An alarm that joins its root's case adds to that case, and its own rule isn't used
+  unless the root turns out to be a false alarm.
 - **A change names the version it changes** (`?version=2`), and is refused when someone changed it first.
 - **Rules are kept beside the setups.** Sending a site's setup again leaves them. So does taking the alarm away in Sigint:
   take its rule away too, or the next alarm with that id goes to the same people.

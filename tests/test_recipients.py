@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -180,6 +181,41 @@ async def test_an_alarm_is_heard_though_its_rule_reaches_nobody_any_more(quiet: 
     await deliver(svc, went_off("a-1", **{"class": "alert"}))  # which the trigger alone would leave out
     [case] = svc.cases()
     assert [(p["case_id"], p["to"]) for p in await pages(svc)] == [(case.id, ["adam"])]
+
+
+@pytest.mark.parametrize("quiet", [True, False])
+async def test_signing_in_with_a_role_is_not_enough_to_be_paged(quiet: bool) -> None:
+    db = Database("memory")
+    await (await node(db)).set_recipient("front-door", rule(quiet=quiet), "adam")
+    sign_in = {"issuer": "https://id.example", "audience": ["conn"]}
+    svc = await node(db, roles={"adam": ["on-call"]}, sign_in=sign_in)
+    assert not svc.health()["ok"]
+    with pytest.raises(ValueError, match="nobody holds 'ownr'"):
+        await svc.set_recipient("other", rule(to="ownr", quiet=quiet), "adam")
+    await deliver(svc, went_off("a-1"))
+    [case] = svc.cases()
+    assert [(p["case_id"], p["to"]) for p in await pages(svc)] == [(case.id, ["adam"])]
+
+
+async def test_an_hour_nobody_covers_is_not_silence() -> None:
+    soon = [(datetime.now(UTC) + timedelta(hours=h)).strftime("%H:00") for h in (2, 3)]
+    svc = await node(on_call={"timezone": "UTC", "rotas": {"owner": [{"people": ["sam"], "starts": soon[0], "ends": soon[1]}]}})
+    await svc.set_recipient("front-door", rule(quiet=True), "adam")
+    assert not svc.on_call("owner").people
+    await deliver(svc, went_off("a-1"))
+    assert len(svc.cases()) == 1
+
+
+async def test_an_agents_step_stays_the_agents() -> None:
+    steps = [{"name": "brief", "agent": "seer"}, {"name": "triage", "role": "on-call"}, {"name": "respond", "role": "ops"}]
+    svc = await node(processes={"alarm": {"steps": steps}}, triggers=[ALARMS | {"triage": False}])
+    await svc.set_recipient("front-door", rule(), "adam")
+    await deliver(svc, went_off("a-1"))
+    [case] = svc.cases()
+    for who in ("agent:seer", "sam"):
+        [task] = [t for t in svc.case_detail(case.id)["tasks"] if t["state"] in ("ready", "claimed")]
+        await svc.complete(task["id"], who)
+    assert [t["queue"] for t in svc.case_detail(case.id)["tasks"]] == ["agent:seer", "owner", "ops"]
 
 
 async def test_a_quiet_rule_opens_a_case_once_the_node_pages_nobody() -> None:
