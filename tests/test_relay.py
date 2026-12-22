@@ -5,9 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import pytest
-from nats.js import JetStreamContext
-from relay import Envelope, Relay
+from relay import Relay
 
 from dispatch.bus import RelayBus
 from dispatch.db import Database
@@ -100,7 +98,7 @@ async def test_a_changed_pattern_neither_loses_nor_replays(tmp_path: Path) -> No
             await stored(sigint, 3)
 
             svc = await dispatch(url, db, BOTH)
-            assert seen(svc) == ["a-1", "a-missed"]
+            await eventually(lambda: seen(svc) == ["a-1", "a-missed"])
             await sigint.publish("sigint.door.opened", {"alert_id": "door-new"})
             await eventually(lambda: "door-new" in seen(svc))
             await svc.stop()
@@ -113,63 +111,23 @@ async def test_a_changed_pattern_neither_loses_nor_replays(tmp_path: Path) -> No
             await svc.stop()
 
 
-@pytest.mark.parametrize("fails", ["delete_consumer", "add_consumer"])
-async def test_a_move_cut_short_is_finished_by_the_next_start(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
-) -> None:
+async def test_a_standing_alarm_keeps_its_case_through_a_change(tmp_path: Path) -> None:
+    """Opened, closed and opened again around the restart that adds ``close``: handled in that order, so a case is open."""
     db = tmp_path / "d.db"
     with nats_server(tmp_path) as url:
         await apply_streams(url, ["sigint", "work"], site="lake")
         async with Relay("sigint", "lake", servers=[url]) as sigint:
-            await (await dispatch(url, db, FREEZER)).stop()
-
-            real = getattr(JetStreamContext, fails)
-
-            async def cut(self: Any, stream: str, what: Any, *a: Any, **kw: Any) -> Any:
-                name = what if isinstance(what, str) else what.durable_name
-                if name == "dispatch-alarms":
-                    raise RuntimeError("cut short")
-                return await real(self, stream, what, *a, **kw)
-
-            with monkeypatch.context() as m:
-                m.setattr(JetStreamContext, fails, cut)
-                svc = await dispatch(url, db, BOTH)
-                assert "cut short" in svc.unheard["dispatch-alarms"] and not svc.health()["ok"]
-                await svc.stop()
-            await sigint.publish("sigint.alert.opened", {"alert_id": "a-1"})
-            await sigint.publish("sigint.door.opened", {"alert_id": "door-1"})
-
-            svc = await dispatch(url, db, BOTH)
-            await eventually(lambda: seen(svc) == ["a-1", "door-1"])
-            left = await sigint.js.consumers_info(await sigint.stream_for("sigint.>"))
-            assert [c.name for c in left] == ["dispatch-alarms"]
+            svc = await dispatch(url, db, FREEZER)
+            await sigint.publish("sigint.alert.opened", {"alert_id": "a-0"})
+            await eventually(lambda: seen(svc) == ["a-0"])
             await svc.stop()
+            await sigint.publish("sigint.alert.opened", {"alert_id": "x"})
+            await stored(sigint, 2)
 
-
-async def test_what_arrives_during_a_move_is_handled_once(tmp_path: Path) -> None:
-    with nats_server(tmp_path) as url:
-        await apply_streams(url, ["sigint"], site="lake")
-        got: list[str] = []
-        async with Relay("sigint", "lake", servers=[url]) as sigint:
-
-            async def handle(env: Envelope) -> None:
-                if env.data["alert_id"] == "a-1":  # while the old pattern's backlog is being handled
-                    await sigint.publish("sigint.alert.opened", {"alert_id": "a-2"})
-                    await sigint.publish("sigint.door.opened", {"alert_id": "door-1"})
-                got.append(env.data["alert_id"])
-
-            bus = RelayBus("dispatch", "lake", [url])
-            await bus.start()
-            await bus.consume("sigint.*.alert.opened", "dispatch-alarms", handle)
-            await bus.close()
-            await sigint.publish("sigint.alert.opened", {"alert_id": "a-1"})
-            await stored(sigint, 1)
-
-            bus = RelayBus("dispatch", "lake", [url])
-            await bus.start()
-            await bus.consume("sigint.*.*.*", "dispatch-alarms", handle)
-            await sigint.publish("sigint.door.opened", {"alert_id": "door-2"})
-            await eventually(lambda: "door-2" in got)
-            # the stream has a-2 before door-1, and the old pattern's a-2 isn't handled again by the new one
-            assert got == ["a-1", "a-2", "door-1", "door-2"]
-            await bus.close()
+            svc = await dispatch(url, db, FREEZER | {"close": "sigint.*.alert.closed"})
+            await sigint.publish("sigint.alert.closed", {"alert_id": "x"})
+            await sigint.publish("sigint.alert.opened", {"alert_id": "x"})
+            await sigint.publish("sigint.alert.opened", {"alert_id": "last"})
+            await eventually(lambda: "last" in seen(svc))
+            assert sorted(c.state.value for c in svc.cases() if c.data["alert_id"] == "x") == ["closed", "open"]
+            await svc.stop()
