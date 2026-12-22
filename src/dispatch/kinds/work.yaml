@@ -9,7 +9,7 @@ kinds:
     versions:
       1: {type: object, required: [case_id, occurrences], properties: {case_id: {type: string}, occurrences: {type: integer}, alert: {type: string, description: "The alert that joined, when it was grouped under its root"}, title: {type: string}, joined: {enum: [grouped]}}}
   - kind: work.case.updated
-    description: A case's priority changed
+    description: A case's priority changed, or it is someone else's since a handover (assignee, handover_id)
     versions:
       1: {type: object, required: [case_id]}
   - kind: work.case.message
@@ -59,7 +59,7 @@ kinds:
   - kind: work.page.requested
     description: Someone has to be told; to is already resolved to people, and the title and message are written
     versions:
-      1: &page {type: object, required: [page_id, tag, to, title, message, reason, about, at, quiet, withdraw, final], properties: {page_id: {type: string}, tag: {type: string, description: "The same tag replaces the page already on the phone"}, to: {type: array, minItems: 1, items: {type: string}}, title: {type: string}, message: {type: string}, reason: {enum: [new, unanswered, overdue, cleared, event]}, about: {enum: [case, command, triage], description: "What a tap on it opens"}, at: {type: string, description: "When Dispatch decided it"}, quiet: {type: boolean}, withdraw: {type: boolean, description: "Take the page away instead of replacing it"}, final: {type: boolean, description: "The page is over: an earlier one not delivered yet needn't be"}, role: {type: string}, level: {type: integer}, count: {type: integer}, priority: {enum: [low, normal, high, urgent]}, case_id: {type: string}, task_id: {type: string}, command_id: {type: string}, cases: {type: array, items: {type: string}}}}
+      1: &page {type: object, required: [page_id, tag, to, title, message, reason, about, at, quiet, withdraw, final], properties: {page_id: {type: string}, tag: {type: string, description: "The same tag replaces the page already on the phone"}, to: {type: array, minItems: 1, items: {type: string}}, title: {type: string}, message: {type: string}, reason: {enum: [new, unanswered, overdue, cleared, event]}, about: {enum: [case, command, triage, handover], description: "What a tap on it opens"}, at: {type: string, description: "When Dispatch decided it"}, quiet: {type: boolean}, withdraw: {type: boolean, description: "Take the page away instead of replacing it"}, final: {type: boolean, description: "The page is over: an earlier one not delivered yet needn't be"}, role: {type: string}, level: {type: integer}, count: {type: integer}, priority: {enum: [low, normal, high, urgent]}, case_id: {type: string}, task_id: {type: string}, command_id: {type: string}, handover_id: {type: string}, cases: {type: array, items: {type: string}}}}
   - kind: work.page.updated
     description: An unanswered page says something new, such as more knock-ons; it replaces the first without a sound
     versions: {1: *page}
@@ -77,3 +77,22 @@ kinds:
   - kind: work.rota.restored
     description: An override was taken away, so the role goes back to its rota
     versions: {1: *override}
+  - kind: work.handover.offered
+    description: Someone offered their open work to the next person; it is still theirs until it is accepted
+    versions:
+      1: &handover {type: object, required: [handover_id, by, note, cases, tasks, commands, summary], properties: {handover_id: {type: string}, by: {type: string, description: "Who offered it"}, person: {type: string, description: "Who it is for"}, role: {type: string, description: "The role whose holder it is for"}, accepted_by: {type: string}, note: {type: object, required: [summary], properties: {summary: {type: string}, watch: {type: string}, unusual: {type: string}}}, cases: {type: array, items: {type: string}}, tasks: {type: array, items: {type: string}}, commands: {type: array, items: {type: string}}, summary: {type: string}, reason: {type: string}}}
+  - kind: work.handover.accepted
+    description: The next person took it; its cases and steps are theirs, and Helm is asked to move its commands
+    versions: {1: *handover}
+  - kind: work.handover.declined
+    description: The next person turned it down; nothing moved
+    versions: {1: *handover}
+  - kind: work.handover.withdrawn
+    description: Whoever offered it took it back
+    versions: {1: *handover}
+  - kind: work.handover.lapsed
+    description: The one step it offered ended, or went to someone else, before anyone answered
+    versions: {1: *handover}
+  - kind: work.handover.escalated
+    description: Nobody accepted or declined it in time
+    versions: {1: *handover}

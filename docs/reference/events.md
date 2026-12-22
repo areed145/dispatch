@@ -19,12 +19,12 @@ is stored once and causation can name it.
 |---|---|
 | `work.case.opened` | A case started, with its `impact` when Lattice was asked |
 | `work.case.repeated` | An alert was counted against an open case: it matched the case's key, was merged by a person, or was grouped under its root (`joined: grouped`, with the `alert` and its `title`) |
-| `work.case.updated` | Priority changed |
+| `work.case.updated` | Priority changed, or the case is someone else's since a handover (`assignee`, `handover_id`) |
 | `work.case.message` | A named message reached the case; for a trigger's case, `alerts` holds each alert's state |
 | `work.case.triaged` | A person accepted, declined or merged a case in triage, with the `label` for its source (`true`, `false`, `consequential`) and the `source` it came from |
 | `work.case.closed`, `work.case.cancelled` | The case ended, with its outcome and, for a trigger's case, `alerts`: each alert's state (`open` or `cleared`) |
 | `work.task.created` | A step opened as a task, with the case's title and priority (so a pager can say what it is) |
-| `work.task.claimed`, `.released`, `.handed_off` | Who has it changed |
+| `work.task.claimed`, `.released`, `.handed_off` | Who has it changed. A hand-off from a handover has its `handover_id` and the note as `summary` |
 | `work.task.completed` | Finished, with its result |
 | `work.task.escalated` | It ran past its SLA, with the case's `title`, its `step` and `priority`, and the `queue` or `assignee` that has it now |
 | `work.task.marked` | Something its holder should know was put on it (`mark`), such as a command that wasn't approved in time |
@@ -32,6 +32,9 @@ is stored once and causation can name it.
 | `work.page.updated` | An unanswered page says something new, such as more knock-ons (`quiet`) |
 | `work.page.cleared` | The alarm cleared before anyone answered (`quiet`, `final`; with `withdraw`, take the page away) |
 | `work.page.unrouted` | Nobody holds any role the page could go to |
+| `work.handover.offered`, `.accepted`, `.declined`, `.withdrawn` | A [handover](../explanation/handover.md), with its `note` and the ids of its `cases`, `tasks` and `commands`. One step's is in its case's chain; a shift's starts its own |
+| `work.handover.lapsed` | The one step it offered ended or went elsewhere first |
+| `work.handover.escalated` | Nobody answered it in time |
 | `work.rota.overridden`, `.restored` | Someone was put on call for a while, or taken off again |
 
 Schemas for all of them are in `src/dispatch/kinds/work.yaml`; register them at the hub. Dispatch checks each event

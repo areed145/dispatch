@@ -89,6 +89,15 @@ class Step(BaseModel):
         return v
 
 
+class Offer(BaseModel):
+    """A task offered to someone who hasn't accepted it yet: it still belongs to whoever has it."""
+
+    handover_id: str
+    by: str
+    person: str | None = None
+    role: str | None = None
+
+
 class Task(BaseModel):
     id: str
     case_id: str
@@ -103,6 +112,7 @@ class Task(BaseModel):
     due: datetime | None = None
     escalated: bool = False
     mark: str | None = None  # something its holder should know, such as a command that wasn't approved in time
+    offer: Offer | None = None  # who it is offered to, while they haven't answered
     created: datetime
     updated: datetime
 

@@ -18,9 +18,11 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .config import Config
 from .db import Database
+from .errors import WorkError
+from .handover import HandoverState, Note, Scope
 from .models import CaseState, Priority, Triage
 from .node import make_bus, mount_basics
-from .service import DispatchService, WorkError
+from .service import DispatchService
 from .signin import Door, Reader, Worker
 
 T = TypeVar("T")
@@ -52,6 +54,15 @@ class HandoffIn(BaseModel):
     person: str | None = None
     queue: str | None = None
     agent: str | None = None
+    note: str = Field("", description="What they should know before they take it")
+
+
+class HandoverIn(BaseModel):
+    by: str | None = Named
+    person: str | None = Field(None, description="Who it is for, or")
+    role: str | None = Field(None, description="the role whose holder it is for")
+    note: Note = Field(default_factory=Note, description="Its summary is written from the scope when left out")
+    scope: Scope | None = Field(None, description="Everything the person has, when left out")
 
 
 class CompleteIn(BaseModel):
@@ -103,8 +114,9 @@ async def call(fn: Callable[[], Awaitable[T]]) -> T:
         raise HTTPException(409, str(e)) from e
 
 
-def create_app(cfg: Config, service: DispatchService | None = None, *, start: bool = True,
-               transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+def create_app(
+    cfg: Config, service: DispatchService | None = None, *, start: bool = True, transport: httpx.AsyncBaseTransport | None = None
+) -> FastAPI:
     svc = service or build_service(cfg)
 
     @asynccontextmanager
@@ -252,13 +264,67 @@ def create_app(cfg: Config, service: DispatchService | None = None, *, start: bo
 
     @app.post("/tasks/{task_id}/handoff")
     async def handoff(who: Worker, task_id: str, body: HandoffIn) -> dict[str, Any]:
+        """To a queue or an agent at once; to a person as an offer (``offer`` on the task) they accept by claiming it."""
         by = who.named(body.by, "by")
         return (
-            await call(lambda: svc.handoff(task_id, by, person=body.person, queue=body.queue, agent=body.agent))
+            await call(lambda: svc.handoff(task_id, by, person=body.person, queue=body.queue, agent=body.agent, note=body.note))
         ).model_dump(mode="json")
 
     @app.post("/tasks/{task_id}/complete")
     async def complete(who: Worker, task_id: str, body: CompleteIn) -> dict[str, Any]:
         return await call(lambda: svc.complete(task_id, who.named(body.by, "by"), body.result))
+
+    @app.get("/handovers", summary="Handovers")
+    async def handovers(
+        who: Reader,
+        for_: str | None = Query(None, alias="for"),
+        state: HandoverState | None = None,
+        limit: int = Query(100, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        """Newest first. ``for`` keeps those someone offered, was offered (by name or as a role's holder) or accepted."""
+        roles = svc.roles_of(for_, who.roles if for_ == who.name else None) if for_ else None
+        return [h.model_dump(mode="json") for h in svc.handovers.find(for_, state, limit, roles)]
+
+    @app.get("/handovers/draft", summary="What someone would hand over now")
+    async def draft(who: Reader, for_: str | None = Query(None, alias="for")) -> dict[str, Any]:
+        """Everything they have, a first note to edit, who comes on ``next``, and what is ``queued`` for their roles.
+        Nothing is stored or offered."""
+        person = for_ or who.name
+        if not person:
+            raise HTTPException(422, "for is needed: the request doesn't say who it is from")
+        return await svc.handovers.draft(person)
+
+    @app.get("/handovers/{handover_id}", summary="One handover")
+    async def handover(who: Reader, handover_id: str) -> dict[str, Any]:
+        async def go() -> dict[str, Any]:
+            return svc.handovers.get(handover_id).model_dump(mode="json")
+
+        return await call(go)
+
+    @app.post("/handovers", status_code=201, summary="Offer your work to the next person")
+    async def offer(who: Worker, body: HandoverIn) -> dict[str, Any]:
+        """Nothing moves until they accept. 409 when something in it isn't yours or is offered already."""
+        by = who.named(body.by, "by")
+        h = await call(lambda: svc.handovers.offer(by, person=body.person, role=body.role, note=body.note, scope=body.scope))
+        return h.model_dump(mode="json")
+
+    @app.post("/handovers/{handover_id}/accept", summary="Take a handover")
+    async def accept_handover(who: Worker, handover_id: str, body: Who) -> dict[str, Any]:
+        """Its cases and steps are yours from now, and Helm is asked to move its commands."""
+        by = who.named(body.person, "person")
+        h = await call(lambda: svc.handovers.accept(handover_id, by, svc.roles_of(by, who.roles)))
+        return h.model_dump(mode="json")
+
+    @app.post("/handovers/{handover_id}/decline", summary="Turn a handover down")
+    async def decline_handover(who: Worker, handover_id: str, body: DeclineIn) -> dict[str, Any]:
+        """Everything stays with the person who offered it, and they are told why."""
+        by = who.named(body.by, "by")
+        h = await call(lambda: svc.handovers.decline(handover_id, by, body.reason, svc.roles_of(by, who.roles)))
+        return h.model_dump(mode="json")
+
+    @app.post("/handovers/{handover_id}/withdraw", summary="Take your own offer back")
+    async def withdraw_handover(who: Worker, handover_id: str, body: Who) -> dict[str, Any]:
+        h = await call(lambda: svc.handovers.withdraw(handover_id, who.named(body.person, "person")))
+        return h.model_dump(mode="json")
 
     return app

@@ -17,6 +17,8 @@ claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
 | `complete_task` | Finish a task with a result |
 | `send_message` | Send a named message into a running case |
 | `who_is_on_call` | Who holds each role now, until when, and who is next. Overrides are a person's to make, over HTTP |
+| `draft_handover` | What a person would hand over now, and who is on next |
+| `list_handovers` | [Handovers](../explanation/handover.md) with their notes. Offering and accepting are for people, over HTTP |
 | `triage_queue` | Open cases waiting in triage, oldest first |
 | `accept_case`, `decline_case`, `merge_case` | Triage a case for a person; refused for `agent:<name>` |
 
