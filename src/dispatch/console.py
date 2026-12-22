@@ -316,6 +316,8 @@ def happened(h: Row) -> str:
     d = h.get("data") or {}
     what = str(h.get("kind") or "").removeprefix("work.").replace(".", " ")
     more = d.get("reason") or d.get("mark") or d.get("decision") or d.get("assignee") or d.get("step") or d.get("outcome")
+    if h.get("kind") == "work.task.cancelled":  # which step matters more than why: several can end with one case
+        more = f"{d.get('step')} ({d.get('reason')})"
     return f"{what}: {more}" if more else what
 
 

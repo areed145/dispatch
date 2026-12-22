@@ -39,7 +39,7 @@ agent) and may have an **assignee**.
 | `ready` | Waiting in its queue, where anyone can claim it, or for its assignee, who alone can |
 | `claimed` | Someone took it; nobody else can claim it |
 | `done` | Finished with a result |
-| `cancelled` | Its case closed before it was done |
+| `cancelled` | Its case ended before it was done. The case's history says so for each one (`work.task.cancelled`) |
 
 Claim, release, hand off (to exactly one of a person, a queue or an agent) and complete. A person has to accept what is
 handed to them; see [Handover](handover.md). When the assignee is away, hand their step to a queue, and it can be

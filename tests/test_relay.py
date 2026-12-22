@@ -32,7 +32,7 @@ async def test_alert_to_case_over_relay(tmp_path: Path) -> None:
                 await eventually(lambda: svc.cases()[0].state.value == "closed")
                 await eventually(lambda: svc.outbox.unsent() == 0)
                 kinds = [e.kind for e in await sigint.replay("work.lake.>", limit=50)]
-                assert kinds[0] == "work.case.opened" and kinds[-1] == "work.case.closed"
+                assert kinds[0] == "work.case.opened" and kinds[-2:] == ["work.case.closed", "work.task.cancelled"]
         finally:
             await svc.stop()
 
