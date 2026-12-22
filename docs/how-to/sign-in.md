@@ -45,7 +45,8 @@ From then on:
 
 - a person's roles come from their groups. A role with a rota still belongs to whoever is on call;
 - changing who hears about an alarm, or what a site adds, takes a role named in `setup`. Without one nobody who signs in
-  can turn on an alarm that they make in Conn. The rule says who changed it last;
+  can turn on an alarm that they make in Conn. The rule says who changed it last. A group that `roles` doesn't list counts as a role of the same name here too, so
+  a group called `ops` would also match;
 - the `roles` section of the file still says who is paged, since Dispatch pages people who aren't signed in. Use the
   same names there as in the provider;
 - the shared token may only read, because a request with it can't say who is asking. Anything that changes work

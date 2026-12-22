@@ -469,7 +469,7 @@ class DispatchService:
 
     @staticmethod
     def _not_an_agent(by: str) -> None:
-        """An agent may suggest who hears about what, and never decides it, whatever let its request in."""
+        """An agent may suggest who hears about what, and never decides it, on a node that takes names as given too."""
         if ActorKind.of(by) is ActorKind.AGENT:
             raise WorkError(f"{by} is an agent, and who hears about what is a person's to decide")
 

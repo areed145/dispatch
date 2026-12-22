@@ -30,7 +30,7 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `DELETE /api/setups/{site}?by=` | Take everything a site added away. 409 while open cases run its processes |
 | `GET /api/triggers?subject=` | The triggers a recipient rule can name, or those that open a case on `subject` (`sigint.lake.alert.opened`): `name`, `open`, `when`, `process`, and `to`, whose queue its case goes to when no rule says otherwise (null when its first step names a `person`) |
 | `GET /api/recipients`, `GET /api/recipients/{alarm}` | [Who hears about single alarms](../explanation/triggers.md#who-hears-about-one-alarm): `alarm`, `version`, `at`, `by` and the `rule` |
-| `PUT /api/recipients/{alarm}?version=&dry_run=&by=` | Say who hears about one alarm: `{"trigger", "to", "quiet"}`. Without `version` it only adds; a change names the version it changes. Answers `{"alarm", "changed", "version", "warnings"}`. 409 when someone changed it since, 422 when nobody would hear |
+| `PUT /api/recipients/{alarm}?version=&dry_run=&by=` | Say who hears about one alarm: `{"trigger", "to", "quiet"}`. Without `version` it only adds; a change names the version it changes. Answers `{"alarm", "changed", "version", "warnings"}`. 409 when someone changed it since, 409 for an agent too. 422 when nobody would hear |
 | `DELETE /api/recipients/{alarm}?version=&by=` | Take a rule away: the trigger and its process say who hears again |
 | `GET /queues` | Unclaimed tasks per queue |
 | `POST /tasks/{id}/claim` | `{"person": ...}` |

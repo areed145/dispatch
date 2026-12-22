@@ -7,8 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- An agent can't change who hears about an alarm or what a site adds, whichever way its request came in. A config that gives an
-  agent `may: [setup]` no longer starts (areed145/relay#222).
+- An agent can't change who hears about an alarm or what a site adds, by its own token or as a name it gives. A request that
+  names nobody is still let in with the shared token until `sign_in` is on. A config that gives an agent `may: [setup]` no
+  longer starts (areed145/relay#222).
 
 ### Added
 
