@@ -51,3 +51,13 @@ triggers:
     key: [data.alert_id]
     title: "{data[summary]}"
     priority: {field: data.priority, map: {urgent: urgent, high: high, normal: normal, low: low}}
+  # A site gone quiet is an alarm of its own (a comm-fail alarm): Relay's hub says so when the site's heartbeats stop,
+  # and says so again when they are back, which closes the case.
+  - name: quiet-sites
+    open: "relay.*.site.quiet"
+    close: "relay.*.site.back"
+    process: alarm
+    triage: true
+    key: [data.site]
+    title: "{data[site]} went quiet"
+    priority: high
