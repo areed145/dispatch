@@ -38,6 +38,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The scope page names Pocket ID as the shared sign-in at home, not Authentik or Keycloak (relay#35).
 - Older stores gain the `triage` and `accepted` columns on start.
 
 ### Fixed
