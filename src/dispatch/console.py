@@ -77,6 +77,19 @@ def banner(width: int = 100) -> Group:
     return Group(head, Text(""), says, words)
 
 
+# Control characters, apart from tab and newline: in a terminal they are commands, and other people's text has none to give.
+CONTROL = dict.fromkeys([*range(9), 11, 12, *range(13, 32), *range(127, 160)])
+
+
+def clean(v: Any) -> Any:
+    """What an API answered, with the control characters taken out of its text."""
+    if isinstance(v, str):
+        return v.translate(CONTROL)
+    if isinstance(v, list):
+        return [clean(x) for x in v]
+    return {clean(k): clean(x) for k, x in v.items()} if isinstance(v, dict) else v
+
+
 # -- reading a Dispatch --
 class Unreachable(Exception):
     """Dispatch didn't answer, or not as it should; the message is for the reader."""
@@ -101,7 +114,7 @@ class Server:
             raise Unreachable(f"no answer from {self.url}: {type(e).__name__}") from e
         self._check(r, r.text)
         try:
-            return r.json()
+            return clean(r.json())
         except ValueError as e:
             raise Unreachable(f"{self.url} answered with something that isn't Dispatch's") from e
 
@@ -119,9 +132,11 @@ class Server:
         if r.is_error:
             kind = Refused if r.status_code in (400, 403, 404, 409, 422) else Unreachable
             try:
-                detail = json.loads(body)["detail"]
+                detail = clean(json.loads(body)["detail"])
+                if isinstance(detail, list):  # what a request got wrong, a line each
+                    detail = "; ".join(str(e["msg"]) for e in detail)
             except (ValueError, KeyError, TypeError):
-                detail = body[:200]
+                detail = clean(body[:200])
             raise kind(detail if isinstance(detail, str) and detail else f"{r.status_code}: {detail or r.reason_phrase}")
 
     async def close(self) -> None:

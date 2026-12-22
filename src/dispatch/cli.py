@@ -22,7 +22,7 @@ def _console(cfg: Config, a: argparse.Namespace) -> None:
         sys.exit(f"dispatch: no tab {a.tab!r}: one of {', '.join(TABS)}")
     url = a.url or os.environ.get("DISPATCH_URL") or f"http://127.0.0.1:{cfg.http.port}"
     person = a.person or os.environ.get("DISPATCH_PERSON")
-    app = DispatchConsole(Server(url, cfg.http.token), person=person, tab=a.tab,
+    app = DispatchConsole(Server(url, cfg.http.token), person=person, tab=a.tab, read_only=a.read_only,
                           splash=not a.no_splash and "NO_COLOR" not in os.environ)  # fmt: skip
     app.run()
     sys.exit(app.return_code or 0)
@@ -104,6 +104,7 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--url", help="the Dispatch to open (default $DISPATCH_URL, else this machine's)")
     c.add_argument("--person", help="who you are, when the token doesn't say (default $DISPATCH_PERSON)")
     c.add_argument("--tab", default="home", help="the tab to open on, such as work or triage")
+    c.add_argument("--read-only", action="store_true", help="only show things: offer no actions")
     c.add_argument("--no-splash", action="store_true", help="skip the banner")
     sub = p.add_subparsers(dest="cmd")
     s = sub.add_parser("serve", help="run the API, the terminal console, the web page and the triggers")

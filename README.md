@@ -74,7 +74,7 @@ To join Relay, set `relay.enabled: true` (or `DISPATCH_NATS_URL`), and register 
 
 - **Tutorials:** [Getting started](docs/tutorials/index.md)
 - **How-to guides:** [Run at home](docs/how-to/run-at-home.md) · [Start cases from events](docs/how-to/start-cases-from-events.md) · [Add a process type](docs/how-to/add-a-process-type.md) · [Connect an agent](docs/how-to/connect-an-agent.md)
-- **Reference:** [Configuration](docs/reference/configuration.md) · [HTTP API](docs/reference/api.md) · [MCP server](docs/reference/mcp.md) · [Events on Relay](docs/reference/events.md)
+- **Reference:** [Console](docs/reference/console.md) · [Command line](docs/reference/cli.md) · [Configuration](docs/reference/configuration.md) · [HTTP API](docs/reference/api.md) · [MCP server](docs/reference/mcp.md) · [Events on Relay](docs/reference/events.md)
 - **Explanation:** [Principle and scope](docs/explanation/scope.md) · [Cases and tasks](docs/explanation/cases.md) · [Processes](docs/explanation/processes.md) · [Triggers](docs/explanation/triggers.md)
 - **Project:** [Plan](docs/project/plan.md) · [Roadmap](docs/project/roadmap.md) · [Gaps](docs/project/gaps.md)
 

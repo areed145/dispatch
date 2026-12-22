@@ -12,6 +12,7 @@ this machine's port in the config), with `DISPATCH_TOKEN` as its token. It needs
 |---|---|
 | `--person kate` | Who you are, when the token doesn't say (default `$DISPATCH_PERSON`) |
 | `--tab triage` | Open on that tab: `home`, `work`, `triage`, `cases`, `handovers`, `queues`, `on_call` or `processes` |
+| `--read-only` | Only show things: offer no actions |
 | `--no-splash` | Skip the banner |
 
 | Command | Does |

@@ -120,7 +120,7 @@ TRIAGE = (
 CASE = (
     *TRIAGE,
     Action("p", "priority", "priority", "Change this case's priority?", "/cases/{id}", "actor",
-           (Field("priority", "low, normal, high or urgent", True),), "PATCH"),
+           (Field("priority", "low, normal, high or urgent", True),), "PATCH", lambda got: {"priority": got["priority"].lower()}),
     Action("e", "close", "close", "Close this case?", "/cases/{id}", "actor", (Field("close", "how it ended", True),), "PATCH"),
 )  # fmt: skip
 TASK = (
@@ -195,7 +195,7 @@ LISTS: dict[str, List] = {
         ("by", "person", "role", "state", "offered", "due"),
         ("by", "person", "state"),
         "id",
-        "no handovers yet: o offers yours",
+        "no handovers yet",
         actions=HANDOVER,
         detail=C.handover_view,
     ),
@@ -362,10 +362,10 @@ class Rows(DataTable[Any]):
         return rows[self.cursor_row].key.value if 0 <= self.cursor_row < len(rows) else None
 
 
-def pane_for(title: str, tid: str) -> TabPane:
+def pane_for(title: str, tid: str, read_only: bool) -> TabPane:
     """A list's tab: its table over the highlighted row in full. Its actions are keys in both, and come first in the
     footer, because a phone's footer shows only a few."""
-    keys = [Binding(a.key, f"app.act('{a.name}')", a.says) for a in LISTS[tid].actions]
+    keys = [Binding(a.key, f"app.act('{a.name}')", a.says) for a in LISTS[tid].actions if not read_only]
     keys += [Binding("slash", "app.filter", "filter"), Binding("escape", "app.unfilter", "clear", show=False)]
     kind: type[TabPane] = type("ListPane", (TabPane,), {"BINDINGS": keys})
     table = Rows(id=f"{tid}-rows", cursor_type="row", cursor_foreground_priority="renderable")
@@ -404,7 +404,8 @@ class DispatchConsole(App[None]):
     ]
 
     def __init__(
-        self, server: Server, *, person: str | None = None, tab: str = HOME, splash: bool = True, refresh: float = 5.0
+        self, server: Server, *, person: str | None = None, tab: str = HOME, splash: bool = True, read_only: bool = False,
+        refresh: float = 5.0
     ) -> None:
         super().__init__()
         self.register_theme(THEME)
@@ -413,6 +414,7 @@ class DispatchConsole(App[None]):
         self.person = person
         self.first_tab = tab
         self.splash = splash
+        self.read_only = read_only
         self.every = refresh
         self.where = server.url
         self.info: Row = {}
@@ -429,7 +431,7 @@ class DispatchConsole(App[None]):
                 with VerticalScroll(classes="page", id="home-page"):
                     yield Static(C.dim("asking Dispatch"), id="home-view")
             for i, (tid, spec) in enumerate(LISTS.items(), 2):
-                yield pane_for(f"{i} {spec.label}", tid)
+                yield pane_for(f"{i} {spec.label}", tid, self.read_only)
         yield Input(id="filter", placeholder="words to look for")
         yield Static(id="status")
         yield Footer(show_command_palette=False)
@@ -502,7 +504,7 @@ class DispatchConsole(App[None]):
         """Who is at the console: whoever the token says, else whoever it was opened as."""
         info, me = await asyncio.gather(self.server.get("/api/info"), self.server.get("/api/me"))
         self.person = me["name"] or self.person
-        self.where = self.sub_title = f"{info['site']} · {self.person or 'nobody'}"
+        self.where = self.sub_title = f"{info['site']} · {self.person or 'nobody'}" + (" (read only)" if self.read_only else "")
         self.info = info
 
     async def _list(self, tid: str) -> list[Row]:
@@ -601,7 +603,7 @@ class DispatchConsole(App[None]):
         """Ask before sending: which row, and what Dispatch needs to know."""
         tid = self.tab
         action = next((a for a in LISTS[tid].actions if a.name == name), None) if tid in LISTS else None
-        if action is None:
+        if action is None or self.read_only:
             return
         if not self.person:
             return self.notify("say who you are first: dispatch --person NAME", severity="warning")
@@ -704,19 +706,30 @@ def _form(task: Row) -> list[Field]:
     form = task.get("form") or {}
     needed = form.get("required") or []
     out = []
-    for name, p in (form.get("properties") or {}).items():
+    for name, p in _properties(task).items():
         choices = " or ".join(map(str, p.get("enum") or []))
         out.append(Field(name, str(p.get("description") or p.get("title") or choices or p.get("type") or ""), name in needed))
     return out
 
 
+def _properties(task: Row) -> dict[str, Row]:
+    """A form's fields by name, each with its schema. A schema can be just ``true``: anything goes."""
+    properties = (task.get("form") or {}).get("properties") or {}
+    return {name: p if isinstance(p, dict) else {} for name, p in properties.items()}
+
+
 def _typed(task: Row, got: dict[str, str]) -> Row:
     """What was typed, as the types the form's schema names. What doesn't fit goes as it is: Dispatch says what's wrong."""
-    properties = (task.get("form") or {}).get("properties") or {}
+    properties = _properties(task)
     out: Row = {}
     for k, v in got.items():
         out[k] = v
-        if properties.get(k, {}).get("type") in ("number", "integer", "boolean", "array", "object"):
+        schema = properties.get(k, {})
+        choices = {str(c): c for c in schema.get("enum") or []}
+        types = schema.get("type") or "string"
+        if v in choices:
+            out[k] = choices[v]
+        elif "string" not in types:  # one type's name, or a list of them
             with contextlib.suppress(ValueError):
                 out[k] = json.loads(v.lower() if v.lower() in ("true", "false") else v, parse_constant=_no_constant)
     return out

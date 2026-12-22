@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from dispatch.app import create_app
 from dispatch.bus import MemoryBus
+from dispatch.config import load_config
 from dispatch.db import Database
 from dispatch.service import DispatchService
 
@@ -86,8 +87,12 @@ def test_the_terminal_console_can_be_off_open_or_signed_in(monkeypatch: pytest.M
 
     assert served(token="t") and mounted[-1]["sign_in"] and "--person" not in mounted[-1]["command"]
     assert served(token="t", console_sign_in=False, console_person="adam") and not mounted[-1]["sign_in"]
-    assert mounted[-1]["command"][-2:] == ["--person", "adam"] and mounted[-1]["env"] == {"DISPATCH_TOKEN": "t"}
+    assert mounted[-1]["command"][-3:] == ["--person", "adam", "--read-only"] and mounted[-1]["env"] == {"DISPATCH_TOKEN": "t"}
     assert "t" not in mounted[-1]["command"]
+    assert served(token="t", console_sign_in=False, console_person="adam", console_act=True)
+    assert mounted[-1]["command"][-1] == "adam"
     assert not served(console=False)
     assert not served(callers=[{"name": "agent:seer", "token": "s"}])  # nothing for it to read with
-    assert len(mounted) == 2
+    assert len(mounted) == 3
+    monkeypatch.setenv("DISPATCH_CONSOLE_SIGN_IN", "")
+    assert load_config().http.console_sign_in

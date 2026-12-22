@@ -14,6 +14,7 @@ http:
   console: true                     # serve the terminal console at /; when false, / is the web page
   console_sign_in: true             # a browser gives the token once to open it; DISPATCH_CONSOLE_SIGN_IN
   console_person: adam              # who it works as; DISPATCH_CONSOLE_PERSON. Without one it only shows things
+  console_act: false                # whether a console without a sign-in may change things, as console_person
   consoles: 8                       # how many can be open at once, about 80 MB each
   callers:                          # services and agents, each with its own token
     - {name: "agent:seer", token: "${SEER_DISPATCH_TOKEN}"}

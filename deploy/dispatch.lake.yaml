@@ -11,8 +11,9 @@ relay: {enabled: true}
 http:
   port: 8100
   # token: from DISPATCH_TOKEN, for the web page and the API
-  console_sign_in: false   # the terminal console at / is on the LAN and tailnet only, and works as console_person
-  console_person: adam
+  console_sign_in: false   # the terminal console at / is on the LAN and tailnet only, and only shows things
+  console_person: adam     # whose work it shows
+  # console_act: true      # lets whoever opens it accept, close, claim, complete and hand over as console_person
   consoles: 5              # open at once, about 80 MB each
 
 roles:
