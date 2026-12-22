@@ -104,9 +104,9 @@ kinds:
     description: What a site added to Dispatch was taken away
     versions: {1: *setup}
   - kind: work.recipient.changed
-    description: A person said who hears about the events that fit a recipient rule
+    description: A person said who hears about one alarm
     versions:
-      1: &recipient {type: object, required: [name, by, trigger, to, quiet], properties: {name: {type: string}, by: {type: string}, trigger: {type: string}, to: {type: string}, quiet: {type: boolean}}}
+      1: &recipient {type: object, required: [alarm, by, trigger, to, quiet], properties: {alarm: {type: string}, by: {type: string}, trigger: {type: string}, to: {type: string}, quiet: {type: boolean}}}
   - kind: work.recipient.removed
     description: A recipient rule was taken away, so the trigger and its process say who hears again
     versions: {1: *recipient}

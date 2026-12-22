@@ -110,18 +110,26 @@ screen wants to say who hears about that one, without editing the site's setup. 
 
 ```bash
 curl -X PUT http://dispatch:8093/api/recipients/front-door-open -H "Authorization: Bearer $DISPATCH_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"trigger": "sigint-alarms", "when": {"data.record": "front-door-open"}, "to": "owner"}'
+  -H "Content-Type: application/json" -d '{"trigger": "sigint-alarms", "to": "owner"}'
 ```
+
+The path names the alarm by its record in Sigint, which the trigger finds in `data.record` (set `record` on the trigger if
+yours is elsewhere).
 
 - **It belongs to a trigger, so there is one case.** The trigger still opens the case, joins a knock-on to its root and
   clears it. A second trigger for the same alarm would open a second case.
 - **Only the first step moves**, to the queue of the role in `to`. Whoever holds that role is paged, by its escalation if it
   has one. The later steps go where the process says.
-- **`quiet: true` opens no case.** Whoever holds the role gets one page without a sound.
-- **A rule wins over the trigger's `when`.** An alert the trigger leaves out is heard when a rule names it.
-- **A rule nobody would hear is refused**, such as one to a role that nobody holds.
+- **`quiet: true` opens no case.** Whoever holds the role gets one page without a sound. Like every quiet page, it isn't sent
+  when it is more than 10 minutes old, such as after an outage.
+- **A rule wins over the trigger's `when`.** An alert the trigger leaves out is heard when it has a rule.
+- **A rule nobody would hear is refused**, such as one to a role that nobody holds. If a later setup takes the role away, the
+  setup's `warnings` and `/healthz` say so, and the alarm opens a case where the process says.
 - **A change names the version it changes** (`?version=2`), and is refused when someone changed it first.
-- **Rules are kept beside the setups.** Sending a site's setup again leaves them.
+- **Rules are kept beside the setups.** Sending a site's setup again leaves them. So does taking the alarm away in Sigint:
+  take its rule away too, or the next alarm with that id goes to the same people.
+
+Give the trigger `key: [data.alert_id]`. With the default key, a second alarm about the same thing is counted on the case that
+is open, and its rule's role isn't told.
 
 A page rule of a setup or the config file that matches the same event still sends its own page.

@@ -36,7 +36,7 @@ NODE: dict[str, Any] = {
 
 
 def rule(**kw: Any) -> RecipientRule:
-    given = {"trigger": "sigint-alarms", "when": {"data.record": "front-door"}, "to": "owner"}
+    given = {"trigger": "sigint-alarms", "to": "owner"}
     return RecipientRule.model_validate(given | kw)
 
 
@@ -120,25 +120,34 @@ async def test_a_stale_change_is_refused_and_the_same_one_again_is_not() -> None
     await svc.remove_recipient("front-door", "adam", version=2)
     with pytest.raises(WorkError, match="isn't there"):
         await svc.set_recipient("front-door", rule(), "adam", version=2)
+    assert (await svc.set_recipient("front-door", rule(), "sam")).version == 4  # not one that someone may still hold
     await svc.outbox.flush()
     bus: Any = svc.bus
     told = [(e.kind, e.data["by"]) for e in bus.published if ".recipient." in e.kind]
-    assert told == [("work.recipient.changed", "adam"), ("work.recipient.changed", "sam"), ("work.recipient.removed", "adam")]
+    assert told == [
+        ("work.recipient.changed", "adam"),
+        ("work.recipient.changed", "sam"),
+        ("work.recipient.removed", "adam"),
+        ("work.recipient.changed", "sam"),
+    ]
 
 
-async def test_a_rule_that_reaches_nobody_or_repeats_another_is_refused() -> None:
+async def test_a_rule_that_reaches_nobody_is_refused() -> None:
     svc = await node()
     for bad in (rule(to="nobody"), rule(trigger="gone")):
         with pytest.raises(ValueError):
             await svc.set_recipient("front-door", bad, "adam")
     with pytest.raises(ValueError):
         await svc.set_recipient("Front Door", rule(), "adam")
-    for given in ({"to": "agent:seer"}, {"to": ""}, {"when": {}}, {"too": "ops"}):
+    for given in ({"to": "agent:seer"}, {"to": ""}, {"too": "ops"}):
         with pytest.raises(ValueError):
             rule(**given)
-    await svc.set_recipient("front-door", rule(), "adam")
-    with pytest.raises(WorkError, match="'front-door' already says"):
-        await svc.set_recipient("other", rule(to="ops"), "adam")
+    late = await node(paging={"escalation": {"owner": [{"to": "backup"}], "ops": [{"to": "ops", "after": "15m"}]}})
+    with pytest.raises(ValueError, match="nobody holds 'backup'"):  # whom its escalation pages
+        await late.set_recipient("front-door", rule(), "adam")
+    with pytest.raises(ValueError, match="isn't sent that late"):
+        await late.set_recipient("front-door", rule(to="ops", quiet=True), "adam")
+    await late.set_recipient("front-door", rule(to="ops"), "adam")
     unpaged = await node(paging=None)
     with pytest.raises(ValueError, match="pages nobody"):
         await unpaged.set_recipient("front-door", rule(quiet=True), "adam")
@@ -154,7 +163,31 @@ async def test_a_check_changes_nothing_and_a_sites_setup_leaves_the_rules() -> N
     await svc.set_up("hewie", setup(paging={}, roles={}), "service:onboard")
     await svc.take_down("hewie", "service:onboard")
     again = await node(db)  # after a restart too
-    assert [(r.name, r.version, r.by) for r in again.recipients.all()] == [("front-door", 1, "adam")]
+    assert [(r.alarm, r.version, r.by) for r in again.recipients.all()] == [("front-door", 1, "adam")]
+
+
+@pytest.mark.parametrize("quiet", [True, False])
+async def test_an_alarm_is_heard_though_its_rule_reaches_nobody_any_more(quiet: bool) -> None:
+    db = Database("memory")
+    svc = await node(db, roles={"adam": ["on-call"]})
+    owner = {"roles": {"sam": ["owner"]}, "paging": {}, "processes": {}, "triggers": []}
+    await svc.set_up("hewie", setup(**owner), "service:onboard")
+    await svc.set_recipient("front-door", rule(quiet=quiet), "adam")
+    assert svc.health()["ok"]
+    plan = await svc.set_up("hewie", setup(**owner | {"roles": {}}), "service:onboard")
+    assert ["'front-door'" in w and "nobody holds 'owner'" in w for w in plan.warnings] == [True]
+    assert not svc.health()["ok"] and "front-door" in svc.health()["detail"]
+    await deliver(svc, went_off("a-1", **{"class": "alert"}))  # which the trigger alone would leave out
+    [case] = svc.cases()
+    assert [(p["case_id"], p["to"]) for p in await pages(svc)] == [(case.id, ["adam"])]
+
+
+async def test_a_quiet_rule_opens_a_case_once_the_node_pages_nobody() -> None:
+    db = Database("memory")
+    await (await node(db)).set_recipient("front-door", rule(quiet=True), "adam")
+    svc = await node(db, paging=None)
+    await deliver(svc, went_off("a-1"))
+    assert len(svc.cases()) == 1
 
 
 def test_the_routes() -> None:
@@ -169,7 +202,7 @@ def test_the_routes() -> None:
     assert c.put(url, json=body, headers={"Authorization": "Bearer s33r"}).status_code == 403
     c.headers["Authorization"] = "Bearer c0nn"
     assert c.put(f"{url}?dry_run=true", json=body).json()["changed"] and c.get("/api/recipients").json() == []
-    assert c.put(url, json=body).json() == {"name": "front-door", "changed": True, "version": 1, "warnings": []}
+    assert c.put(url, json=body).json() == {"alarm": "front-door", "changed": True, "version": 1, "warnings": []}
     assert c.get(url).json()["rule"] == body and len(c.get("/api/recipients").json()) == 1
     assert c.put(url, json=body | {"quiet": True}).status_code == 409
     assert c.put(f"{url}?version=1", json=body | {"to": "nobody"}).status_code == 422

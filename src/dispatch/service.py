@@ -26,12 +26,12 @@ from .helm import Helm
 from .lattice import Lattice
 from .models import ActorKind, Case, CaseState, Priority, Step, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
-from .paging import PageRule, Paging
+from .paging import NEWS, Level, PageRule, Paging
 from .processes import NextSteps, Processes
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
 from .settings import TOKEN, parse_duration
 from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warnings
-from .triggers import Group, RuleTrigger, Trigger, covering, fits
+from .triggers import Group, RuleTrigger, Trigger, covering
 
 log = logging.getLogger("dispatch.service")
 
@@ -383,7 +383,7 @@ class DispatchService:
             body = loads(dumps(setup.stored()))
             changed = body != next((r["body"] for r in rows if r["site"] == site), None)
             plan = Plan(site=site, changed=changed, names=setup.names())
-            plan.warnings = warnings(run, setup, lambda role: self._held(run.cfg, role))
+            plan.warnings = warnings(run, setup, lambda role: self._held(run.cfg, role)) + self._lost_rules(run)
             if dry_run:
                 return plan
             if changed:
@@ -413,72 +413,82 @@ class DispatchService:
             return gone
 
     # -- who hears about one alarm ---------------------------------------------------------------------------
-    def recipient(self, name: str) -> StoredRecipient:
+    def recipient(self, alarm: str) -> StoredRecipient:
         for r in self.recipients.all():
-            if r.name == name:
+            if r.alarm == alarm:
                 return r
-        raise LookupError(f"no recipient rule {name!r}")
+        raise LookupError(f"no recipient rule for {alarm!r}")
 
-    def recipient_for(self, trigger: str, env: Envelope) -> StoredRecipient | None:
-        """The oldest rule of a trigger that an event fits."""
-        return next((r for r in self.recipients.all() if r.rule.trigger == trigger and fits(env, r.rule.when)), None)
+    def recipient_for(self, trigger: str, alarm: Any) -> StoredRecipient | None:
+        """What a person said about an alarm that a trigger hears."""
+        return next((r for r in self.recipients.all() if (r.rule.trigger, r.alarm) == (trigger, alarm)), None)
+
+    def unheard_rule(self, rule: RecipientRule, run: Running | None = None) -> str | None:
+        """Why nobody would hear by a rule, or None when someone would. People who sign in may hold a role that this
+        node can't list, so then a role is taken at its word."""
+        cfg, triggers = (run.cfg, run.triggers) if run else (self.cfg, self.triggers)
+        if not isinstance(next((t for t in triggers if t.name == rule.trigger), None), RuleTrigger):
+            return f"there is no trigger {rule.trigger!r} that opens cases by a rule"
+        if cfg.paging is None:
+            return "this node pages nobody: give its config file a paging section first" if rule.quiet else None
+        levels = cfg.paging.escalation.get(rule.to) or [Level(to=rule.to)]
+        if rule.quiet:
+            levels = levels[:1]  # it isn't an escalation: only the first is told
+            if parse_duration(levels[0].after) >= NEWS:
+                return f"{rule.to!r} is first paged after {levels[0].after}, and a quiet page isn't sent that late"
+        if cfg.sign_in is None and not any(self._held(cfg, x.to) for x in levels):
+            return f"nobody holds {' or '.join(dict.fromkeys(repr(x.to) for x in levels))}"
+        return None
+
+    def _lost_rules(self, run: Running | None = None) -> list[str]:
+        """The rules that reach nobody now, and why: their alarms go where the trigger's process says."""
+        whys = [(r.alarm, self.unheard_rule(r.rule, run)) for r in self.recipients.all()]
+        return [f"nobody hears of {alarm!r} by its recipient rule: {why}" for alarm, why in whys if why]
 
     async def set_recipient(
-        self, name: str, rule: RecipientRule, by: str, *, version: int | None = None, dry_run: bool = False
+        self, alarm: str, rule: RecipientRule, by: str, *, version: int | None = None, dry_run: bool = False
     ) -> RecipientPlan:
-        """Say who hears about the events that fit a rule: a new one, or a change to ``version`` of it. The same one again
-        changes nothing. ``dry_run`` only checks it."""
-        if not TOKEN.match(name):
-            raise ValueError(f"recipient rule {name!r} must be lowercase letters, digits, '-' or '_'")
+        """Say who hears about an alarm: a new rule, or a change to ``version`` of it. The same one again changes nothing.
+        ``dry_run`` only checks it."""
+        if not TOKEN.match(alarm):
+            raise ValueError(f"alarm {alarm!r} must be lowercase letters, digits, '-' or '_'")
         async with self._setting_up:
-            others = self.recipients.all()
-            old = next((r for r in others if r.name == name), None)
+            old = next((r for r in self.recipients.all() if r.alarm == alarm), None)
             changed = old is None or old.rule != rule
             if changed:
-                self._current(name, old, version)
-            if not isinstance(next((t for t in self.triggers if t.name == rule.trigger), None), RuleTrigger):
-                have = sorted(t.name for t in self.triggers if isinstance(t, RuleTrigger))
-                raise ValueError(f"no trigger {rule.trigger!r} that opens cases by a rule (have: {have})")
-            same = [r.name for r in others if r.name != name and (r.rule.trigger, r.rule.when) == (rule.trigger, rule.when)]
-            if same:
-                raise WorkError(f"recipient rule {same[0]!r} already says who hears about that")
-            if self.paging is None and rule.quiet:
-                raise ValueError(
-                    "this node pages nobody, so nobody would hear of it: give its config file a paging section first"
-                )
-            plan = RecipientPlan(name=name, changed=changed, version=old.version if old else None)
+                self._current(alarm, old, version)
+            if why := self.unheard_rule(rule):
+                raise ValueError(f"nobody would hear of it: {why}")
+            plan = RecipientPlan(alarm=alarm, changed=changed, version=old.version if old else None)
             if not self._held(self.cfg, rule.to):
-                if self.cfg.sign_in is None:
-                    raise ValueError(f"nobody holds {rule.to!r}, so nobody would hear of it")
                 plan.warnings.append(f"no one here is known to hold {rule.to!r}: it is up to who signs in with it")
             if self.paging is None:
                 plan.warnings.append("this node pages nobody: the case waits in the queue")
             if dry_run or not changed:
                 return plan
-            plan.version = old.version + 1 if old else 1
             with self.db.transaction():
-                self.recipients.put(name, rule, plan.version, by)
-                self._recipient_event("changed", name, rule, by)
+                plan.version = self.recipients.put(alarm, rule, by)
+                self._recipient_event("changed", alarm, rule, by)
             return plan
 
-    async def remove_recipient(self, name: str, by: str, *, version: int) -> StoredRecipient:
+    async def remove_recipient(self, alarm: str, by: str, *, version: int) -> StoredRecipient:
         """Take ``version`` of a rule away: its trigger and process say who hears from then on."""
         async with self._setting_up:
-            old = self.recipient(name)
-            self._current(name, old, version)
+            old = self.recipient(alarm)
+            self._current(alarm, old, version)
             with self.db.transaction():
-                self.recipients.remove(name)
-                self._recipient_event("removed", name, old.rule, by)
+                self.recipients.put(alarm, None, by)
+                self._recipient_event("removed", alarm, old.rule, by)
             return old
 
-    def _recipient_event(self, what: str, name: str, rule: RecipientRule, by: str) -> None:
-        data = {"name": name, "by": by, "trigger": rule.trigger, "to": rule.to, "quiet": rule.quiet}
-        self.outbox.record(f"recipient.{what}", f"recipient:{name}", data, actor=by)
+    def _recipient_event(self, what: str, alarm: str, rule: RecipientRule, by: str) -> None:
+        data = {"alarm": alarm, "by": by, "trigger": rule.trigger, "to": rule.to, "quiet": rule.quiet}
+        self.outbox.record(f"recipient.{what}", f"recipient:{alarm}", data, actor=by)
 
     @staticmethod
-    def _current(name: str, old: StoredRecipient | None, version: int | None) -> None:
+    def _current(alarm: str, old: StoredRecipient | None, version: int | None) -> None:
         """Refuse a change to anything but the version that is there, so nobody's change is lost unseen."""
-        what = f"recipient rule {name!r}"
+        what = f"the recipient rule for {alarm!r}"
         if old is None and version is not None:
             raise WorkError(f"{what} isn't there any more")
         if old is not None and version is None:
@@ -486,14 +496,13 @@ class DispatchService:
         if old is not None and version != old.version:
             raise WorkError(f"{what} was changed since: it is at version {old.version}, not {version}")
 
-    def tell_quietly(self, name: str, rule: RecipientRule, title: str, env: Envelope) -> None:
-        """One page without a sound about an event that opens no case."""
-        if self.paging is None:
-            return
+    def tell_quietly(self, told: StoredRecipient, title: str, env: Envelope) -> None:
+        """One page without a sound about an alarm that opens no case."""
+        assert self.paging is not None
         words = title.replace("{", "{{").replace("}", "}}")  # already filled in
-        page = PageRule(name=name, match=str(env.subject), to=rule.to, quiet=True, title=words)
+        page = PageRule(name=told.alarm, match=str(env.subject), to=told.rule.to, quiet=True, title=words)
         with self.db.transaction():
-            self.paging.event(page, env, f"recipient:{name}")
+            self.paging.event(page, env, f"recipient:{told.alarm}")
         self.page()
 
     async def _put_to_work(self, run: Running) -> None:
@@ -576,6 +585,7 @@ class DispatchService:
         wrong = [f"{n} event{'s' if n > 1 else ''} refused before reaching Relay; see the log, fix it and restart"] if n else []
         wrong += [f"{site}'s setup is left out: {why}" for site, why in self.left_out.items()]
         wrong += [f"can't listen to {why}" for why in self.unheard.values()]
+        wrong += self._lost_rules()
         out: dict[str, Any] = {"ok": not wrong, "site": self.cfg.site, "relay": self.bus.connected}
         if wrong:
             out["detail"] = "; ".join(wrong)

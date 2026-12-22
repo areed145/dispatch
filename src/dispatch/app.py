@@ -215,30 +215,29 @@ def create_app(
     async def recipients(who: Reader) -> list[dict[str, Any]]:
         return [r.model_dump(mode="json") for r in svc.recipients.all()]
 
-    @app.get("/api/recipients/{name}", summary="One recipient rule, with the version to send back when changing it")
-    async def recipient(who: Reader, name: str) -> dict[str, Any]:
+    @app.get("/api/recipients/{alarm}", summary="One recipient rule, with the version to send back when changing it")
+    async def recipient(who: Reader, alarm: str) -> dict[str, Any]:
         async def go() -> dict[str, Any]:
-            return svc.recipient(name).model_dump(mode="json")
+            return svc.recipient(alarm).model_dump(mode="json")
 
         return await call(go)
 
-    @app.put("/api/recipients/{name}", summary="Say who hears about one alarm")
+    @app.put("/api/recipients/{alarm}", summary="Say who hears about one alarm")
     async def set_recipient(
-        who: Installer, name: str, body: RecipientRule, version: int | None = None, by: str | None = None, dry_run: bool = False
+        who: Installer, alarm: str, body: RecipientRule, version: int | None = None, by: str | None = None, dry_run: bool = False
     ) -> dict[str, Any]:
         """A new rule, or a change to the ``version`` of it you name. The same rule again changes nothing; ``dry_run``
-        only checks it. 409 when someone changed it since, or another rule covers the same events. 422 when nobody
-        would hear."""
+        only checks it. 409 when someone changed it since, 422 when nobody would hear."""
         try:
             named = who.named(by, "by", "api")
-            plan = await call(lambda: svc.set_recipient(name, body, named, version=version, dry_run=dry_run))
+            plan = await call(lambda: svc.set_recipient(alarm, body, named, version=version, dry_run=dry_run))
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
         return plan.model_dump(mode="json")
 
-    @app.delete("/api/recipients/{name}", summary="Take a recipient rule away")
-    async def remove_recipient(who: Installer, name: str, version: int, by: str | None = None) -> dict[str, Any]:
-        gone = await call(lambda: svc.remove_recipient(name, who.named(by, "by", "api"), version=version))
+    @app.delete("/api/recipients/{alarm}", summary="Take a recipient rule away")
+    async def remove_recipient(who: Installer, alarm: str, version: int, by: str | None = None) -> dict[str, Any]:
+        gone = await call(lambda: svc.remove_recipient(alarm, who.named(by, "by", "api"), version=version))
         return gone.model_dump(mode="json")
 
     @app.post("/cases", status_code=201)
