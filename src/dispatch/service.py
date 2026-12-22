@@ -894,7 +894,7 @@ class DispatchService:
 
     def _open_task(self, case: Case, step: Step, actor: str) -> Task:
         t = now()
-        assignee = step.person or (None if (step.role or step.agent) else case.data.get("assignee"))
+        assignee = step.person or (None if (step.role or step.agent) else case.data.get("assignee")) or None
         queue = step.role or (f"agent:{step.agent}" if step.agent else None) or case.data.get("queue") or self.cfg.default_queue
         due = t + parse_duration(step.sla) if step.sla else None
         respond = case.data.get(RESPOND)
@@ -1025,15 +1025,21 @@ class DispatchService:
             self.paging.answer(task.id, by)
 
     async def claim(self, task_id: str, person: str) -> Task:
+        """Take a step. One that waits for someone is theirs: another person can take it only once it is offered to
+        them on its own, or back in a queue. What comes with a whole handover is taken by accepting that."""
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
             if self.handovers.claimed(task_id, person):  # it was handed to them: claiming it accepts it
                 return self.task(task_id)
             if task.state is TaskState.CLAIMED and task.assignee != person:
                 raise WorkError(f"task {task_id} is claimed by {task.assignee}")
+            if task.assignee not in (None, person):
+                if task.offer and task.offer.person == person:  # with the rest of a shift, or claimed() had taken it
+                    raise WorkError(f"task {task_id} is offered to {person} in a handover: accept that instead")
+                raise WorkError(f"task {task_id} is assigned to {task.assignee}: it can be handed to {person} or to a queue")
             if not self.db.execute(  # only the first of two who claim it at once gets it
                 "UPDATE dispatch_tasks SET state = 'claimed', assignee = ?, updated = ? "
-                "WHERE id = ? AND (state = 'ready' OR (state = 'claimed' AND assignee = ?))",
+                "WHERE id = ? AND state IN ('ready', 'claimed') AND (assignee = ? OR (assignee IS NULL AND state = 'ready'))",
                 (person, iso(now()), task_id, person),
             ):
                 raise WorkError(f"someone else has just claimed or finished task {task_id}")
