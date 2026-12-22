@@ -52,3 +52,28 @@ kinds:
     description: A task ran past its SLA
     versions:
       1: {type: object, required: [case_id, task_id]}
+  - kind: work.task.marked
+    description: Something the task's holder should know was put on it, such as a command that wasn't approved in time
+    versions:
+      1: {type: object, required: [case_id, task_id, step, mark], properties: {case_id: {type: string}, task_id: {type: string}, step: {type: string}, mark: {type: string}}}
+  - kind: work.page.requested
+    description: Someone has to be told; to is already resolved to people, and the title and message are written
+    versions:
+      1: &page {type: object, required: [page_id, tag, to, title, message, reason, about, at, quiet, withdraw, final], properties: {page_id: {type: string}, tag: {type: string, description: "The same tag replaces the page already on the phone"}, to: {type: array, minItems: 1, items: {type: string}}, title: {type: string}, message: {type: string}, reason: {enum: [new, unanswered, overdue, cleared, event]}, about: {enum: [case, command, triage], description: "What a tap on it opens"}, at: {type: string, description: "When Dispatch decided it"}, quiet: {type: boolean}, withdraw: {type: boolean, description: "Take the page away instead of replacing it"}, final: {type: boolean, description: "The page is over: an earlier one not delivered yet needn't be"}, role: {type: string}, level: {type: integer}, count: {type: integer}, priority: {enum: [low, normal, high, urgent]}, case_id: {type: string}, task_id: {type: string}, command_id: {type: string}, cases: {type: array, items: {type: string}}}}
+  - kind: work.page.updated
+    description: An unanswered page says something new, such as more knock-ons; it replaces the first without a sound
+    versions: {1: *page}
+  - kind: work.page.cleared
+    description: The alarm cleared before anyone answered; a short note that replaces the page, or takes it away
+    versions: {1: *page}
+  - kind: work.page.unrouted
+    description: Nobody holds any role this page could go to
+    versions:
+      1: {type: object, required: [page_id, reason], properties: {page_id: {type: string}, queue: {type: string}, reason: {type: string}}}
+  - kind: work.rota.overridden
+    description: Someone was put on call for a role for a while, in place of its rota
+    versions:
+      1: &override {type: object, required: [override_id, role, person, by], properties: {override_id: {type: string}, role: {type: string}, person: {type: string}, starts: {type: string}, ends: {type: string}, by: {type: string}}}
+  - kind: work.rota.restored
+    description: An override was taken away, so the role goes back to its rota
+    versions: {1: *override}

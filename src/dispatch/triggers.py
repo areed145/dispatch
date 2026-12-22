@@ -151,6 +151,15 @@ def lookup(env: Envelope, path: str) -> Any:
     return root
 
 
+def fits(env: Envelope, when: dict[str, Any]) -> bool:
+    """Every ``when`` path equals the event's value (a list: any of them)."""
+    for path, want in when.items():
+        got = lookup(env, path)
+        if (got not in want) if isinstance(want, list) else (got != want):
+            return False
+    return True
+
+
 class _Safe(dict[str, Any]):
     def __missing__(self, key: str) -> str:
         return "?"
@@ -213,12 +222,7 @@ class RuleTrigger:
         return p.map.get(str(v), p.default)
 
     def wanted(self, env: Envelope) -> bool:
-        """Every ``when`` path equals the event's value (a list: any of them)."""
-        for path, want in self.cfg.when.items():
-            got = lookup(env, path)
-            if (got not in want) if isinstance(want, list) else (got != want):
-                return False
-        return True
+        return fits(env, self.cfg.when)
 
     def source(self, env: Envelope) -> dict[str, Any]:
         """What started the case, kept on it so a triage decision can be sent back to the source."""
@@ -228,6 +232,8 @@ class RuleTrigger:
             "id": env.id,
             "service": env.source.service,
             "site": env.source.site,
+            "time": env.time.isoformat(),
+            "sent": env.sent.isoformat() if env.sent else None,
         }
         if self.cfg.feedback:
             out["ref"] = lookup(env, self.cfg.feedback)

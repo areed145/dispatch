@@ -26,6 +26,12 @@ is stored once and causation can name it.
 | `work.task.created` | A step opened as a task, with the case's title and priority (so a pager can say what it is) |
 | `work.task.claimed`, `.released`, `.handed_off` | Who has it changed |
 | `work.task.completed` | Finished, with its result |
-| `work.task.escalated` | It ran past its SLA |
+| `work.task.escalated` | It ran past its SLA, with the case's `title`, its `step` and `priority`, and the `queue` or `assignee` that has it now |
+| `work.task.marked` | Something its holder should know was put on it (`mark`), such as a command that wasn't approved in time |
+| `work.page.requested` | Someone has to be told. `to` is people, already resolved from the rota, and `title` and `message` are written. Relay's `notify` bridge delivers it |
+| `work.page.updated` | An unanswered page says something new, such as more knock-ons (`quiet`) |
+| `work.page.cleared` | The alarm cleared before anyone answered (`quiet`, `final`; with `withdraw`, take the page away) |
+| `work.page.unrouted` | Nobody holds any role the page could go to |
+| `work.rota.overridden`, `.restored` | Someone was put on call for a while, or taken off again |
 
 Schemas for all of them are in `examples/kinds/work.yaml`; register them at the hub.

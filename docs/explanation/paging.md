@@ -1,0 +1,53 @@
+# On call and paging
+
+Dispatch decides who is told that work waits, when, in what words and in how many pages. Relay's `notify` bridge only
+delivers: it knows each person's phone and nothing else. Why the line is there is in
+[Relay's decision record 3](https://areed145.github.io/relay/explanation/decisions/0003-dispatch-pages/).
+
+## Who is on call
+
+`roles` says who may hold a role. A **rota** says who holds it now, by the site's clock: shifts, a rotation, or both.
+An **override** puts someone else on for a while, over `POST /api/on-call/overrides`. `GET /api/on-call` answers for
+every role: the people, why (`override`, `rota` or `role`), until when, and who is next.
+
+- A role with a rota belongs to whoever is on call: the role's queue is in their work, and nobody else's.
+- A role without a rota, or a time no shift covers, falls back to everyone who holds the role. A gap in a rota pages
+  too many people rather than nobody.
+- A timed shift stays with one person to its end. An all-day rotation passes on at the hour of its `since`, and keeps
+  that hour when the clocks change.
+
+## What pages
+
+| Reason | When | Who |
+|---|---|---|
+| `new` | A task waits in a queue that has an `escalation` | The first level's role |
+| `unanswered` | Nobody claimed, completed or triaged it within the next level's `after` | That level's role |
+| `overdue` | A task ran past its SLA | The queue it moved to, or the person who has it (once) |
+| `event` | Another piece's event a rule names, such as a command waiting for approval, or one that expired | The rule's `to`, or whoever has the case's open step |
+
+Dispatch looks up who holds the role as each page goes out, so a page at 05:59 and its next level at 06:04 reach two
+shifts. If nobody at all holds the roles left, it says so with `work.page.unrouted`.
+
+## One page per case
+
+- **Knock-ons** that join a case don't page. They update the page its root sent, without a sound: *with 24 knock-on
+  alarms*.
+- **A burst** of separate cases rings once. After a page, further ones to the same person for the same reason wait
+  until `batch` is over and go as one that counts them and opens the triage queue. A more urgent one doesn't wait.
+- **The next level** and an **overdue** page replace the page before them on a phone.
+- **A page about several cases** drops the ones someone took or that cleared, without a sound.
+
+## An alarm that clears first
+
+When an alarm clears and nobody has answered, the people paged get a short note, *Cleared: Freezer warm. At hewie,
+from 00:12 to 00:31*, which replaces the page without a sound. The same goes for an alarm that cleared before its page
+went out. With `cleared: drop`, a page that never left is not sent and one that did is taken off the phone. Someone who
+already accepted the case isn't told.
+
+News that arrives late, as when a site's link comes back with hours of alarms, waits for `settle` first, because its
+close may be right behind it. So does whatever came due while Dispatch was down.
+
+## What it doesn't do
+
+- After the last level, the page isn't repeated. The task's SLA is what moves it on.
+- Whether a phone received the page isn't known here. A page nobody answers climbs, whatever the reason.

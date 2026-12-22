@@ -1,0 +1,430 @@
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from relay import Envelope, Registry, Source
+
+from dispatch.bus import MemoryBus
+from dispatch.db import Database, now
+from dispatch.models import CaseState
+from dispatch.service import DispatchService
+
+from .conftest import config
+
+SIGINT = Source(service="sigint", site="hewie")
+HELM = Source(service="helm", site="lake")
+KINDS = Registry.from_paths([Path(__file__).parents[1] / "examples" / "kinds"])
+
+ALARM: dict[str, Any] = {
+    "close_on": ["cleared"],
+    "steps": [
+        {"name": "triage", "title": "Triage", "role": "on-call", "sla": "15m", "escalate_to": "owner"},
+        {"name": "respond", "title": "Respond", "sla": "1h"},
+    ],
+}
+RULE: dict[str, Any] = {
+    "name": "alarms",
+    "open": "sigint.*.alert.opened",
+    "close": "sigint.*.alert.closed",
+    "process": "alarm",
+    "key": ["data.alert_id"],
+    "feedback": "data.alert_id",
+    "group_by": "data.root_entity",
+    "triage": True,
+    "title": "{data[summary]}",
+    "priority": {"field": "data.priority", "map": {"urgent": "urgent", "high": "high"}},
+}
+PAGING: dict[str, Any] = {
+    "escalation": {"on-call": [{"to": "on-call"}, {"to": "on-call", "after": "5m"}, {"to": "owner", "after": "5m"}]},
+    "events": [
+        {
+            "name": "approvals",
+            "match": "control.*.command.requested",
+            "when": {"data.state": "pending"},
+            "answered_by": ["control.*.command.approved", "control.*.command.expired"],
+            "ref": "data.command_id",
+            "to": "owner",
+            "about": "command",
+            "title": "Approve {data[action]}",
+            "message": "{data[reason]}",
+        },
+        {
+            "name": "expired",
+            "match": "control.*.command.expired",
+            "ref": "data.command_id",
+            "title": "Not approved in time: {data[action]}",
+            "message": "{title}",
+            "mark": "{data[action]} was not approved in time",
+        },
+    ],
+}
+ROLES = {"adam": ["on-call"], "kate": ["on-call"], "sue": ["owner"]}
+ROTA = {"rotas": {"on-call": [{"people": ["adam"]}]}}
+
+
+async def _svc(paging: dict[str, Any] | None = None, **kw: Any) -> DispatchService:
+    raw: dict[str, Any] = {"processes": {"alarm": ALARM}, "triggers": [RULE], "roles": ROLES, "on_call": ROTA}
+    s = DispatchService(
+        config(**raw | {"paging": PAGING | (paging or {})} | kw), Database("memory"), MemoryBus("dispatch", "lake")
+    )
+    await s.connect()
+    return s
+
+
+def alert(kind: str, i: str, entity: str = "ent_BOILER", **data: Any) -> Envelope:
+    body = {"alert_id": i, "summary": f"Alarm {i}", **data}
+    return Envelope(source=SIGINT, kind=f"sigint.alert.{kind}", entities=[entity], data=body)
+
+
+def command(event: str, correlation: str | None, state: str = "pending", **data: Any) -> Envelope:
+    body = {"command_id": "cmd_1", "target": "ent_BOILER", "action": "boiler.reset", "state": state, **data}
+    return Envelope(source=HELM, kind=f"control.command.{event}", entities=["ent_BOILER"], correlation=correlation, data=body)
+
+
+async def deliver(s: DispatchService, *envs: Envelope) -> None:
+    for e in envs:
+        await s.bus.deliver(e)  # type: ignore[attr-defined]
+
+
+def pages(s: DispatchService) -> list[dict[str, Any]]:
+    """Every page Dispatch has asked for, each checked against its registered schema."""
+    rows = s.db.query("SELECT kind, data FROM dispatch_events WHERE kind LIKE 'work.page.%' ORDER BY seq")
+    out = []
+    for r in rows:
+        data = json.loads(r["data"])
+        KINDS.check(Envelope(source=Source(service="dispatch", site="lake"), kind=r["kind"], data=data))
+        out.append({"event": r["kind"].rsplit(".", 1)[-1], **data})
+    return out
+
+
+def after(**kw: float) -> Any:
+    return now() + timedelta(**kw)
+
+
+async def test_a_new_alarm_pages_whoever_is_on_call_and_says_what_it_is() -> None:
+    s = await _svc()
+    await deliver(s, alert("opened", "a-1", priority="high"))
+    [p] = pages(s)
+    [case] = s.cases()
+    assert p["to"] == ["adam"] and p["role"] == "on-call" and p["reason"] == "new"  # not kate, who holds the role but is off
+    assert p["title"] == "Alarm a-1" and p["message"].startswith("High at hewie since ") and p["priority"] == "high"
+    assert p["case_id"] == p["tag"] == case.id and not p["quiet"]
+    assert s.case_detail(case.id)["pages"][0]["paged"] == ["adam"]
+
+
+async def test_nobody_answers_so_it_climbs_the_levels_then_stops() -> None:
+    s = await _svc()
+    await deliver(s, alert("opened", "a-1"))
+    assert s.page(after(minutes=4)) == 0
+    s.page(after(minutes=5.1))
+    s.page(after(minutes=11))
+    s.page(after(hours=5))
+    assert [(p["to"], p["reason"], p["level"]) for p in pages(s)] == [
+        (["adam"], "new", 0),
+        (["adam"], "unanswered", 1),
+        (["sue"], "unanswered", 2),
+    ]
+    assert pages(s)[2]["title"] == "Unanswered: Alarm a-1"
+    assert len({p["tag"] for p in pages(s)}) == 1  # each replaces the one before it on a phone
+
+
+@pytest.mark.parametrize("how", ["claim", "accept", "decline", "complete"])
+async def test_an_answer_stops_it(how: str) -> None:
+    s = await _svc()
+    await deliver(s, alert("opened", "a-1"))
+    [case] = s.cases()
+    task = s.case_detail(case.id)["tasks"][0]["id"]
+    if how == "claim":
+        await s.claim(task, "adam")
+    elif how == "complete":
+        await s.complete(task, "adam")
+    else:
+        await getattr(s, how)(case.id, "adam")
+    s.page(after(hours=1))
+    assert len(pages(s)) == 1
+    assert s.case_detail(case.id)["pages"][0] | {"by": "adam", "state": "answered"} == s.case_detail(case.id)["pages"][0]
+
+
+async def test_a_burst_is_one_page_and_a_more_urgent_alarm_doesnt_wait() -> None:
+    s = await _svc()
+    await deliver(s, *(alert("opened", f"a-{i}", f"ent_{i}") for i in range(6)))
+    assert len(pages(s)) == 1
+    await deliver(s, alert("opened", "a-u", "ent_u", priority="urgent"))
+    assert [p["title"] for p in pages(s)] == ["Alarm a-0", "Alarm a-u"]
+    s.page(after(seconds=31))
+    burst = pages(s)[-1]
+    assert len(pages(s)) == 3 and burst["count"] == 5 and burst["about"] == "triage" and len(burst["cases"]) == 5
+    assert burst["title"] == "5 new cases at hewie" and burst["message"] == "Alarm a-1; Alarm a-2; Alarm a-3; and 2 more"
+
+
+async def test_knock_ons_update_the_roots_page_without_a_sound() -> None:
+    s = await _svc()
+    await deliver(s, alert("opened", "a-0", "ent_ROOT"))
+    await deliver(s, *(alert("opened", f"a-{i}", f"ent_{i}", root_entity="ent_ROOT") for i in range(1, 25)))
+    s.page(after(seconds=31))
+    s.page(after(seconds=62))
+    first, update = pages(s)
+    assert first["event"] == "requested" and update["event"] == "updated" and update["quiet"]
+    assert update["tag"] == first["tag"] and "with 24 knock-on alarms" in update["message"]
+
+
+async def test_an_alarm_that_cleared_before_its_page_went_out_is_a_quiet_note() -> None:
+    s = await _svc()
+    await deliver(s, alert("closed", "a-1"), alert("opened", "a-1"))  # after a backlog: over before it was heard of
+    [p] = pages(s)
+    assert p["event"] == "cleared" and p["quiet"] and not p["withdraw"] and p["to"] == ["adam"]
+    assert p["title"] == "Cleared: Alarm a-1" and p["message"].startswith("At hewie, from ")
+
+
+async def test_news_that_comes_late_waits_to_be_overtaken() -> None:
+    """The outage drill: hours of alarms cross a mended link at once, each open a moment before its close."""
+    s = await _svc()
+    late = alert("opened", "a-1").model_copy(update={"sent": now() - timedelta(hours=3), "time": now() - timedelta(hours=3)})
+    await deliver(s, late, alert("closed", "a-1"))
+    assert [p["event"] for p in pages(s)] == ["cleared"]
+    still = alert("opened", "a-2").model_copy(update={"sent": now() - timedelta(hours=3)})
+    await deliver(s, still)
+    assert len(pages(s)) == 1
+    s.page(after(seconds=11))
+    assert pages(s)[-1]["title"] == "Alarm a-2"
+
+
+async def test_the_note_can_be_turned_off() -> None:
+    s = await _svc({"cleared": "drop"})
+    await deliver(s, alert("closed", "a-1"), alert("opened", "a-1"))
+    assert pages(s) == []
+    await deliver(s, alert("opened", "a-2"), alert("closed", "a-2"))  # this one had gone out: take it off the phone
+    first, gone = pages(s)
+    assert gone["event"] == "cleared" and gone["withdraw"] and gone["tag"] == first["tag"]
+
+
+async def test_a_burst_that_cleared_unheard_is_one_note() -> None:
+    s = await _svc()
+    await deliver(s, *(alert("opened", f"a-{i}", f"ent_{i}") for i in range(4)))
+    await deliver(s, *(alert("closed", f"a-{i}", f"ent_{i}") for i in range(4)))
+    s.page(after(seconds=31))
+    s.page(after(seconds=62))
+    got = [(p["event"], p["count"]) for p in pages(s)]
+    assert got[0] == ("requested", 1) and all(e == "cleared" for e, _ in got[1:]) and sum(n for _, n in got[1:]) == 4
+    assert len(got) <= 4
+
+
+async def test_someone_working_a_case_isnt_told_it_cleared() -> None:
+    s = await _svc()
+    await deliver(s, alert("opened", "a-1"))
+    await s.accept(s.cases()[0].id, "adam")
+    await deliver(s, alert("closed", "a-1"))
+    assert s.cases()[0].state is CaseState.CLOSED and len(pages(s)) == 1
+
+
+async def test_a_missed_deadline_pages_someone_who_can_act_and_names_the_alarm() -> None:
+    s = await _svc()
+    await deliver(s, alert("opened", "a-1", summary="Edge lights dim"))
+    s.sweep(after(minutes=16))
+    late = pages(s)[-1]
+    assert late["to"] == ["sue"] and late["reason"] == "overdue" and late["title"] == "Overdue: Edge lights dim"
+    [esc] = s.db.query("SELECT data FROM dispatch_events WHERE kind = 'work.task.escalated'")
+    assert '"title": "Edge lights dim"' in esc["data"]
+    # a step someone holds, with nowhere to escalate to, goes to them, once
+    await s.accept(s.cases()[0].id, "adam")
+    s.sweep(after(hours=2))
+    s.page(after(hours=9))
+    assert pages(s)[-1]["to"] == ["adam"] and pages(s)[-1]["message"].startswith("Respond was due at ")
+    assert len([p for p in pages(s) if p["reason"] == "overdue"]) == 2
+
+
+async def test_escalations_batch_too() -> None:
+    s = await _svc()
+    await deliver(s, *(alert("opened", f"a-{i}", f"ent_{i}") for i in range(5)))
+    s.sweep(after(minutes=16))
+    [late] = [p for p in pages(s) if p["reason"] == "overdue"]
+    assert late["count"] == 5 and late["title"] == "5 overdue at hewie"
+
+
+async def test_a_command_pages_the_approver_until_answered() -> None:
+    s = await _svc()
+    await deliver(s, command("requested", None, reason="stuck"), command("requested", None, reason="stuck"))
+    [p] = pages(s)
+    assert p["to"] == ["sue"] and p["title"] == "Approve boiler.reset" and p["message"] == "stuck"
+    assert p["about"] == "command" and p["command_id"] == "cmd_1"
+    await deliver(s, command("requested", None, state="approved", command_id="cmd_2"))  # needs nobody
+    await deliver(s, command("approved", None, state="approved", by="sue"))
+    [row] = s.db.query("SELECT state, by FROM dispatch_pages")
+    assert (row["state"], row["by"]) == ("answered", "sue")
+
+
+async def test_an_expired_command_reaches_whoever_has_the_step_and_marks_it() -> None:
+    s = await _svc()
+    a = alert("opened", "a-1", summary="Glide slope")
+    await deliver(s, a)
+    [case] = s.cases()
+    await s.accept(case.id, "adam")
+    step = s.case_detail(case.id)["tasks"][1]
+    await s.handoff(step["id"], "adam", person="kate")
+    await deliver(s, command("requested", case.correlation), command("expired", case.correlation, state="expired"))
+    p = pages(s)[-1]
+    assert p["to"] == ["kate"] and p["title"] == "Not approved in time: boiler.reset" and p["message"] == "Glide slope"
+    assert p["case_id"] == case.id
+    assert s.task(step["id"]).mark == "boiler.reset was not approved in time"
+    kinds = [h["kind"] for h in s.case_detail(case.id)["history"]]
+    assert "work.task.marked" in kinds
+
+
+async def test_a_page_nobody_can_get_is_said_out_loud() -> None:
+    s = await _svc(roles={"adam": ["eng"]}, on_call={})
+    await deliver(s, alert("opened", "a-1"))
+    rows = s.db.query("SELECT kind FROM dispatch_events WHERE kind LIKE 'work.page.%'")
+    assert [r["kind"] for r in rows] == ["work.page.unrouted"]
+
+
+async def test_handing_a_task_back_to_the_queue_pages_again() -> None:
+    s = await _svc({"batch": "0s"})
+    await deliver(s, alert("opened", "a-1"))
+    task = s.case_detail(s.cases()[0].id)["tasks"][0]["id"]
+    await s.claim(task, "adam")
+    await s.release(task, "adam")
+    s.page(after(seconds=1))
+    assert [p["reason"] for p in pages(s)] == ["new", "new"]
+
+
+async def test_without_a_paging_section_nothing_pages() -> None:
+    s = DispatchService(config(), Database("memory"), MemoryBus("dispatch", "lake"))
+    await s.connect()
+    await deliver(s, alert("opened", "a-1", monitor="m"))
+    s.sweep(after(days=1))
+    assert s.db.query("SELECT kind FROM dispatch_events WHERE kind LIKE 'work.page.%'") == []
+
+
+@pytest.mark.parametrize("bad", [{"escalation": {"q": []}}, {"templates": {"nwe": {}}}, {"cleared": "maybe"}, {"batch": "soon"}])
+def test_a_bad_policy_is_refused(bad: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        config(paging=bad)
+
+
+async def test_one_page_that_fails_doesnt_stop_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = await _svc({"batch": "0s"})
+    assert s.paging
+    words = s.paging._words
+
+    def broken(r: dict[str, Any], at: Any) -> dict[str, Any]:
+        if s.case(r["case_id"]).title == "Alarm a-1":
+            raise LookupError("gone")
+        return words(r, at)
+
+    monkeypatch.setattr(s.paging, "_words", broken)
+    await deliver(s, alert("opened", "a-1", "ent_1"))
+    s.db.execute("UPDATE dispatch_pages SET queue = NULL, person = 'kate'")  # to someone else, so not in one page with a-2
+    await deliver(s, alert("opened", "a-2", "ent_2"))
+    assert [p["title"] for p in pages(s)] == ["Alarm a-2"]
+
+
+async def test_an_events_page_and_the_cases_own_are_two_pages() -> None:
+    rule = {"name": "holds", "match": "control.*.hold.placed", "to": "owner", "title": "Hold at {data[where][x]}"}
+    s = await _svc({"events": [rule]})
+    await deliver(s, alert("opened", "a-0", "ent_ROOT"))
+    [case] = s.cases()
+    hold = Envelope(source=HELM, kind="control.hold.placed", correlation=case.correlation, data={"hold_id": "h"})
+    await deliver(s, hold, alert("opened", "a-1", "ent_1", root_entity="ent_ROOT"))
+    s.page(after(seconds=31))
+    alarm, told, update = pages(s)
+    assert told["to"] == ["sue"] and told["title"] == "holds"  # the template didn't fit, so the rule's name
+    assert update["event"] == "updated" and update["count"] == 1 and update["tag"] == alarm["tag"] != told["tag"]
+
+
+async def test_the_same_thing_can_need_someone_again() -> None:
+    rule = {"name": "quiet", "match": "relay.*.site.quiet", "answered_by": ["relay.*.site.back"], "ref": "data.site"}
+    s = await _svc({"events": [rule | {"to": "owner", "title": "{data[site]} is quiet"}]})
+
+    def site(event: str) -> Envelope:
+        return Envelope(source=Source(service="relay", site="lake"), kind=f"relay.site.{event}", data={"site": "hewie"})
+
+    first = site("quiet")
+    await deliver(s, first, first, site("back"), first, site("quiet"))
+    assert [p["title"] for p in pages(s)] == ["hewie is quiet"] * 2
+
+
+async def test_a_backlog_of_commands_rings_nobody_for_one_already_approved() -> None:
+    s = await _svc()
+    sent = {"sent": now() - timedelta(hours=3)}
+    await deliver(s, command("requested", None).model_copy(update=sent), command("approved", None).model_copy(update=sent))
+    s.page(after(minutes=1))
+    assert pages(s) == []
+
+
+async def test_releasing_a_task_nobody_had_doesnt_page_twice() -> None:
+    s = await _svc()
+    await deliver(s, alert("opened", "a-1"))
+    await s.release(s.case_detail(s.cases()[0].id)["tasks"][0]["id"], "adam")
+    s.page(after(minutes=1))
+    assert len(pages(s)) == 1
+
+
+async def test_a_page_is_as_urgent_as_its_case_is_now() -> None:
+    s = await _svc()
+    await deliver(s, alert("opened", "a-0", "ent_0"), alert("opened", "a-1", "ent_ROOT"))
+    assert len(pages(s)) == 1
+    await deliver(s, alert("opened", "a-2", "ent_2", root_entity="ent_ROOT", priority="urgent"))
+    s.page(after(seconds=31))
+    assert pages(s)[-1]["title"] == "Alarm a-1" and pages(s)[-1]["priority"] == "urgent"
+
+
+async def _two_in_one_page() -> tuple[DispatchService, dict[str, str]]:
+    s = await _svc()
+    await deliver(s, *(alert("opened", f"a-{i}", f"ent_{i}") for i in range(3)))
+    s.page(after(seconds=31))
+    assert pages(s)[-1]["count"] == 2
+    return s, {c.title[-3:]: c.id for c in s.cases()}
+
+
+@pytest.mark.parametrize("how", ["cleared", "accepted"])
+async def test_a_page_about_several_cases_drops_the_ones_that_are_over(how: str) -> None:
+    s, cases = await _two_in_one_page()
+    both = pages(s)[-1]
+    if how == "cleared":
+        await deliver(s, alert("closed", "a-1", "ent_1"))
+    else:
+        await s.accept(cases["a-1"], "adam")
+    s.page(after(seconds=1))
+    left = pages(s)[-1]
+    assert left["event"] == "updated" and left["quiet"] and left["tag"] == both["tag"]
+    assert left["count"] == 1 and left["title"] == "Alarm a-2" and left["case_id"] == cases["a-2"]
+
+
+async def test_a_case_that_climbs_alone_doesnt_take_anothers_page_away() -> None:
+    s, cases = await _two_in_one_page()
+    both = pages(s)[-1]
+    s.db.execute("UPDATE dispatch_pages SET next_at = NULL WHERE case_id != ?", (cases["a-1"],))
+    s.page(after(minutes=6))
+    up, rest = pages(s)[-2:]
+    assert up["reason"] == "unanswered" and up["tag"] == cases["a-1"] != both["tag"]
+    assert rest["event"] == "updated" and rest["tag"] == both["tag"] and rest["title"] == "Alarm a-2"
+
+
+async def test_cases_paged_apart_that_climb_together_leave_no_old_page() -> None:
+    s = await _svc({"batch": "0s"})
+    await deliver(s, alert("opened", "a-1", "ent_1"), alert("opened", "a-2", "ent_2"))
+    s.page(after(minutes=6))
+    first, second, up, *gone = pages(s)
+    assert up["count"] == 2 and up["tag"] not in (first["tag"], second["tag"])
+    assert {p["tag"] for p in gone} == {first["tag"], second["tag"]} and all(p["withdraw"] and p["quiet"] for p in gone)
+
+
+async def test_after_a_restart_the_backlog_is_read_before_anyone_is_rung() -> None:
+    s = await _svc()
+    await deliver(s, alert("opened", "a-1"))
+    s.db.execute("UPDATE dispatch_pages SET next_at = ?", ((now() - timedelta(minutes=8)).isoformat(),))
+    again = DispatchService(s.cfg, s.db, MemoryBus("dispatch", "lake"))
+    again._catching_up = True  # as start() leaves it
+    assert again.page() == 0
+    await again.connect()
+    again._catching_up = False  # as the pager does once every consumer is subscribed
+    assert again.page() == 0
+    await deliver(again, alert("closed", "a-1"))
+    again.page(after(minutes=1))
+    assert [p["event"] for p in pages(again)] == ["requested", "cleared"]
+    await again.outbox.stop()

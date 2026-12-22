@@ -48,10 +48,12 @@ JSON Schema) accepts only a result that fits it.
 
 `GET /work?for=<person>` lists what waits on someone: tasks assigned to them, then unclaimed tasks in their roles'
 queues. Escalated tasks come first, then by priority, then by due time. Roles come from `roles` in the config until
-the shared sign-in supplies them; `roles=` on the request overrides both.
+the shared sign-in supplies them, and a role with a rota belongs to [whoever is on call](paging.md); `roles=` on the
+request overrides both.
 
 ## SLAs and escalation
 
 A step's `sla` (such as `4h` or `2d`) sets its task's due time; a case's due time is its earliest open task's. Every
 `sla.sweep`, Dispatch escalates each open task past its due time, once: its priority goes up a level, and if the step
-has `escalate_to`, it moves to that queue unassigned. A `task.escalated` event records it.
+has `escalate_to`, it moves to that queue unassigned. A `task.escalated` event records it, and with a `paging` section
+whoever has it now is [paged](paging.md).

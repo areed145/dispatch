@@ -87,6 +87,7 @@ class Task(BaseModel):
     result: dict[str, Any] | None = None
     due: datetime | None = None
     escalated: bool = False
+    mark: str | None = None  # something its holder should know, such as a command that wasn't approved in time
     created: datetime
     updated: datetime
 

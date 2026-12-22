@@ -7,6 +7,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A missed deadline reaches someone who can act and says what it is about (areed145/relay#113). `work.task.escalated`
+  carries the case's title, the step, its priority and who has it now, and a command that expired marks the step of
+  whoever holds it.
+
 - A case's time limit comes from its alarm (relay#112). A trigger's `sla_from` reads the alarm's time to respond (`data.respond_within_s` from Sigint), keeps it on the case as `data._respond`, and makes the steps it names due that long after the case opens, instead of after the process's SLA. `scale` compresses it for drills.
 - VS Code picks this folder's own `.venv`: the dev kit no longer sets `python.defaultInterpreterPath` to `${workspaceFolder}/...`, which reported an invalid interpreter in the multi-root workspace, and the dev container writes `/workspaces/ops-os.code-workspace` (areed145/relay#133).
 - One ordered life per case (relay#120). A trigger reads its open and close through one durable consumer,
@@ -19,6 +23,14 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- On-call rotas (areed145/relay#49): `on_call` in the config gives a role shifts, a rotation or both, on the site's
+  clock. `GET /api/on-call` and the `who_is_on_call` MCP tool say who holds each role now and who is next, and
+  `POST /api/on-call/overrides` puts someone else on for a while. A role with a rota belongs to whoever is on call, in
+  `GET /work` too.
+- Paging (areed145/relay#121, areed145/relay#100): with a `paging` section, Dispatch decides who is told that work
+  waits and publishes it as `work.<site>.page.*`, addressed to people and already worded, for Relay's notify bridge to
+  deliver. Levels climb until someone answers, a burst goes as one page, a knock-on quietly updates its root's page,
+  and an alarm that clears before anyone answers becomes a short note (or nothing, with `cleared: drop`).
 - One failure, one case (areed145/relay#72). A trigger's `group_by: data.root_entity` folds an alert that names its
   root into that root's open case, within `window`, with no triage, task or page of its own; declining the root gives
   the knock-ons still open a case again. `impact` asks Lattice (`lattice.url`) what a new case affects, keeps it on the

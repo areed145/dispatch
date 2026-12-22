@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 from datetime import datetime, timedelta
 from typing import Any
@@ -20,6 +21,8 @@ from .config import Config
 from .db import Database, dumps, iso, loads, now, parse_time
 from .lattice import Lattice
 from .models import Case, CaseState, Priority, Step, Task, TaskState, Triage
+from .oncall import OnCall, Override, holders, on_call
+from .paging import PageRule, Paging
 from .processes import NextSteps, Processes
 from .settings import parse_duration
 from .triggers import Group, Trigger, build, covering
@@ -61,6 +64,7 @@ CREATE TABLE IF NOT EXISTS dispatch_tasks (
   due       TEXT,
   escalated INTEGER NOT NULL DEFAULT 0,
   escalate_to TEXT,
+  mark      TEXT,
   created   TEXT NOT NULL,
   updated   TEXT NOT NULL
 );
@@ -86,7 +90,15 @@ CREATE TABLE IF NOT EXISTS dispatch_alerts (
   start    TEXT,
   PRIMARY KEY (case_id, member)
 );
-CREATE INDEX IF NOT EXISTS dispatch_alerts_key ON dispatch_alerts (key)
+CREATE INDEX IF NOT EXISTS dispatch_alerts_key ON dispatch_alerts (key);
+CREATE TABLE IF NOT EXISTS dispatch_overrides (
+  id     TEXT PRIMARY KEY,
+  role   TEXT NOT NULL,
+  person TEXT NOT NULL,
+  starts TEXT NOT NULL,
+  ends   TEXT NOT NULL,
+  by     TEXT NOT NULL
+)
 """
 
 # A case's members: every alert counted against it, by the id its trigger gives it, open or cleared.
@@ -100,7 +112,11 @@ IMPACT = "_impact"
 RESPOND = "_respond"
 
 # Columns added after the first release, for stores made before them.
-ADDED_COLUMNS = [("dispatch_cases", "triage", "TEXT"), ("dispatch_cases", "accepted", "TEXT")]
+ADDED_COLUMNS = [
+    ("dispatch_cases", "triage", "TEXT"),
+    ("dispatch_cases", "accepted", "TEXT"),
+    ("dispatch_tasks", "mark", "TEXT"),
+]
 
 # The label a triage decision gives the source that raised the case.
 LABELS = {"accepted": "true", "declined": "false", "merged": "consequential"}
@@ -115,6 +131,12 @@ def migrate(db: Database) -> None:
         have = {r["name"] for r in db.query(f"PRAGMA table_info({table})")}
         if column not in have:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+
+
+def _aware(t: datetime) -> datetime:
+    if t.tzinfo is None:
+        raise WorkError("a time needs its offset, such as 2026-12-24T18:00:00-06:00")
+    return t
 
 
 class WorkError(ValueError):
@@ -157,6 +179,7 @@ def _task(r: dict[str, Any]) -> Task:
         result=loads(r["result"]) if r["result"] else None,
         due=parse_time(r["due"]),
         escalated=bool(r["escalated"]),
+        mark=r.get("mark"),
         created=parse_time(r["created"]) or now(),
         updated=parse_time(r["updated"]) or now(),
     )
@@ -173,13 +196,19 @@ class DispatchService:
         self.lattice = Lattice(cfg.lattice)
         self.processes = Processes(cfg.processes)
         self.triggers: list[Trigger] = [build(t) for t in cfg.triggers]
+        self.paging = Paging(self, cfg.paging) if cfg.paging else None
         self._tasks: list[asyncio.Task[None]] = []
+        self._reading = asyncio.Event()  # set once every consumer is subscribed
+        self._catching_up = False  # a started service pages nobody before that
 
     # -- lifecycle -------------------------------------------------------------------------------------------
     async def start(self) -> None:
         """Connect to Relay in the background, then subscribe the triggers and start the outbox and SLA sweep."""
         self._tasks.append(asyncio.create_task(self.connect(), name="dispatch-connect"))
         self._tasks.append(asyncio.create_task(self._sweeper(), name="dispatch-sla"))
+        if self.paging:
+            self._catching_up = True
+            self._tasks.append(asyncio.create_task(self._pager(), name="dispatch-pages"))
 
     async def connect(self) -> None:
         """Connect to Relay, subscribe every trigger, and start the outbox.
@@ -192,7 +221,41 @@ class DispatchService:
             patterns = covering(t.patterns())
             for i, pattern in enumerate(patterns):
                 await self.bus.consume(pattern, f"dispatch-{t.name}" + (f"-{i}" if i else ""), self._handler(t))
+        for rule in self.cfg.paging.events if self.cfg.paging else []:
+            for i, pattern in enumerate(covering(rule.patterns())):
+                # a durable keeps the pattern it was made with, so a rule that changes its events gets another name
+                mark = hashlib.sha256(pattern.encode()).hexdigest()[:8]
+                await self.bus.consume(pattern, f"dispatch-page-{rule.name}-{i}-{mark}", self._page_on(rule))
         self.outbox.start()
+        if self.paging:
+            self.paging.resume()
+        self._reading.set()
+
+    def _page_on(self, rule: PageRule) -> Any:
+        async def on(env: Envelope) -> None:
+            assert self.paging
+            with caused_by(env.id):
+                with self.db.transaction():
+                    self.paging.event(rule, env)
+                self.page()
+
+        return on
+
+    def page(self, at: datetime | None = None) -> int:
+        """Send every page that is due now; the number sent. Nothing without a ``paging`` section."""
+        return self.paging.tick(at) if self.paging and not self._catching_up else 0
+
+    async def _pager(self) -> None:
+        assert self.cfg.paging
+        every = parse_duration(self.cfg.paging.sweep).total_seconds()
+        await self._reading.wait()
+        self._catching_up = False
+        while True:
+            await asyncio.sleep(every)
+            try:
+                self.page()
+            except Exception:
+                log.exception("paging failed")
 
     def _handler(self, trigger: Trigger) -> Any:
         async def on(env: Envelope) -> None:
@@ -251,6 +314,7 @@ class DispatchService:
             "tasks": [t.model_dump(mode="json") for t in tasks],
             "alerts": self.alerts_of(c),
             "impact": c.data.get(IMPACT) or [],
+            "pages": self.paging.of(c) if self.paging else [],
             "history": self.outbox.history(c.id),
         }
 
@@ -311,7 +375,66 @@ class DispatchService:
         return _case(r) if r else None
 
     def roles_of(self, person: str) -> list[str]:
-        return self.cfg.roles.get(person, [])
+        """The roles someone holds now. A role with a rota or an override is held by whoever is on call."""
+        t, overrides = now(), self.overrides()
+        timed = {*self.cfg.on_call.rotas, *(o.role for o in overrides)}
+        held = [r for r in self.cfg.roles.get(person, []) if r not in timed]
+        return held + sorted(r for r in timed if person in holders(r, t, self.cfg.on_call, self.cfg.roles, overrides)[0])
+
+    # -- on call ---------------------------------------------------------------------------------------------
+    def overrides(self, at: datetime | None = None) -> list[Override]:
+        """The overrides that haven't ended now (or by ``at``), soonest first."""
+        rows = self.db.query("SELECT * FROM dispatch_overrides WHERE ends > ? ORDER BY starts, id", (iso(at or now()),))
+        return [Override.model_validate(r) for r in rows]
+
+    def on_call(self, role: str, at: datetime | None = None) -> OnCall:
+        """Who holds a role now (or ``at``), and who is next."""
+        return on_call(role, at or now(), self.cfg.on_call, self.cfg.roles, self.overrides(at))
+
+    def rota(self, at: datetime | None = None) -> list[OnCall]:
+        """:meth:`on_call` for every role anyone can hold."""
+        held = (r for rs in self.cfg.roles.values() for r in rs)
+        roles = {*self.cfg.on_call.rotas, *(o.role for o in self.overrides(at)), *held}
+        return [self.on_call(r, at) for r in sorted(roles)]
+
+    async def override(
+        self, role: str, person: str, by: str, *, ends: datetime, starts: datetime | None = None
+    ) -> Override:
+        """Put someone on call for a role until ``ends``, in place of whoever its rota says. Pages and the role's
+        queue go to them from ``starts`` (now, unless given)."""
+        known = {*self.cfg.on_call.rotas, *(r for rs in self.cfg.roles.values() for r in rs)}
+        if role not in known:
+            raise LookupError(f"no role {role!r} (have: {', '.join(sorted(known))})")
+        if person.startswith("agent:") or by.startswith("agent:"):
+            raise WorkError("who is on call is a person's to decide, and a person is who is on call")
+        people = {*self.cfg.roles, *(p for shifts in self.cfg.on_call.rotas.values() for s in shifts for p in s.people)}
+        if person not in people:  # a misspelled name would send every page to nobody
+            raise LookupError(f"no person {person!r} in roles or a rota (have: {', '.join(sorted(people))})")
+        t = now()
+        o = Override(id=f"override_{new_id()}", role=role, person=person, starts=_aware(starts) if starts else t,
+                     ends=_aware(ends), by=by)
+        if o.ends <= max(o.starts, t):
+            raise WorkError("an override ends after it starts, and in the future")
+        with self.db.transaction():
+            self.db.execute(
+                "INSERT INTO dispatch_overrides (id, role, person, starts, ends, by) VALUES (?, ?, ?, ?, ?, ?)",
+                (o.id, role, person, iso(o.starts), iso(o.ends), by),
+            )
+            body = {"override_id": o.id, "role": role, "person": person, "starts": iso(o.starts), "ends": iso(o.ends), "by": by}
+            self.outbox.record("rota.overridden", role, body, actor=by)
+        return o
+
+    async def restore(self, override_id: str, by: str) -> Override:
+        """Take an override away: its role goes back to the rota."""
+        with self.db.transaction():
+            r = self.db.one("SELECT * FROM dispatch_overrides WHERE id = ?", (override_id,))
+            if r is None:
+                raise LookupError(f"no override {override_id!r}")
+            o = Override.model_validate(r)
+            self.db.execute("DELETE FROM dispatch_overrides WHERE id = ?", (override_id,))
+            self.outbox.record("rota.restored", o.role, {"override_id": o.id, "role": o.role, "person": o.person, "by": by},
+                               actor=by)
+        return o
 
     def work_for(self, person: str, roles: list[str] | None = None) -> list[Task]:
         """What's waiting on someone: their own tasks, then unclaimed tasks in their roles' queues.
@@ -470,6 +593,7 @@ class DispatchService:
             self._apply(case, proc.start(case), actor)
             if key and member is not None:
                 self._take_held(self.case(case.id), key, member)
+        self.page()  # after the step, so an alarm that opened already cleared isn't paged as if it were news
         return self.case(case.id)
 
     def _add_alert(
@@ -552,6 +676,8 @@ class DispatchService:
         )
         if priority.rank < case.priority.rank:
             self._set_priority(case, priority, actor)
+        if self.paging:
+            self.paging.joined(case)
         self._take_held(case, key, member)
 
     def _set_priority(self, case: Case, priority: Priority, actor: str) -> None:
@@ -560,6 +686,8 @@ class DispatchService:
             "UPDATE dispatch_tasks SET priority = ? WHERE case_id = ? AND state IN ('ready', 'claimed')",
             (priority.value, case.id),
         )
+        if self.paging:
+            self.paging.reprioritized(case, priority)
         self.outbox.record(
             "case.updated",
             case.id,
@@ -633,7 +761,30 @@ class DispatchService:
             correlation=case.correlation,
             actor=actor,
         )
+        if self.paging:
+            self.paging.waiting(task, case)
         return task
+
+    def case_by_correlation(self, correlation: str | None) -> Case | None:
+        """The open case a chain of messages is about."""
+        if not correlation:
+            return None
+        r = self.db.one(
+            "SELECT * FROM dispatch_cases WHERE correlation = ? AND state = 'open' ORDER BY opened DESC LIMIT 1", (correlation,)
+        )
+        return _case(r) if r else None
+
+    def open_step(self, case: Case) -> Task | None:
+        """The case's open step that a person has or can take, the newest first; an agent's doesn't count."""
+        rows = self.db.query(
+            "SELECT * FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed') ORDER BY created DESC", (case.id,)
+        )
+        return next((t for t in map(_task, rows) if not (t.assignee or t.queue or "").startswith("agent:")), None)
+
+    def mark_task(self, task: Task, case: Case, text: str, actor: str) -> None:
+        """Put something its holder should know on an open task."""
+        self.db.execute("UPDATE dispatch_tasks SET mark = ?, updated = ? WHERE id = ?", (text, iso(now()), task.id))
+        self._event("marked", task, case, actor, step=task.step, mark=text)
 
     def _refresh_due(self, case_id: str) -> None:
         r = self.db.one(
@@ -651,6 +802,10 @@ class DispatchService:
             "UPDATE dispatch_cases SET state = ?, outcome = ?, closed = ?, due = NULL WHERE id = ?",
             (state.value, outcome, iso(t), case.id),
         )
+        if self.paging:
+            alerts = case.data.get(ALERTS) or {}
+            cleared = state is CaseState.CLOSED and bool(alerts) and "open" not in alerts.values()
+            self.paging.case_ended(case, actor, cleared=cleared)
         self.outbox.record(
             "case.closed" if state is CaseState.CLOSED else "case.cancelled",
             case.id,
@@ -677,6 +832,10 @@ class DispatchService:
             actor=actor,
         )
 
+    def _answered(self, task: Task, by: str) -> None:
+        if self.paging:
+            self.paging.answer(task.id, by)
+
     async def claim(self, task_id: str, person: str) -> Task:
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
@@ -687,6 +846,7 @@ class DispatchService:
                 (person, iso(now()), task_id),
             )
             self._event("claimed", task, case, person, assignee=person)
+            self._answered(task, person)
         return self.task(task_id)
 
     async def release(self, task_id: str, person: str) -> Task:
@@ -698,6 +858,9 @@ class DispatchService:
                 "UPDATE dispatch_tasks SET state = 'ready', assignee = NULL, updated = ? WHERE id = ?", (iso(now()), task_id)
             )
             self._event("released", task, case, person)
+            if self.paging and task.assignee is not None:  # one nobody had is still being paged
+                self.paging.waiting(self.task(task_id), case)
+        self.page()
         return self.task(task_id)
 
     async def handoff(
@@ -714,6 +877,10 @@ class DispatchService:
                 (person, new_queue, iso(now()), task_id),
             )
             self._event("handed_off", task, case, by, to_person=person, to_queue=new_queue)
+            self._answered(task, by)
+            if self.paging:
+                self.paging.waiting(self.task(task_id), case)
+        self.page()
         return self.task(task_id)
 
     async def complete(self, task_id: str, by: str, result: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -731,7 +898,9 @@ class DispatchService:
                 (by, dumps(result), iso(now()), task_id),
             )
             self._event("completed", task, case, by, step=task.step, result=result)
+            self._answered(task, by)
             self._apply(case, self.processes.get(case.process).advance(case, task, result), by)
+        self.page()
         return self.case_detail(case.id)
 
     async def message(self, case_id: str, name: str, data: dict[str, Any] | None = None, actor: str = "api") -> dict[str, Any]:
@@ -742,6 +911,7 @@ class DispatchService:
             if case.state is not CaseState.OPEN:
                 raise WorkError(f"case {case_id} is {case.state.value}")
             self._message(case, name, data, actor)
+        self.page()
         return self.case_detail(case.id)
 
     def _message(self, case: Case, name: str, data: dict[str, Any], actor: str, *, deliver: bool = True) -> None:
@@ -767,6 +937,7 @@ class DispatchService:
                 log.info("%s: closed before it opened; held for %s", key, hold)
                 return None
             self._clear_member(case, member, name, data, actor)
+        self.page()
         return self.case(case.id)
 
     def _clear_member(self, case: Case, member: str, name: str, data: dict[str, Any], actor: str) -> None:
@@ -877,6 +1048,7 @@ class DispatchService:
                     (by, dumps({"triage": "accepted"}), iso(t), task.id),
                 )
                 self._event("completed", task, case, by, step=task.step, result={"triage": "accepted"})
+                self._answered(task, by)
                 out = self.processes.get(case.process).advance(case, task, {"triage": "accepted"})
                 if out.close is None and "assignee" not in case.data:
                     # every later step without a role, person or agent goes to whoever accepted it, so keep it on the
@@ -884,6 +1056,7 @@ class DispatchService:
                     case.data["assignee"] = by
                     self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
                 self._apply(case, out, by)
+        self.page()
         return self.case_detail(case_id)
 
     async def decline(self, case_id: str, by: str, reason: str = "") -> dict[str, Any]:
@@ -971,6 +1144,23 @@ class DispatchService:
                     "state = CASE WHEN ? IS NULL THEN state ELSE 'ready' END, updated = ? WHERE id = ?",
                     (task.priority.raised().value, to, to, to, iso(at), task.id),
                 )
-                self._event("escalated", task, case, "sla", overdue_since=iso(task.due), to_queue=to)
+                late = self.task(task.id)
+                self._event(
+                    "escalated",
+                    late,
+                    case,
+                    "sla",
+                    overdue_since=iso(task.due),
+                    to_queue=to,
+                    step=late.step,
+                    title=case.title,
+                    priority=late.priority.value,
+                    queue=late.queue,
+                    assignee=late.assignee,
+                )
+                if self.paging:
+                    self.paging.overdue(late, case)
                 done.append(task.id)
+        if done:
+            self.page(at)
         return done

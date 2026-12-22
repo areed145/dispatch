@@ -7,13 +7,17 @@ and `/` needs `Authorization: Bearer <token>`. A running node serves its OpenAPI
 |---|---|
 | `POST /cases` | Start a case: `process`, `title`, `entities`, `data`, `priority`, `key`, `queue`, `assignee` |
 | `GET /cases?state=&process=&entity=&triage=&limit=` | Cases, newest first; `triage=pending` for the triage queue. `entity` finds cases about it, and cases that hold an alert about it |
-| `GET /cases/{id}` | One case with its `tasks`, `history`, `alerts` (each with its `title`, `entities`, `state` and how it `joined`: `opened`, `repeated`, `grouped` or `merged`) and `impact` (what Lattice says is downstream) |
+| `GET /cases/{id}` | One case with its `tasks`, `history`, `alerts` (each with its `title`, `entities`, `state` and how it `joined`: `opened`, `repeated`, `grouped` or `merged`), `impact` (what Lattice says is downstream) and `pages` (why each went out, who was `paged`, and how it ended). A task's `mark` is something its holder should know, such as a command that wasn't approved in time |
 | `PATCH /cases/{id}` | Change priority, `close` with an outcome, or `cancel` |
 | `POST /cases/{id}/accept` | `{"person": ...}`: take a case out of [triage](../explanation/cases.md#triage); 409 if it isn't in triage |
 | `POST /cases/{id}/decline` | `{"by": ..., "reason": ...}`: close a case in triage as not a real problem |
 | `POST /cases/{id}/merge` | `{"by": ..., "into": <case id>}`: close a case in triage into another open case |
 | `POST /cases/{id}/message` | Send a named message into a running case, such as `cleared` |
 | `GET /work?for=<person>&roles=` | What's waiting on someone (or `agent:<name>`) |
+| `GET /api/on-call?role=&at=` | Who holds each role now (or at `at`): `role`, `people`, `source` (`override`, `rota` or `role`), `until` and `next`. See [On call](../explanation/paging.md) |
+| `GET /api/on-call/overrides` | Overrides that haven't ended |
+| `POST /api/on-call/overrides` | `{"role": ..., "person": ..., "by": ..., "ends": ..., "starts": ...}`: put someone on for a while, from now unless `starts` is given. Times carry their offset |
+| `DELETE /api/on-call/overrides/{id}?by=` | Take an override away |
 | `GET /queues` | Unclaimed tasks per queue |
 | `POST /tasks/{id}/claim` | `{"person": ...}` |
 | `POST /tasks/{id}/release` | `{"person": ...}` |
