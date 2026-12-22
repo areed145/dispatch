@@ -11,6 +11,7 @@ from relay import Envelope, Source
 from dispatch.bus import MemoryBus, own_registry
 from dispatch.db import Database, now
 from dispatch.models import CaseState
+from dispatch.paging import PagingConfig
 from dispatch.service import DispatchService
 
 from .conftest import config
@@ -513,3 +514,64 @@ async def test_a_page_rule_that_just_changed_still_hears_its_old_consumer() -> N
     s.cfg.paging.events[0] = s.cfg.paging.events[0].model_copy(update={"answered_by": []})  # type: ignore[union-attr]
     await deliver(s, command("requested", None))
     assert len(pages(s)) == 1
+
+
+# -- quiet pages ------------------------------------------------------------------------------------------------------
+OPENED = {
+    "name": "door-opened",
+    "match": "ha.*.state.changed",
+    "when": {"data.component": "door", "data.old_state.state": "off", "data.new_state.state": "on"},
+    "to": "on-call",
+    "quiet": True,
+    "title": "{data[new_state][attributes][friendly_name]} opened",
+    "message": "At {site}, {time}",
+}
+
+
+def door(old: str | None, new: str, ago: float = 0, name: str = "Front Door") -> Envelope:
+    data = {
+        "entity_id": "binary_sensor.front_door",
+        "component": "door",
+        "old_state": {"state": old} if old else None,
+        "new_state": {"state": new, "attributes": {"friendly_name": name}},
+    }
+    at = now() - timedelta(minutes=ago)
+    source = Source(service="home-assistant", site="lake")
+    return Envelope(source=source, kind="ha.state.changed", data=data, entities=["ent_DOOR"], time=at)
+
+
+async def test_a_quiet_page_goes_once_without_a_case() -> None:
+    s = await _svc({"events": [OPENED]})
+    await deliver(s, door("off", "on"), door("off", "on", name="Bedroom Door"))
+    s.page()
+    s.page(after(hours=1))  # nobody is asked to answer it, so it doesn't climb
+    first, second = pages(s)
+    assert (first["title"], second["title"]) == ("Front Door opened", "Bedroom Door opened")
+    assert first["message"].startswith("At lake, ") and first["tag"] != second["tag"]
+    assert (first["quiet"], first["final"], first["withdraw"], first["about"]) == (True, True, False, "triage")
+    assert "case_id" not in first and not s.cases()
+
+
+async def test_only_a_real_change_is_a_quiet_page() -> None:
+    s = await _svc({"events": [OPENED]})
+    await deliver(s, door("on", "on"), door("off", "unavailable"), door("unavailable", "on"), door(None, "on"), door("on", "off"))
+    s.page(after(minutes=1))
+    assert pages(s) == []
+
+
+async def test_a_quiet_page_about_old_news_isnt_sent() -> None:
+    s = await _svc({"events": [OPENED]})
+    await deliver(s, door("off", "on", ago=11))
+    s.page()
+    assert pages(s) == []
+    s._catching_up = True  # it came in time, but Dispatch stopped before it could send it
+    await deliver(s, door("off", "on"))
+    s._catching_up = False
+    s.page(after(minutes=11))
+    assert pages(s) == []
+
+
+@pytest.mark.parametrize("bad", [{"to": None}, {"mark": "x"}, {"answered_by": ["ha.*.state.changed"]}])
+def test_a_quiet_rule_has_nothing_to_answer(bad: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="quiet"):
+        PagingConfig.model_validate({"events": [OPENED | bad]})

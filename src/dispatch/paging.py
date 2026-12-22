@@ -27,6 +27,12 @@ resolves it to whoever holds the role when the page goes out (:mod:`dispatch.onc
           ref: data.command_id          # no ``to``: whoever has the case's open step
           title: "Not approved in time: {data[action]}"
           mark: "{data[action]} was not approved in time"
+        - name: door-opened             # something to know, not to answer
+          match: ha.*.state.changed
+          when: {data.component: door, data.old_state.state: "off", data.new_state.state: "on"}
+          to: on-call
+          quiet: true                   # once, without a sound, and not at all when it is old news
+          title: "{data[new_state][attributes][friendly_name]} opened"
 
 One page row is one thing somebody has to answer: a task waiting in a queue, a task that ran late, or an event. It
 climbs its levels until someone answers (claims, completes or triages it), and one case has one page: a knock-on that
@@ -42,7 +48,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from relay import Envelope, matches, new_id
 from relay.subjects import check_pattern
 
@@ -111,6 +117,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
     "cleared": {"title": "Cleared: {title}", "message": "At {site}, from {since} to {until}. Nothing to do."},
     "cleared_many": {"title": "{count} cleared at {site}", "message": "{titles}"},
 }
+NEWS = timedelta(minutes=10)  # a quiet page about something longer ago than this isn't worth sending
 FRESH = timedelta(minutes=2)  # a page with a reading older than this says when it was read
 LOUD = (Priority.HIGH, Priority.URGENT)  # priorities a page names: "normal" reads as if nothing is wrong
 LISTED = 3  # titles a page about several cases spells out before it says how many more
@@ -189,6 +196,13 @@ class PageRule(Model):
     title: str
     message: str = ""
     mark: str | None = None
+    quiet: bool = False
+
+    @model_validator(mode="after")
+    def _nothing_to_answer(self) -> PageRule:
+        if self.quiet and (not self.to or self.answered_by or self.mark):
+            raise ValueError(f"page rule {self.name!r} is quiet: it needs a `to`, and takes no answered_by or mark")
+        return self
 
     @field_validator("match")
     @classmethod
@@ -429,6 +443,8 @@ class Paging:
                 data = env.data if isinstance(env.data, dict) else {}
                 self.answer(ref, str(data.get("by") or env.source.service))
             return
+        if rule.quiet and now() - env.time > NEWS:
+            return
         open_or_same = f"ref = ? AND (cause = ? OR state IN {OPEN_STATES})"
         if self.db.one(f"SELECT id FROM dispatch_pages WHERE {open_or_same}", (ref, env.id)):
             return  # the same message again, or more of what someone was already told
@@ -447,6 +463,9 @@ class Paging:
         person = None
         if case and not rule.to and queue is None:  # while an agent has the step, whoever accepted the case
             person = task.assignee if task else case.data.get("assignee")
+        about = {"entities": env.entities, "correlation": env.correlation or env.id, "site": env.source.site}
+        if rule.quiet:
+            about["quiet"] = True
         kept = {k: v for k, v in (env.data if isinstance(env.data, dict) else {}).items() if k.endswith("_id")}
         self._add(
             ref,
@@ -455,10 +474,10 @@ class Paging:
             task=None if rule.to else task,
             queue=queue,
             person=person,
-            about=rule.about,
+            about="triage" if rule.quiet and case is None and rule.about == "case" else rule.about,
             title=_fill(rule.title, words, rule.name),
             message=_fill(rule.message, words, ""),
-            data=kept | {"entities": env.entities, "correlation": env.correlation or env.id, "site": env.source.site},
+            data=kept | about,
             priority=case.priority if case else Priority.NORMAL,
             cause=env.id,
             published=env.sent,
@@ -560,6 +579,10 @@ class Paging:
         """One page for ``rows``, which share who it goes to and why."""
         first = rows[0]
         clearing = first["why"] == "cleared"
+        quiet = bool(loads(first["data"]).get("quiet"))  # an event's, so it is alone
+        if quiet and at - (parse_time(first["created"]) or at) > NEWS:  # Dispatch was down, or nobody could be reached
+            self.db.execute("UPDATE dispatch_pages SET state = 'cleared', next_at = NULL WHERE id = ?", (first["id"],))
+            return 0
         tag = self._tag(rows)
         left = {r["tag"]: loads(r["paged"]) for r in rows if r["tag"] and r["tag"] != tag}
         for r in rows:
@@ -567,8 +590,9 @@ class Paging:
             paged = list(dict.fromkeys([*loads(r["paged"]), *first["to"]]))
             levels = self.levels(r["queue"]) if r["queue"] else []
             rung = int(r["rung"]) + 1
-            more = not clearing and rung < len(levels)
-            state = "cleared" if clearing else "sent" if r["queue"] else "told"  # who has it already isn't asked twice
+            more = not clearing and not quiet and rung < len(levels)
+            asks = r["queue"] and not quiet  # who has it already isn't asked twice
+            state = "cleared" if clearing else "sent" if asks else "told"
             self.db.execute(
                 "UPDATE dispatch_pages SET state = ?, level = ?, next_at = ?, update_at = NULL, tag = ?, paged = ?, "
                 "sent = COALESCE(sent, ?) WHERE id = ?",
@@ -585,7 +609,7 @@ class Paging:
         withdraw = clearing and self.cfg.cleared == "drop"
         body = self._body(rows, first["why"], first["to"], at) | {"role": first["role"], "level": int(first["rung"])}
         kind = "page.cleared" if clearing else "page.requested"
-        self._record(kind, rows, body | {"quiet": clearing, "withdraw": withdraw, "final": clearing})
+        self._record(kind, rows, body | {"quiet": clearing or quiet, "withdraw": withdraw, "final": clearing or quiet})
         for old, paged in left.items():  # these cases moved to another page: the one they were on goes, or says less
             if not self._open_on(old):
                 gone = body | {"tag": old, "to": paged, "quiet": True, "withdraw": True, "final": True}
