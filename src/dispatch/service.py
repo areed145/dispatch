@@ -442,16 +442,22 @@ class DispatchService:
 
     def triggers_for(self, subject: str | None = None) -> list[dict[str, Any]]:
         """The triggers that a recipient rule can name, or those of them that open a case on ``subject``: what each starts,
-        and ``to``, whose queue its first step goes to when no rule says otherwise."""
+        and ``to``, whose queue its first step goes to when no rule says otherwise, or ``person`` when it is one person's.
+        One whose process isn't there is left out: it can't open a case."""
         out = []
         for t in self.triggers:
             if not isinstance(t, RuleTrigger) or (subject and not matches(t.cfg.open, subject)):
                 continue
-            first: dict[str, Any] = next(
-                (s for s in self.processes.get(t.cfg.process).describe().get("steps", []) if not s.get("agent")), {}
-            )
-            to = first.get("role") or t.cfg.queue or self.cfg.default_queue
-            out.append({"name": t.name, "open": t.cfg.open, "when": t.cfg.when, "process": t.cfg.process, "to": to})
+            try:
+                steps = self.processes.get(t.cfg.process).describe().get("steps", [])
+            except LookupError as e:
+                log.warning("trigger %s can't open a case: %s", t.name, e)
+                continue
+            first: dict[str, Any] = next((s for s in steps if not s.get("agent")), {})
+            person = first.get("person")
+            to = None if person else first.get("role") or t.cfg.queue or self.cfg.default_queue
+            row = {"name": t.name, "open": t.cfg.open, "when": t.cfg.when, "process": t.cfg.process, "to": to, "person": person}
+            out.append(row)
         return out
 
     def _lost_rules(self, run: Running | None = None) -> list[str]:
