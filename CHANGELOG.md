@@ -23,6 +23,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A trigger or page rule taken out of the config file, or moved to another domain, and later put back starts with what is new (#33). Its consumer stayed in NATS, so putting it back opened cases for every alarm in between. Dispatch now writes down the consumers it has in `dispatch_consumers` and removes the ones nothing uses. The first start with this version keeps every trigger's place; a trigger that an older Dispatch left behind can still catch up once if it is put back in that same start.
 - A trigger whose `open` or `close` changed in the config file reads the new pattern after a restart (#22). Its durable
   consumer kept the old one, so alarms on the new subjects opened no case and nothing said so. The fix is in Relay's
   client (areed145/relay#178), so it needs that version of `relay-bus`.

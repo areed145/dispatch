@@ -5,11 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
 from relay import Relay
 
 from dispatch.bus import RelayBus
 from dispatch.db import Database
 from dispatch.service import DispatchService
+from dispatch.setups import Setup
 
 from .conftest import config
 from .natsutil import apply_streams, eventually, nats_server
@@ -130,4 +132,116 @@ async def test_a_standing_alarm_keeps_its_case_through_a_change(tmp_path: Path) 
             await sigint.publish("sigint.alert.opened", {"alert_id": "last"})
             await eventually(lambda: "last" in seen(svc))
             assert sorted(c.state.value for c in svc.cases() if c.data["alert_id"] == "x") == ["closed", "open"]
+            await svc.stop()
+
+
+async def test_a_trigger_taken_out_and_put_back_starts_with_what_is_new(tmp_path: Path) -> None:
+    """dispatch#33: its consumer stayed, so putting it back opened cases for every alarm in between."""
+    db = tmp_path / "d.db"
+    with nats_server(tmp_path) as url:
+        await apply_streams(url, ["sigint", "work"], site="lake")
+        async with Relay("sigint", "lake", servers=[url]) as sigint:
+            svc = await dispatch(url, db, FREEZER)
+            await sigint.publish("sigint.alert.opened", {"alert_id": "a-1"})
+            await eventually(lambda: seen(svc) == ["a-1"])
+            await svc.stop()
+
+            await (await dispatch(url, db, FREEZER | {"name": "other", "open": "sigint.*.door.*"})).stop()
+            await sigint.publish("sigint.alert.opened", {"alert_id": "a-while-out"})
+            await stored(sigint, 2)
+
+            svc = await dispatch(url, db, FREEZER)
+            await sigint.publish("sigint.alert.opened", {"alert_id": "a-2"})
+            await eventually(lambda: "a-2" in seen(svc))
+            assert seen(svc) == ["a-1", "a-2"]
+            left = await sigint.js.consumers_info(await sigint.stream_for("sigint.>"))
+            assert [c.name for c in left] == ["dispatch-alarms"]
+            await svc.stop()
+
+
+async def test_a_trigger_moved_to_another_domain_and_back_starts_with_what_is_new(tmp_path: Path) -> None:
+    db = tmp_path / "d.db"
+    with nats_server(tmp_path) as url:
+        await apply_streams(url, ["sigint", "sensor", "work"], site="lake")
+        async with Relay("sigint", "lake", servers=[url]) as sigint:
+            await (await dispatch(url, db, FREEZER)).stop()
+            svc = await dispatch(url, db, FREEZER | {"open": "sensor.*.alert.opened"})
+            await sigint.publish("sigint.alert.opened", {"alert_id": "a-while-away"})
+            await sigint.publish("sensor.alert.opened", {"alert_id": "s-1"})
+            await stored(sigint, 1)
+            await eventually(lambda: seen(svc) == ["s-1"])
+            await svc.stop()
+
+            svc = await dispatch(url, db, FREEZER)
+            await sigint.publish("sigint.alert.opened", {"alert_id": "a-2"})
+            await eventually(lambda: "a-2" in seen(svc))
+            assert seen(svc) == ["a-2", "s-1"]
+            await svc.stop()
+
+
+async def test_a_trigger_that_keeps_a_domain_as_another_joins_loses_nothing(tmp_path: Path) -> None:
+    """``open`` moves to another domain and ``close`` stays on the old one: its place there is kept."""
+    db = tmp_path / "d.db"
+    with nats_server(tmp_path) as url:
+        await apply_streams(url, ["sigint", "sensor", "work"], site="lake")
+        async with Relay("sigint", "lake", servers=[url]) as sigint:
+            both = FREEZER | {"close": "sigint.*.alert.closed", "key": ["data.alert_id"]}
+            svc = await dispatch(url, db, both)
+            await sigint.publish("sigint.alert.opened", {"alert_id": "x"})
+            await eventually(lambda: seen(svc) == ["x"])
+            await svc.stop()
+            await sigint.publish("sigint.alert.closed", {"alert_id": "x"})
+            await stored(sigint, 2)
+            svc = await dispatch(url, db, both | {"open": "sensor.*.alert.opened"})
+            await sigint.publish("sensor.alert.opened", {"alert_id": "y"})
+            await eventually(lambda: seen(svc) == ["x", "y"])
+            await eventually(lambda: svc.cases()[0].state.value == "closed" or svc.cases()[1].state.value == "closed")
+            await svc.stop()
+
+
+async def test_the_first_start_that_writes_consumers_down_keeps_their_place(tmp_path: Path) -> None:
+    """A Dispatch upgraded over an older one still hears what it missed."""
+    db = tmp_path / "d.db"
+    with nats_server(tmp_path) as url:
+        await apply_streams(url, ["sigint", "work"], site="lake")
+        async with Relay("sigint", "lake", servers=[url]) as sigint:
+            svc = await dispatch(url, db, FREEZER)
+            svc.db.execute("DELETE FROM dispatch_consumers")
+            await svc.stop()
+            await sigint.publish("sigint.alert.opened", {"alert_id": "a-missed"})
+            svc = await dispatch(url, db, FREEZER)
+            await eventually(lambda: seen(svc) == ["a-missed"])
+            await svc.stop()
+
+
+@pytest.mark.parametrize("upgraded", [False, True])  # upgraded: no consumer was written down before it was left out
+async def test_a_setup_left_out_for_now_catches_up_once_it_fits(tmp_path: Path, upgraded: bool) -> None:
+    """The file takes the name of a setup's trigger for a while, for other events in the same domain."""
+    db, setup = tmp_path / "d.db", Setup(triggers=[FREEZER])
+
+    async def start(*triggers: dict[str, Any]) -> DispatchService:
+        cfg = config(relay={"enabled": True}, nats={"servers": [url]}, triggers=list(triggers))
+        svc = DispatchService(cfg, Database(f"sqlite:///{db}"), RelayBus("dispatch", "lake", [url]))
+        await svc.connect()
+        return svc
+
+    with nats_server(tmp_path) as url:
+        await apply_streams(url, ["sigint", "work"], site="lake")
+        async with Relay("sigint", "lake", servers=[url]) as sigint:
+            svc = await start()
+            await svc.set_up("hewie", setup, "adam")
+            if upgraded:
+                svc.db.execute("DELETE FROM dispatch_consumers")
+            await svc.stop()
+
+            svc = await start(FREEZER | {"open": "sigint.*.door.opened"})
+            assert "hewie" in svc.left_out
+            await sigint.publish("sigint.alert.opened", {"alert_id": "while-aside"})
+            await sigint.publish("sigint.door.opened", {"alert_id": "door"})
+            await eventually(lambda: seen(svc) == ["door"])
+            await svc.stop()
+
+            svc = await start()
+            await eventually(lambda: seen(svc) == ["door", "while-aside"])
+            assert not svc.left_out
             await svc.stop()

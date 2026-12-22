@@ -8,6 +8,10 @@ When `open` or `close` changes in the config file, the trigger reads the new pat
 on subjects both patterns cover is still handled, in order. Subjects it didn't read before start from that restart, as
 for a new trigger, so old alarms don't open cases. A pattern moved to another domain counts as new.
 
+Dispatch writes down the consumers it has (`dispatch_consumers` in its store). A trigger or page rule taken out of the
+config has its consumer removed at the next start, so one put back later starts with what is new. The triggers of a
+site's setup that is left out for now keep theirs, and catch up once it fits again. Each Dispatch needs a store of its own: two on one store would remove each other's.
+
 ## The `rule` type
 
 ```yaml

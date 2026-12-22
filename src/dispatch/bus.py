@@ -18,6 +18,7 @@ from contextvars import ContextVar
 from importlib.resources import as_file, files
 from typing import Any, Protocol
 
+from nats.js.errors import NotFoundError
 from relay import Envelope, Kind, Registry, Relay, Source, SubjectError, ValidationFailed, matches, new_id
 
 from .db import Database, dumps, iso, loads, now
@@ -166,7 +167,7 @@ class RelayBus:
     ) -> None:
         self.relay = Relay(service, site, servers=servers, registry=own_registry(registry_paths), connect_options=connect_options)
         self.site = site
-        self._consumers: dict[str, tuple[str, asyncio.Task[None]]] = {}
+        self._consumers: dict[str, asyncio.Task[None]] = {}
 
     async def start(self) -> None:
         await self.relay.connect(wait=None)
@@ -194,15 +195,23 @@ class RelayBus:
         await self.relay.publish_envelope(env)
 
     async def consume(self, pattern: str, durable: str, handler: Handler) -> None:
-        self._consumers[durable] = (pattern, await self.relay.consume(pattern, durable, handler))
+        await self._stop(durable)
+        self._consumers[durable] = await self.relay.consume(pattern, durable, handler)
 
     async def forget(self, durable: str) -> None:
-        pattern, task = self._consumers.pop(durable)
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
-        # kept, it would hand everything it missed to a trigger given the same name later
-        await self.relay.js.delete_consumer(await self.relay.stream_for(pattern), durable)
+        await self._stop(durable)
+        # kept, it would hand everything it missed to a trigger given the same name later. It may be from an earlier
+        # run, in the stream of a domain nothing reads now, so every stream is asked
+        for stream in await self.relay.js.streams_info():
+            with contextlib.suppress(NotFoundError):
+                await self.relay.js.delete_consumer(stream.config.name, durable)
+
+    async def _stop(self, durable: str) -> None:
+        task = self._consumers.pop(durable, None)
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
 class Outbox:
