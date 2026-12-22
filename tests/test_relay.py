@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from relay import Relay
 
@@ -31,4 +32,102 @@ async def test_alert_to_case_over_relay(tmp_path: Path) -> None:
                 kinds = [e.kind for e in await sigint.replay("work.lake.>", limit=50)]
                 assert kinds[0] == "work.case.opened" and kinds[-1] == "work.case.closed"
         finally:
+            await svc.stop()
+
+
+FREEZER = {"name": "alarms", "process": "triage", "key": ["data.alert_id"], "open": "sigint.*.alert.opened"}
+DOOR = FREEZER | {"open": "sigint.*.door.*"}
+BOTH = FREEZER | {"open": "sigint.*.*.*"}
+
+
+async def dispatch(url: str, db: Path, trigger: dict[str, Any]) -> DispatchService:
+    """Dispatch started on this trigger, as after a change to its config file."""
+    cfg = config(relay={"enabled": True}, nats={"servers": [url]}, triggers=[trigger])
+    svc = DispatchService(cfg, Database(f"sqlite:///{db}"), RelayBus("dispatch", "lake", [url]))
+    await svc.connect()
+    return svc
+
+
+def seen(svc: DispatchService) -> list[str]:
+    return sorted(c.data["alert_id"] for c in svc.cases())
+
+
+async def stored(relay: Relay, seq: int) -> None:
+    """Wait for the stream triggers read to hold ``seq`` messages: it copies them from the site's own stream."""
+    stream = await relay.stream_for("sigint.>")
+
+    async def there() -> bool:
+        return bool((await relay.js.stream_info(stream)).state.last_seq >= seq)
+
+    await eventually(there)
+
+
+async def test_a_changed_pattern_is_read_after_a_restart(tmp_path: Path) -> None:
+    """dispatch#22: the durable kept the filter it was made with, so the new pattern's alarms opened nothing."""
+    db = tmp_path / "d.db"
+    with nats_server(tmp_path) as url:
+        await apply_streams(url, ["sigint", "work"], site="lake")
+        async with Relay("sigint", "lake", servers=[url]) as sigint:
+            svc = await dispatch(url, db, FREEZER)
+            await sigint.publish("sigint.door.opened", {"alert_id": "door-before"})
+            await sigint.publish("sigint.alert.opened", {"alert_id": "a-1"})
+            await eventually(lambda: seen(svc) == ["a-1"])
+            await svc.stop()
+
+            svc = await dispatch(url, db, DOOR)
+            assert not svc.unheard
+            await sigint.publish("sigint.alert.opened", {"alert_id": "a-not-ours"})
+            await sigint.publish("sigint.door.opened", {"alert_id": "door-1"})
+            await eventually(lambda: "door-1" in seen(svc))
+            assert seen(svc) == ["a-1", "door-1"]
+            await svc.stop()
+
+
+async def test_a_changed_pattern_neither_loses_nor_replays(tmp_path: Path) -> None:
+    """What it missed on subjects it already read opens cases once; the new subjects start from the change."""
+    db = tmp_path / "d.db"
+    with nats_server(tmp_path) as url:
+        await apply_streams(url, ["sigint", "work"], site="lake")
+        async with Relay("sigint", "lake", servers=[url]) as sigint:
+            svc = await dispatch(url, db, FREEZER)
+            await sigint.publish("sigint.alert.opened", {"alert_id": "a-1"})
+            await eventually(lambda: seen(svc) == ["a-1"])
+            await svc.stop()
+            await sigint.publish("sigint.door.opened", {"alert_id": "door-old"})
+            await sigint.publish("sigint.alert.opened", {"alert_id": "a-missed"})
+            await stored(sigint, 3)
+
+            svc = await dispatch(url, db, BOTH)
+            await eventually(lambda: seen(svc) == ["a-1", "a-missed"])
+            await sigint.publish("sigint.door.opened", {"alert_id": "door-new"})
+            await eventually(lambda: "door-new" in seen(svc))
+            await svc.stop()
+
+            await sigint.publish("sigint.door.opened", {"alert_id": "door-missed"})
+            svc = await dispatch(url, db, BOTH)  # its place is kept from here on
+            await eventually(lambda: "door-missed" in seen(svc))
+            assert seen(svc) == ["a-1", "a-missed", "door-missed", "door-new"]
+            assert all(c.occurrences == 1 for c in svc.cases())
+            await svc.stop()
+
+
+async def test_a_standing_alarm_keeps_its_case_through_a_change(tmp_path: Path) -> None:
+    """Opened, closed and opened again around the restart that adds ``close``: handled in that order, so a case is open."""
+    db = tmp_path / "d.db"
+    with nats_server(tmp_path) as url:
+        await apply_streams(url, ["sigint", "work"], site="lake")
+        async with Relay("sigint", "lake", servers=[url]) as sigint:
+            svc = await dispatch(url, db, FREEZER)
+            await sigint.publish("sigint.alert.opened", {"alert_id": "a-0"})
+            await eventually(lambda: seen(svc) == ["a-0"])
+            await svc.stop()
+            await sigint.publish("sigint.alert.opened", {"alert_id": "x"})
+            await stored(sigint, 2)
+
+            svc = await dispatch(url, db, FREEZER | {"close": "sigint.*.alert.closed"})
+            await sigint.publish("sigint.alert.closed", {"alert_id": "x"})
+            await sigint.publish("sigint.alert.opened", {"alert_id": "x"})
+            await sigint.publish("sigint.alert.opened", {"alert_id": "last"})
+            await eventually(lambda: "last" in seen(svc))
+            assert sorted(c.state.value for c in svc.cases() if c.data["alert_id"] == "x") == ["closed", "open"]
             await svc.stop()

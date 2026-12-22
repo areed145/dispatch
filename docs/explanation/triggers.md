@@ -4,6 +4,10 @@ A trigger subscribes to subjects on Relay and starts, updates or closes cases. E
 patterns through one durable consumer, `dispatch-<trigger>`, so a Dispatch that was down catches up on what it missed,
 and it handles them one at a time in the order Relay stored them. Trigger types are plug-ins; Dispatch ships `rule`.
 
+When `open` or `close` changes in the config file, the trigger reads the new pattern from the next start. What it missed
+on subjects both patterns cover is still handled, in order. Subjects it didn't read before start from that restart, as
+for a new trigger, so old alarms don't open cases. A pattern moved to another domain counts as new.
+
 ## The `rule` type
 
 ```yaml
