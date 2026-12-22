@@ -29,7 +29,7 @@ waits in kim's roles' queues. Queues need no handing over: they belong to [whoev
 
 - Its cases are the next person's, so the steps those cases open later are too.
 - Its steps are claimed by them, with their due times unchanged. A step that opened in one of its cases after the offer
-  goes along. What ended or went elsewhere in the meantime stays out, and is listed as `skipped`.
+  goes along, unless it is offered to someone else. What ended or went elsewhere in the meantime stays out, and is listed as `skipped`.
 - Dispatch asks Helm to move each command. Helm keeps who asked for it, so nobody who has had a command can approve it.
   A command Helm won't move says why. While Helm doesn't answer, Dispatch asks again every `sla.sweep`.
 - Each case's history gets a `work.task.handed_off` with the note's summary.
@@ -40,7 +40,8 @@ A handover doesn't change the rota. Who is on call is the rota's to say, or an o
 
 `POST /tasks/{id}/handoff` with a `person` is a handover of one step. Both people see it in their work: the task's
 `offer` says who it is offered to and by whom, and claiming it accepts it. If the step ends or escalates to someone else
-first, the offer lapses. A hand-off to a queue or an agent happens at once, because nobody in particular has to agree.
+first, the offer lapses. Only whoever has a step can offer it to someone, and anyone can offer one that is waiting in a
+queue. A hand-off to a queue or an agent happens at once, because nobody in particular has to agree.
 
 ## An offer nobody answers
 

@@ -21,7 +21,7 @@ class HelmLink(Model):
     url: str | None = None
     token: str | None = Field(None, description="Dispatch's own token there, normally ${ENV_VAR}")
     name: str = Field("service:dispatch", description="What Helm calls Dispatch: the name of its caller there")
-    timeout: float = 5.0
+    timeout: float = 2.0  # shorter than Conn waits for Dispatch
 
     @field_validator("token")
     @classmethod
@@ -76,8 +76,13 @@ class Helm:
 
     async def reassign(self, command_id: str, *, to: str, owner: str, handover_id: str) -> None:
         """Give a waiting command to ``to``, if it is still ``owner``'s."""
-        body = {"by": self.link.name, "to": to, "from": owner, "handover_id": handover_id}
-        await self._call("POST", f"/commands/{quote(command_id, safe='')}/reassign", json=body)
+        path, body = f"/commands/{quote(command_id, safe='')}", {"by": self.link.name, "to": to, "from": owner}
+        try:
+            await self._call("POST", f"{path}/reassign", json=body | {"handover_id": handover_id})
+        except HelmRefused:
+            # it may have moved already, with the answer lost, and have ended or gone further since
+            if to not in [o.get("name") for o in (await self._call("GET", path)).get("owners") or []]:
+                raise
 
     async def close(self) -> None:
         if self._http is not None:

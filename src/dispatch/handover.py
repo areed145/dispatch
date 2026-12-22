@@ -13,6 +13,7 @@ Handing one step to a person is a handover of one. A whole shift's is everything
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 from datetime import datetime
 from enum import StrEnum
@@ -29,6 +30,8 @@ from .settings import Model, parse_duration
 
 if TYPE_CHECKING:
     from .service import DispatchService
+
+log = logging.getLogger("dispatch.handover")
 
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_handovers (
@@ -103,6 +106,7 @@ class HandedTask(BaseModel):
     case_title: str
     due: datetime | None = None
     holder: str | None = Field(None, description="Who had it when it was offered; None when it was in a queue")
+    queue: str | None = Field(None, description="The queue it was in then")
 
 
 class HandedCommand(BaseModel):
@@ -218,18 +222,39 @@ class Handovers:
         return [_handover(r) for r in rows]
 
     def _offered(self) -> list[Handover]:
-        return [_handover(r) for r in self.db.query("SELECT * FROM dispatch_handovers WHERE state = 'offered'")]
+        """The open offers. One that can't be read is logged and left out, so it can't hold up everything else."""
+        out = []
+        for r in self.db.query("SELECT * FROM dispatch_handovers WHERE state = 'offered' ORDER BY offered"):
+            try:
+                out.append(_handover(r))
+            except (ValueError, TypeError):
+                log.exception("handover %s can't be read", r["id"])
+        return out
 
     def offers(self) -> dict[str, Offer]:
         """The steps that are offered to someone who hasn't answered yet."""
         return {t.id: Offer(handover_id=h.id, by=h.by, person=h.person, role=h.role) for h in self._offered() for t in h.tasks}
 
-    def step_offered_to(self, task_id: str, person: str) -> Handover | None:
-        """The offer of just this step to just this person, if there is one."""
-        r = self.db.one(
-            "SELECT * FROM dispatch_handovers WHERE state = 'offered' AND task_id = ? AND to_person = ?", (task_id, person)
+    def claimed(self, task_id: str, person: str) -> bool:
+        """Accept the offer of just this step to just this person, if there is one that still holds."""
+        rows = self.db.query(
+            "SELECT id FROM dispatch_handovers WHERE state = 'offered' AND task_id = ? AND to_person = ?", (task_id, person)
         )
-        return _handover(r) if r else None
+        for r in rows:
+            h = self._open(r["id"])
+            if self._stale(h):
+                self._settle(h, HandoverState.LAPSED, "sla")  # it is somewhere else now: claimed like any other
+                continue
+            self.take(h, person)
+            return True
+        return False
+
+    def _stale(self, h: Handover) -> bool:
+        """Whether the one step it offers has ended, or isn't where it was."""
+        if h.task_id is None:
+            return False
+        task, was = self.svc.task(h.task_id), h.tasks[0]
+        return not task.open or task.assignee != was.holder or (was.holder is None and task.queue != was.queue)
 
     def _held(self, person: str) -> tuple[list[Case], list[Task]]:
         """What is someone's: the open cases they answer for, and the open steps assigned to them."""
@@ -248,16 +273,19 @@ class Handovers:
         return [p for p in dict.fromkeys(out) if p != person]
 
     async def _commands(self, person: str) -> tuple[list[HandedCommand], list[str]]:
+        # some may still be on their way to this person from the handover before, and Helm doesn't list those as theirs
+        moving = self.db.query("SELECT * FROM dispatch_handovers WHERE moving = 1 AND settled_by = ?", (person,))
+        late = [c.action for r in moving for c in _handover(r).commands if c.state == "waiting"]
+        problems = [f"{a} is still on its way to {person} from the last handover: check it in Helm" for a in late]
         try:
             got = await self.svc.helm.waiting_on(person)
         except (HelmDown, HelmRefused) as e:
-            return [], [f"commands waiting in Helm aren't listed: {e}"]
-        return [
-            HandedCommand.model_validate(
-                {k: c.get(k) or "" for k in ("id", "action", "target", "reason")} | {"expires": c.get("expires")}
-            )
-            for c in got
-        ], []
+            return [], [*problems, f"commands waiting in Helm aren't listed: {e}"]
+        commands = []
+        for c in got:
+            have = {k: c.get(k) or "" for k in ("id", "action", "target", "reason")}
+            commands.append(HandedCommand.model_validate(have | {"expires": c.get("expires")}))
+        return commands, problems
 
     async def draft(self, person: str) -> dict[str, Any]:
         """What someone would hand over now, as an offer they can edit: everything they have, a first note, who comes
@@ -289,7 +317,9 @@ class Handovers:
     # -- offering ----------------------------------------------------------------------------------------------
     def _item(self, t: Task) -> HandedTask:
         title = self.svc.case(t.case_id).title
-        return HandedTask(id=t.id, case_id=t.case_id, title=t.title, case_title=title, due=t.due, holder=t.assignee)
+        return HandedTask(
+            id=t.id, case_id=t.case_id, title=t.title, case_title=title, due=t.due, holder=t.assignee, queue=t.queue
+        )
 
     def _scoped(self, by: str, scope: Scope | None, commands: list[HandedCommand], problems: list[str]) -> Handover:
         """A handover of what ``by`` has: all of it, or the part in ``scope``. Something already on offer stays out."""
@@ -347,6 +377,8 @@ class Handovers:
             raise LookupError(f"no role {role!r} (have: {', '.join(self.svc.roles())})")
         commands, problems = await self._commands(by)
         with self.db.transaction():
+            if person is not None:
+                self.svc.known(person)
             for h in self._offered():
                 if h.by == by and h.task_id is None:
                     raise WorkError(f"{by} already has a handover offered to {h.to}: {h.id}")
@@ -360,8 +392,12 @@ class Handovers:
 
     def offer_step(self, task: Task, by: str, person: str, note: str = "") -> Handover:
         """A handover of one step. Whoever has it keeps it until ``person`` accepts."""
+        _a_person(by, "offer")
         _a_person(person, "accept")
-        if person in (by, task.assignee):
+        self.svc.known(person)
+        if task.assignee not in (None, by):
+            raise WorkError(f"task {task.id} is {task.assignee}'s to hand over")
+        if person == by:
             raise WorkError(f"{person} can claim it: a hand-off goes to someone else")
         if offer := self.offers().get(task.id):
             to = offer.person or f"whoever is {offer.role}"
@@ -426,16 +462,15 @@ class Handovers:
     def take(self, h: Handover, by: str) -> None:
         """Move an open offer's cases and steps to ``by``, in the caller's transaction."""
         t = iso(now())
-        moved_cases = [
-            c for x in h.cases if (c := self.svc.case(x.id)).state is CaseState.OPEN and c.data.get("assignee") == h.by
-        ]
-        moved = {t.id for t in map(lambda x: self.svc.task(x.id), h.tasks) if t.open}
-        steps = [x for x in h.tasks if x.id in moved and self.svc.task(x.id).assignee == x.holder]
-        if h.task_id and not steps:
-            raise WorkError(f"the step in handover {h.id} is finished, or someone else has it now")
-        # a step that opened in one of its cases since the offer goes with the case
-        have = {x.id for x in h.tasks}
-        opened = [task for task in self._held(h.by)[1] if task.id not in have and task.case_id in {c.id for c in moved_cases}]
+        moved_cases = []
+        for x in h.cases:
+            case = self.svc.case(x.id)
+            if case.state is CaseState.OPEN and case.data.get("assignee") == h.by:
+                moved_cases.append(case)
+        # a step that opened in one of its cases since the offer goes with the case, unless it is offered to someone else
+        have, theirs = {x.id for x in h.tasks}, {i for o in self._offered() if o.id != h.id for i in o.items()}
+        in_cases = {c.id for c in moved_cases}
+        later = [x for x in self._held(h.by)[1] if x.id not in have and x.case_id in in_cases]
         for case in moved_cases:
             case.data["assignee"] = by
             self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
@@ -447,17 +482,25 @@ class Handovers:
                 correlation=case.correlation,
                 actor=by,
             )
-        for task_id in [*(x.id for x in steps), *(x.id for x in opened)]:
-            task = self.svc.task(task_id)
-            self.db.execute(
-                "UPDATE dispatch_tasks SET state = ?, assignee = ?, updated = ? WHERE id = ?",
-                (TaskState.CLAIMED.value, by, t, task_id),
+        taken = set(in_cases)
+        for step in [*h.tasks, *(self._item(task) for task in later if task.id not in theirs)]:
+            holder, args = ("assignee = ?", [step.holder]) if step.holder else ("assignee IS NULL AND queue = ?", [step.queue])
+            moved = self.db.execute(  # only while it is open and still where it was, whoever else is deciding
+                f"UPDATE dispatch_tasks SET state = ?, assignee = ?, updated = ? WHERE id = ? AND {holder} "
+                "AND state IN ('ready', 'claimed')",
+                [TaskState.CLAIMED.value, by, t, step.id, *args],
             )
+            if not moved:
+                continue
+            taken.add(step.id)
+            if step.id not in have:
+                h.tasks.append(step)
             said = f"{h.by} to {by}" + (f": {h.note.summary}" if h.note.summary else "")
+            task = self.svc.task(step.id)
             self.svc.handed_off(task, h.by, to_person=by, to_queue=task.queue, handover_id=h.id, summary=said)
-        taken = {c.id for c in moved_cases} | {x.id for x in steps}
+        if h.task_id and h.task_id not in taken:
+            raise WorkError(f"the step in handover {h.id} is finished, or someone else has it now")
         h.skipped = [i for i in [*(c.id for c in h.cases), *(x.id for x in h.tasks)] if i not in taken]
-        h.tasks += [self._item(x) for x in opened]
         self._settle(h, HandoverState.ACCEPTED, by, moving=bool(h.commands))
 
     async def decline(self, handover_id: str, by: str, reason: str = "", roles: Iterable[str] | None = None) -> Handover:
@@ -497,42 +540,53 @@ class Handovers:
         for r in self.db.query(f"SELECT * FROM dispatch_handovers WHERE moving = 1{where} ORDER BY settled", args):
             h = _handover(r)
             assert h.settled_by
+            down = ""
             for c in h.commands:
                 if c.state != "waiting":
                     continue
                 try:
-                    await self.svc.helm.reassign(c.id, to=h.settled_by, owner=h.by, handover_id=h.id)
-                    c.state, c.detail = "moved", ""
+                    if not down:
+                        await self.svc.helm.reassign(c.id, to=h.settled_by, owner=h.by, handover_id=h.id)
+                        c.state, c.detail = "moved", ""
                 except HelmRefused as e:
                     c.state, c.detail = "refused", str(e)
                 except HelmDown as e:
-                    for x in h.commands:
-                        x.detail = str(e) if x.state == "waiting" else x.detail
-                    break  # the rest would wait for the same timeout
+                    down = str(e)
+                if down:
+                    c.detail = down
             left = any(c.state == "waiting" for c in h.commands)
             self.db.execute("UPDATE dispatch_handovers SET body = ?, moving = ? WHERE id = ?", (self._body(h), int(left), h.id))
+            if down:
+                return  # the others would wait for the same silence
 
     # -- time --------------------------------------------------------------------------------------------------
     def sweep(self, at: datetime) -> list[str]:
         """Close offers of a step that ended or went elsewhere, and escalate those nobody answered in time, once."""
         late: list[str] = []
         for h in self._offered():
-            if h.task_id:
-                task = self.svc.task(h.task_id)
-                if not task.open or task.assignee != h.tasks[0].holder:
-                    self._settle(h, HandoverState.LAPSED, "sla")
-                    continue
-            if h.escalated or h.due > at:
-                continue
-            self.db.execute("UPDATE dispatch_handovers SET escalated = 1 WHERE id = ?", (h.id,))
-            self._record("escalated", h, "sla")
-            holder = h.tasks[0].holder if h.task_id else h.by
-            still = f"{h.size().capitalize()}: still {holder}'s." if holder else "It is still in its queue."
-            self._page(h, f"{h.to} hasn't accepted your handover", still, person=h.by)
-            if self.cfg.escalate_to:
-                self._page(h, f"{h.to} hasn't accepted {h.by}'s handover", still, queue=self.cfg.escalate_to)
-            late.append(h.id)
+            try:
+                with self.db.transaction():  # each on its own: one that fails doesn't hold up the others
+                    if self._sweep(h, at):
+                        late.append(h.id)
+            except Exception:
+                log.exception("handover %s couldn't be swept", h.id)
         return late
+
+    def _sweep(self, h: Handover, at: datetime) -> bool:
+        if self._stale(h):
+            self._settle(self._open(h.id), HandoverState.LAPSED, "sla")
+            return False
+        if h.due > at or not self.db.execute(
+            "UPDATE dispatch_handovers SET escalated = 1 WHERE id = ? AND state = 'offered' AND escalated = 0", (h.id,)
+        ):
+            return False
+        self._record("escalated", h, "sla")
+        holder = h.tasks[0].holder if h.task_id else h.by
+        still = f"{h.size().capitalize()}: still {holder}'s." if holder else "It is still in its queue."
+        self._page(h, f"{h.to} hasn't accepted your handover", still, person=h.by)
+        if self.cfg.escalate_to:
+            self._page(h, f"{h.to} hasn't accepted {h.by}'s handover", still, queue=self.cfg.escalate_to)
+        return True
 
     # -- telling -----------------------------------------------------------------------------------------------
     @staticmethod

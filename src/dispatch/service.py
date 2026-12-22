@@ -271,9 +271,12 @@ class DispatchService:
             await asyncio.sleep(every)
             try:
                 self.sweep()
-                await self.handovers.move_commands()
             except Exception:
                 log.exception("SLA sweep failed")
+            try:
+                await self.handovers.move_commands()
+            except Exception:
+                log.exception("moving handed over commands failed")
 
     async def stop(self) -> None:
         for t in self._tasks:
@@ -395,6 +398,13 @@ class DispatchService:
     def roles(self) -> list[str]:
         """Every role someone can hold here."""
         return sorted({*self.cfg.on_call.rotas, *(r for rs in self.cfg.roles.values() for r in rs)})
+
+    def known(self, person: str) -> None:
+        """Refuse a name nobody here has: work or pages sent to a misspelled one reach nobody. With sign-in, people come
+        from the provider, so the config can't say who exists."""
+        people = {*self.cfg.roles, *(p for shifts in self.cfg.on_call.rotas.values() for s in shifts for p in s.people)}
+        if people and self.cfg.sign_in is None and person not in people:
+            raise LookupError(f"no person {person!r} in roles or a rota (have: {', '.join(sorted(people))})")
 
     def rota_roles(self, person: str) -> list[str]:
         """The roles someone holds at one time or another: in the config, on a rota, or put on for now."""
@@ -864,8 +874,7 @@ class DispatchService:
     async def claim(self, task_id: str, person: str) -> Task:
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
-            if offer := self.handovers.step_offered_to(task_id, person):
-                self.handovers.take(offer, person)  # it was handed to them: claiming it accepts it
+            if self.handovers.claimed(task_id, person):  # it was handed to them: claiming it accepts it
                 return self.task(task_id)
             if task.state is TaskState.CLAIMED and task.assignee != person:
                 raise WorkError(f"task {task_id} is claimed by {task.assignee}")
@@ -1184,10 +1193,16 @@ class DispatchService:
                 task, case = _task(r), self.case(r["case_id"])
                 to = r["escalate_to"]
                 self.db.execute(
-                    "UPDATE dispatch_tasks SET escalated = 1, priority = ?, queue = COALESCE(?, queue), "
-                    "assignee = CASE WHEN ? IS NULL THEN assignee ELSE NULL END, "
-                    "state = CASE WHEN ? IS NULL THEN state ELSE 'ready' END, updated = ? WHERE id = ?",
-                    (task.priority.raised().value, to, to, to, iso(at), task.id),
+                    "UPDATE dispatch_tasks SET escalated = 1, priority = ?, queue = ?, assignee = ?, state = ?, updated = ? "
+                    "WHERE id = ?",
+                    (
+                        task.priority.raised().value,
+                        to or task.queue,
+                        None if to else task.assignee,
+                        TaskState.READY.value if to else task.state.value,
+                        iso(at),
+                        task.id,
+                    ),
                 )
                 late = self.task(task.id)
                 self._event(
@@ -1206,7 +1221,7 @@ class DispatchService:
                 if self.paging:
                     self.paging.overdue(late, case)
                 done.append(task.id)
-            late_offers = self.handovers.sweep(at)
+        late_offers = self.handovers.sweep(at)
         if done or late_offers:
             self.page(at)
         return done

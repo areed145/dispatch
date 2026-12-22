@@ -36,6 +36,7 @@ class FakeHelm:
     def __init__(self) -> None:
         self.owner = {"cmd_1": "kim", "cmd_2": "ned"}
         self.down = False
+        self.had: dict[str, list[dict[str, Any]]] = {}
         self.over: set[str] = set()
         self.asked: list[dict[str, Any]] = []
 
@@ -44,7 +45,7 @@ class FakeHelm:
 
         if self.down:
             raise httpx.ConnectError("refused", request=req)
-        if req.method == "GET":
+        if req.url.path == "/commands":
             who = req.url.params["owner"]
             return httpx.Response(
                 200,
@@ -54,6 +55,9 @@ class FakeHelm:
                     if o == who
                 ],
             )
+        if req.method == "GET":  # one command
+            cid = req.url.path.split("/")[2]
+            return httpx.Response(200, json={"id": cid, "owners": self.had.get(cid, [])})
         cid, body = req.url.path.split("/")[2], json.loads(req.content)
         self.asked.append(body)
         if cid in self.over:
@@ -311,3 +315,88 @@ def test_http(svc: DispatchService) -> None:
     assert c.post(f"/handovers/{hid}/decline", json={"by": "kim", "reason": "no"}).json()["reason"] == "no"
     hid = c.post("/handovers", json={"by": "lee", "person": "kim"}).json()["id"]
     assert c.post(f"/handovers/{hid}/withdraw", json={"person": "lee"}).json()["state"] == "withdrawn"
+
+
+async def test_a_step_offered_to_someone_else_stays_out_of_the_shift(svc: DispatchService) -> None:
+    case, step = await kims_case(svc)
+    await svc.handoff(step.id, "kim", person="sue")
+    await svc.handovers.accept((await svc.handovers.offer("kim", person="lee")).id, "lee")
+    assert svc.case(case.id).data["assignee"] == "lee" and svc.task(step.id).assignee == "kim"
+    assert (await svc.claim(step.id, "sue")).assignee == "sue"
+
+
+async def test_only_its_holder_offers_a_step(svc: DispatchService) -> None:
+    _, step = await kims_case(svc)
+    with pytest.raises(WorkError, match="kim's to hand over"):
+        await svc.handoff(step.id, "sue", person="ned")
+    with pytest.raises(WorkError, match="only a person"):
+        await svc.handoff(step.id, "agent:seer", person="ned")
+    with pytest.raises(LookupError, match="no person 'leee'"):
+        await svc.handoff(step.id, "kim", person="leee")
+
+
+async def test_an_offer_nobody_can_read_holds_nothing_up(svc: DispatchService) -> None:
+    _, step = await kims_case(svc)
+    await svc.handovers.offer("kim", person="lee")
+    _, other = await kims_case(svc, "B")
+    await svc.handoff(other.id, "kim", person="sue")
+    svc.db.execute('UPDATE dispatch_handovers SET body = \'{"later": 1, "note": {"x": 1}}\' WHERE task_id IS NULL')
+    assert svc.task(step.id).assignee == "kim" and svc.task(other.id).offer
+    assert step.id in svc.sweep(now() + timedelta(hours=5))
+    assert kinds(svc).count("work.handover.escalated") == 1
+
+
+async def test_a_step_back_in_its_queue_is_claimed_as_usual(svc: DispatchService) -> None:
+    _, step = await kims_case(svc)
+    await svc.handoff(step.id, "kim", person="lee")
+    await svc.release(step.id, "kim")
+    assert (await svc.claim(step.id, "lee")).assignee == "lee"
+    assert svc.handovers.find()[0].state is HandoverState.LAPSED
+
+
+async def test_an_offer_from_a_queue_lapses_when_the_step_moves_queue(svc: DispatchService) -> None:
+    case = await svc.start_case("task", "Gate", queue="operator")
+    [t] = svc.work_for("kim")
+    await svc.handoff(t.id, "kim", person="lee")
+    await svc.handoff(t.id, "kim", queue="supervisor")
+    svc.sweep()
+    assert svc.handovers.find()[0].state is HandoverState.LAPSED and svc.case(case.id).closed is None
+
+
+async def test_commands_still_on_their_way_are_said(svc: DispatchService, helm: FakeHelm) -> None:
+    await kims_case(svc)
+    h = await svc.handovers.offer("kim", person="lee")
+    helm.down = True
+    await svc.handovers.accept(h.id, "lee")
+    helm.down = False
+    draft = await svc.handovers.draft("lee")
+    assert "still on its way to lee" in draft["problems"][0]
+
+
+async def test_a_lost_answer_from_helm_is_not_a_refusal(svc: DispatchService, helm: FakeHelm) -> None:
+    await kims_case(svc)
+    h = await svc.handovers.offer("kim", person="lee")
+    helm.over.add("cmd_1")
+    helm.had["cmd_1"] = [{"name": "lee"}]
+    assert (await svc.handovers.accept(h.id, "lee")).commands[0].state == "moved"
+
+
+async def test_a_silent_helm_is_asked_once_a_sweep(svc: DispatchService, helm: FakeHelm) -> None:
+    helm.owner = {f"cmd_{i}": "kim" for i in range(3)}
+    a = await svc.handovers.offer("kim", person="lee", scope=Scope(commands=["cmd_0", "cmd_1"]))
+    calls = 0
+
+    async def silent(*a: Any, **k: Any) -> None:
+        nonlocal calls
+        calls += 1
+        from dispatch.helm import HelmDown
+
+        raise HelmDown("Helm did not answer")
+
+    svc.helm.reassign = silent  # type: ignore[method-assign]
+    await svc.handovers.accept(a.id, "lee")
+    b = await svc.handovers.offer("kim", person="lee", scope=Scope(commands=["cmd_2"]))
+    await svc.handovers.accept(b.id, "lee")
+    calls = 0
+    await svc.handovers.move_commands()
+    assert calls == 1 and all(c.detail for c in svc.handovers.get(a.id).commands)

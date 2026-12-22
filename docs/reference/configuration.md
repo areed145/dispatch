@@ -103,7 +103,7 @@ Everyone whose shift covers the moment is on. `dispatch check` prints who that i
 | `helm.url` | Helm's address, so a handover holds the commands waiting on someone. Without it, it holds none |
 | `helm.token` | Dispatch's own token there, normally `${ENV_VAR}` |
 | `helm.name` | What Helm calls Dispatch (`service:dispatch`): the name of the caller that token belongs to |
-| `helm.timeout` | Seconds to wait for Helm (5) |
+| `helm.timeout` | Seconds to wait for Helm (2). Keep it below what Conn waits for Dispatch |
 
 ## Paging
 
