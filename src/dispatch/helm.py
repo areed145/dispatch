@@ -63,9 +63,14 @@ class Helm:
             )
         try:
             r = await self._http.request(method, path, **kw)
-            body = r.json()
-        except (httpx.HTTPError, ValueError) as e:
+        except httpx.HTTPError as e:
             raise HelmSilent(f"Helm did not answer ({type(e).__name__})") from e
+        if r.status_code in (502, 503, 504):
+            raise HelmSilent(f"Helm answered {r.status_code}")  # a proxy, with no Helm behind it
+        try:
+            body = r.json()
+        except ValueError as e:
+            raise HelmDown(f"Helm answered {r.status_code}, and not in JSON") from e
         if r.status_code in REFUSALS:
             raise HelmRefused(str(body.get("detail") if isinstance(body, dict) else body))
         if r.status_code == 401:

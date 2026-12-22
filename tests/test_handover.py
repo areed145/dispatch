@@ -18,7 +18,7 @@ from dispatch.bus import MemoryBus
 from dispatch.db import Database, now
 from dispatch.errors import WorkError
 from dispatch.handover import HandoverState, Note, Scope
-from dispatch.helm import Helm, HelmDown, HelmLink, HelmSilent
+from dispatch.helm import Helm, HelmLink, HelmSilent
 from dispatch.models import Case, Task, TaskState
 from dispatch.service import DispatchService
 
@@ -37,6 +37,7 @@ class FakeHelm:
     def __init__(self) -> None:
         self.owner = {"cmd_1": "kim", "cmd_2": "ned"}
         self.down = False
+        self.broken: set[str] = set()
         self.had: dict[str, str] = {}
         self.over: set[str] = set()
         self.asked: list[dict[str, Any]] = []
@@ -61,6 +62,8 @@ class FakeHelm:
             return httpx.Response(200, json={"id": cid, "owner": self.had.get(cid)})
         cid, body = req.url.path.split("/")[2], json.loads(req.content)
         self.asked.append(body)
+        if cid in self.broken:
+            return httpx.Response(500, text="Internal Server Error")
         if cid in self.over:
             return httpx.Response(409, json={"detail": f"command {cid} is expired"})
         self.owner[cid] = body["to"]
@@ -404,27 +407,24 @@ async def test_a_silent_helm_is_asked_once_a_sweep(svc: DispatchService, helm: F
 
 async def test_one_command_helm_fails_on_or_a_bad_row_holds_up_no_other(svc: DispatchService, helm: FakeHelm) -> None:
     helm.owner = {f"cmd_{i}": "kim" for i in range(3)}
-    real, moved = svc.helm.reassign, []
-
-    async def fails(command_id: str, **k: Any) -> None:
-        if command_id != "cmd_2":
-            raise HelmDown("Helm answered 500")
-        moved.append(command_id)
-        await real(command_id, **k)
-
-    async def silent(*a: Any, **k: Any) -> None:
-        raise HelmSilent("Helm did not answer")
-
-    svc.helm.reassign = silent  # type: ignore[method-assign]
-    made = [await svc.handovers.offer("kim", person="lee", scope=Scope(commands=[f"cmd_{i}"])) for i in range(1)]
-    await svc.handovers.accept(made[0].id, "lee")
-    for i in (1, 2):
+    helm.broken = {"cmd_0", "cmd_1", "cmd_2"}
+    made = []
+    for i in range(3):
         h = await svc.handovers.offer("kim", person="lee", scope=Scope(commands=[f"cmd_{i}"]))
-        await svc.handovers.accept(h.id, "lee")
+        made.append(await svc.handovers.accept(h.id, "lee"))
     svc.db.execute('UPDATE dispatch_handovers SET body = \'{"note": {"x": 1}}\' WHERE id = ?', (made[0].id,))
-    svc.helm.reassign = fails  # type: ignore[method-assign]
+    helm.broken = {"cmd_1"}
     await svc.handovers.move_commands()
-    assert moved == ["cmd_2"] and svc.handovers.get(h.id).commands[0].state == "moved"
+    [broken], [fine] = (svc.handovers.get(h.id).commands for h in made[1:])
+    assert (broken.state, broken.detail) == ("waiting", "Helm answered 500, and not in JSON") and fine.state == "moved"
+
+
+async def test_an_offer_nobody_can_read_doesnt_stop_a_claim(svc: DispatchService) -> None:
+    _, step = await kims_case(svc)
+    await svc.handoff(step.id, "kim", person="lee")
+    await svc.release(step.id, "kim")
+    svc.db.execute('UPDATE dispatch_handovers SET body = \'{"note": {"x": 1}}\'')
+    assert (await svc.claim(step.id, "lee")).assignee == "lee"
 
 
 async def test_an_expired_command_they_once_had_is_not_moved(svc: DispatchService, helm: FakeHelm) -> None:

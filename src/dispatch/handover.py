@@ -243,10 +243,10 @@ class Handovers:
     def claimed(self, task_id: str, person: str) -> bool:
         """Accept the offer of just this step to just this person, if there is one that still holds."""
         rows = self.db.query(
-            "SELECT id FROM dispatch_handovers WHERE state = 'offered' AND task_id = ? AND to_person = ?", (task_id, person)
+            "SELECT * FROM dispatch_handovers WHERE state = 'offered' AND task_id = ? AND to_person = ?", (task_id, person)
         )
-        for r in rows:
-            h = self._open(r["id"])
+        for offer in _readable(rows):
+            h = self._open(offer.id)
             if self._stale(h):
                 self._settle(h, HandoverState.LAPSED, "sla")  # it is somewhere else now: claimed like any other
                 continue
@@ -558,11 +558,12 @@ class Handovers:
         assert h.settled_by
         silent = ""
         try:
-            for c in h.commands:
-                if c.state != "waiting":
-                    continue
-                c.detail = silent or "Helm hasn't answered yet"
+            waiting = [c for c in h.commands if c.state == "waiting"]
+            for c in waiting:
+                c.detail = "Helm hasn't answered yet"
+            for c in waiting:
                 if silent:
+                    c.detail = silent
                     continue
                 try:
                     await self.svc.helm.reassign(c.id, to=h.settled_by, owner=h.by, handover_id=h.id)
