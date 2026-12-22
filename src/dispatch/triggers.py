@@ -248,7 +248,11 @@ class RuleTrigger:
 
         subject = str(env.subject)
         if matches(self.cfg.open, subject):
-            if not self.wanted(env):
+            told = svc.recipient_for(self.name, env)  # a person said who hears about this one
+            if told is None and not self.wanted(env):
+                return
+            if told is not None and told.rule.quiet:
+                svc.tell_quietly(told.name, told.rule, self.title(env), env)
                 return
             data = env.data if isinstance(env.data, dict) else {"value": env.data}
             key = self.key(env, env.kind)
@@ -281,6 +285,7 @@ class RuleTrigger:
                 source=self.source(env),
                 group=group,
                 impact=impact,
+                to=told.rule.to if told else None,
             )
         elif self.cfg.close and matches(self.cfg.close, subject):
             key = self.key(env, self._open_kind())

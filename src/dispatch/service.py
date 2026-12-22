@@ -26,11 +26,12 @@ from .helm import Helm
 from .lattice import Lattice
 from .models import ActorKind, Case, CaseState, Priority, Step, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
-from .paging import Paging
+from .paging import PageRule, Paging
 from .processes import NextSteps, Processes
+from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
 from .settings import TOKEN, parse_duration
 from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warnings
-from .triggers import Group, Trigger, covering
+from .triggers import Group, RuleTrigger, Trigger, covering, fits
 
 log = logging.getLogger("dispatch.service")
 
@@ -115,6 +116,8 @@ GROUP = "_group"
 IMPACT = "_impact"
 # The alarm's time to respond, when its trigger takes it: within_s, the time it is due by, and the steps it times.
 RESPOND = "_respond"
+# The role a recipient rule sends the first step to, whoever the process names.
+TO = "_to"
 
 # Columns added after the first release, for stores made before them.
 ADDED_COLUMNS = [
@@ -214,6 +217,7 @@ class DispatchService:
         self.helm = Helm(cfg.helm)
         self.handovers = Handovers(self, cfg.handover)
         self.setups = SetupStore(db)
+        self.recipients = RecipientStore(db)
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
         self._heard: dict[str, str] = {}  # the consumers running now, and the pattern each reads
@@ -407,6 +411,90 @@ class DispatchService:
             self.left_out = left
             await self._put_to_work(run)
             return gone
+
+    # -- who hears about one alarm ---------------------------------------------------------------------------
+    def recipient(self, name: str) -> StoredRecipient:
+        for r in self.recipients.all():
+            if r.name == name:
+                return r
+        raise LookupError(f"no recipient rule {name!r}")
+
+    def recipient_for(self, trigger: str, env: Envelope) -> StoredRecipient | None:
+        """The oldest rule of a trigger that an event fits."""
+        return next((r for r in self.recipients.all() if r.rule.trigger == trigger and fits(env, r.rule.when)), None)
+
+    async def set_recipient(
+        self, name: str, rule: RecipientRule, by: str, *, version: int | None = None, dry_run: bool = False
+    ) -> RecipientPlan:
+        """Say who hears about the events that fit a rule: a new one, or a change to ``version`` of it. The same one again
+        changes nothing. ``dry_run`` only checks it."""
+        if not TOKEN.match(name):
+            raise ValueError(f"recipient rule {name!r} must be lowercase letters, digits, '-' or '_'")
+        async with self._setting_up:
+            others = self.recipients.all()
+            old = next((r for r in others if r.name == name), None)
+            changed = old is None or old.rule != rule
+            if changed:
+                self._current(name, old, version)
+            if not isinstance(next((t for t in self.triggers if t.name == rule.trigger), None), RuleTrigger):
+                have = sorted(t.name for t in self.triggers if isinstance(t, RuleTrigger))
+                raise ValueError(f"no trigger {rule.trigger!r} that opens cases by a rule (have: {have})")
+            same = [r.name for r in others if r.name != name and (r.rule.trigger, r.rule.when) == (rule.trigger, rule.when)]
+            if same:
+                raise WorkError(f"recipient rule {same[0]!r} already says who hears about that")
+            if self.paging is None and rule.quiet:
+                raise ValueError(
+                    "this node pages nobody, so nobody would hear of it: give its config file a paging section first"
+                )
+            plan = RecipientPlan(name=name, changed=changed, version=old.version if old else None)
+            if not self._held(self.cfg, rule.to):
+                if self.cfg.sign_in is None:
+                    raise ValueError(f"nobody holds {rule.to!r}, so nobody would hear of it")
+                plan.warnings.append(f"no one here is known to hold {rule.to!r}: it is up to who signs in with it")
+            if self.paging is None:
+                plan.warnings.append("this node pages nobody: the case waits in the queue")
+            if dry_run or not changed:
+                return plan
+            plan.version = old.version + 1 if old else 1
+            with self.db.transaction():
+                self.recipients.put(name, rule, plan.version, by)
+                self._recipient_event("changed", name, rule, by)
+            return plan
+
+    async def remove_recipient(self, name: str, by: str, *, version: int) -> StoredRecipient:
+        """Take ``version`` of a rule away: its trigger and process say who hears from then on."""
+        async with self._setting_up:
+            old = self.recipient(name)
+            self._current(name, old, version)
+            with self.db.transaction():
+                self.recipients.remove(name)
+                self._recipient_event("removed", name, old.rule, by)
+            return old
+
+    def _recipient_event(self, what: str, name: str, rule: RecipientRule, by: str) -> None:
+        data = {"name": name, "by": by, "trigger": rule.trigger, "to": rule.to, "quiet": rule.quiet}
+        self.outbox.record(f"recipient.{what}", f"recipient:{name}", data, actor=by)
+
+    @staticmethod
+    def _current(name: str, old: StoredRecipient | None, version: int | None) -> None:
+        """Refuse a change to anything but the version that is there, so nobody's change is lost unseen."""
+        what = f"recipient rule {name!r}"
+        if old is None and version is not None:
+            raise WorkError(f"{what} isn't there any more")
+        if old is not None and version is None:
+            raise WorkError(f"{what} is already there: to change it, say which version (it is at {old.version})")
+        if old is not None and version != old.version:
+            raise WorkError(f"{what} was changed since: it is at version {old.version}, not {version}")
+
+    def tell_quietly(self, name: str, rule: RecipientRule, title: str, env: Envelope) -> None:
+        """One page without a sound about an event that opens no case."""
+        if self.paging is None:
+            return
+        words = title.replace("{", "{{").replace("}", "}}")  # already filled in
+        page = PageRule(name=name, match=str(env.subject), to=rule.to, quiet=True, title=words)
+        with self.db.transaction():
+            self.paging.event(page, env, f"recipient:{name}")
+        self.page()
 
     async def _put_to_work(self, run: Running) -> None:
         self._use(run)
@@ -737,6 +825,7 @@ class DispatchService:
         respond_steps: list[str] | None = None,
         group: Group | None = None,
         impact: list[dict[str, Any]] | None = None,
+        to: str | None = None,
     ) -> Case:
         """Start a case. With a ``key`` that matches an open case, that case is returned and counted again instead.
 
@@ -747,7 +836,8 @@ class DispatchService:
         (every step when empty) are due that long after the case opens, instead of after their own SLA (relay#112).
 
         ``group`` lets a knock-on alert join the open case about its root instead of opening one (:meth:`joins`).
-        ``impact`` is what Lattice says is downstream of the entities, kept on the case and sent when it opens."""
+        ``impact`` is what Lattice says is downstream of the entities, kept on the case and sent when it opens.
+        ``to`` is the role whose queue the first step goes to, whoever the process names (:mod:`dispatch.recipients`)."""
         proc = self.processes.get(process)
         with self.db.transaction():
             if key and member is not None and not self.open_case_by_key(key) and (root := self.joins(key, group)):
@@ -765,6 +855,7 @@ class DispatchService:
                     "respond_within_s": respond_within.total_seconds() if respond_within is not None else None,
                     "respond_steps": respond_steps,
                     "group": group.model_dump(mode="json") if group else None,
+                    **({"to": to} if to else {}),
                 }
                 self._group(root, key, member, priority, start, actor)
                 return self.case(root.id)
@@ -819,6 +910,8 @@ class DispatchService:
                 case.data.setdefault("queue", queue)
             if assignee:
                 case.data.setdefault("assignee", assignee)
+            if to:
+                case.data[TO] = to
             self.db.execute(
                 "INSERT INTO dispatch_cases (id, process, title, state, priority, site, entities, data, key, correlation, "
                 "opened, triage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -962,6 +1055,9 @@ class DispatchService:
         t = now()
         assignee = step.person or (None if (step.role or step.agent) else case.data.get("assignee")) or None
         queue = step.role or (f"agent:{step.agent}" if step.agent else None) or case.data.get("queue") or self.cfg.default_queue
+        to = case.data.get(TO)
+        if to and not self.db.one("SELECT id FROM dispatch_tasks WHERE case_id = ?", (case.id,)):  # its first step
+            assignee, queue = None, to
         due = t + parse_duration(step.sla) if step.sla else None
         respond = case.data.get(RESPOND)
         if respond and (not respond.get("steps") or step.name in respond["steps"]):

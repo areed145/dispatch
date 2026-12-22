@@ -313,8 +313,8 @@ class Paging:
         )
 
     def waiting(self, task: Task, case: Case) -> None:
-        """A task is waiting in a queue: page it when the queue has an escalation."""
-        if task.assignee is None and task.queue in self.cfg.escalation:
+        """A task is waiting in a queue: page it when the queue has an escalation, or a person said that this one goes there."""
+        if task.assignee is None and (task.queue in self.cfg.escalation or (task.queue and task.queue == case.data.get("_to"))):
             published = parse_time((case.data.get("_source") or {}).get("sent"))
             self._add(task.id, "new", case=case, task=task, queue=task.queue, priority=task.priority, published=published)
 

@@ -102,3 +102,26 @@ triage, on its own SLA by leaving it out of `steps`.
 | `lattice.*.review.added` | Settle a suggested match, closed when the review item is decided |
 | A Home Assistant event, such as a door open for two hours | Check the door |
 | A request from a person or an agent | Any process, through `POST /cases` or the MCP server |
+
+## Who hears about one alarm
+
+A trigger treats every alarm the same way: its process says whose queue a case goes to. A person who makes one alarm on a
+screen wants to say who hears about that one, without editing the site's setup. A recipient rule does that:
+
+```bash
+curl -X PUT http://dispatch:8093/api/recipients/front-door-open -H "Authorization: Bearer $DISPATCH_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"trigger": "sigint-alarms", "when": {"data.record": "front-door-open"}, "to": "owner"}'
+```
+
+- **It belongs to a trigger, so there is one case.** The trigger still opens the case, joins a knock-on to its root and
+  clears it. A second trigger for the same alarm would open a second case.
+- **Only the first step moves**, to the queue of the role in `to`. Whoever holds that role is paged, by its escalation if it
+  has one. The later steps go where the process says.
+- **`quiet: true` opens no case.** Whoever holds the role gets one page without a sound.
+- **A rule wins over the trigger's `when`.** An alert the trigger leaves out is heard when a rule names it.
+- **A rule nobody would hear is refused**, such as one to a role that nobody holds.
+- **A change names the version it changes** (`?version=2`), and is refused when someone changed it first.
+- **Rules are kept beside the setups.** Sending a site's setup again leaves them.
+
+A page rule of a setup or the config file that matches the same event still sends its own page.

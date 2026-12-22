@@ -1,0 +1,178 @@
+"""Who hears about one alarm, set on its own (areed145/relay#199)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from dispatch.app import create_app
+from dispatch.bus import MemoryBus
+from dispatch.config import Config
+from dispatch.db import Database
+from dispatch.errors import WorkError
+from dispatch.models import CaseState
+from dispatch.recipients import RecipientRule
+from dispatch.service import DispatchService
+
+from .test_setups import alert, setup
+
+ALARMS: dict[str, Any] = {
+    "name": "sigint-alarms", "open": "sigint.*.alert.opened", "close": "sigint.*.alert.closed", "when": {"data.class": "alarm"},
+    "process": "alarm", "triage": True, "feedback": "data.alert_id", "key": ["data.alert_id"], "group_by": "data.root_entity",
+    "title": "{data[summary]}",
+}  # fmt: skip
+NODE: dict[str, Any] = {
+    "site": "lake",
+    "store": "memory",
+    "processes": {
+        "alarm": {"close_on": ["cleared"], "steps": [{"name": "triage", "role": "on-call"}, {"name": "respond", "role": "ops"}]}
+    },
+    "triggers": [ALARMS],
+    "roles": {"adam": ["on-call", "ops"], "sam": ["owner"]},
+    "paging": {"batch": "0s", "escalation": {"on-call": [{"to": "on-call"}]}},
+}
+
+
+def rule(**kw: Any) -> RecipientRule:
+    given = {"trigger": "sigint-alarms", "when": {"data.record": "front-door"}, "to": "owner"}
+    return RecipientRule.model_validate(given | kw)
+
+
+def went_off(i: str = "a-1", record: str = "front-door", kind: str = "opened", **data: Any) -> Any:
+    env = alert(f"sigint.alert.{kind}", i)
+    env.data |= {"record": record, "class": "alarm", "summary": "Front door open {10 min}"} | data
+    return env
+
+
+async def node(db: Database | None = None, **kw: Any) -> DispatchService:
+    svc = DispatchService(Config.model_validate(NODE | kw), db or Database("memory"), MemoryBus("dispatch", "lake"))
+    await svc.connect()
+    return svc
+
+
+async def deliver(svc: DispatchService, *envs: Any) -> None:
+    bus: Any = svc.bus
+    for env in envs:
+        await bus.deliver(env)
+
+
+async def pages(svc: DispatchService) -> list[dict[str, Any]]:
+    await svc.outbox.flush()
+    bus: Any = svc.bus
+    return [e.data for e in bus.published if e.kind == "work.page.requested"]
+
+
+async def test_one_alarm_goes_to_someone_else_and_opens_one_case() -> None:
+    svc = await node()
+    await svc.set_recipient("front-door", rule(), "adam")
+    await deliver(svc, went_off("a-1"), went_off("a-2", record="freezer-warm"))
+    door, freezer = sorted(svc.cases(), key=lambda c: c.data["alert_id"])
+    assert [t.queue for t in svc.work_for("sam")] == ["owner"] and [t.queue for t in svc.work_for("adam")] == ["on-call"]
+    assert [(p["case_id"], p["to"]) for p in await pages(svc)] == [(door.id, ["sam"]), (freezer.id, ["adam"])]
+    await svc.accept(door.id, "sam")
+    [respond] = [t for t in svc.case_detail(door.id)["tasks"] if t["step"] == "respond"]
+    assert respond["queue"] == "ops"  # only the first step moves
+    await deliver(svc, went_off("a-1", kind="closed"))
+    assert svc.case(door.id).state is CaseState.CLOSED
+
+
+async def test_a_quiet_one_is_a_page_without_a_sound_and_no_case() -> None:
+    svc = await node()
+    await svc.set_recipient("front-door", rule(quiet=True), "adam")
+    event = went_off("a-1", **{"class": "alert"})  # which the trigger alone would leave out
+    await deliver(svc, event, event, went_off("a-1", kind="closed"))
+    assert not svc.cases()
+    [page] = await pages(svc)
+    assert page["quiet"] and page["to"] == ["sam"] and page["title"] == "Front door open {10 min}"
+
+
+async def test_what_no_rule_fits_goes_as_before() -> None:
+    svc = await node()
+    await svc.set_recipient("front-door", rule(quiet=True), "adam")
+    await deliver(svc, went_off("a-3", record="x", **{"class": "alert"}), went_off("a-4", record="x"))
+    assert [c.data["alert_id"] for c in svc.cases()] == ["a-4"]
+
+
+async def test_a_knock_on_still_joins_its_root() -> None:
+    svc = await node()
+    await svc.set_recipient("front-door", rule(), "adam")
+    await deliver(svc, went_off("a-1", record="power"), went_off("a-2", root_entity="ent_F"))
+    [case] = svc.cases()
+    await svc.decline(case.id, "adam")  # its root was a false alarm, so it gets a case after all, for who the rule says
+    assert [t.queue for t in svc.work_for("sam")] == ["owner"]
+
+
+async def test_a_stale_change_is_refused_and_the_same_one_again_is_not() -> None:
+    svc = await node()
+    assert (await svc.set_recipient("front-door", rule(), "adam")).version == 1
+    with pytest.raises(WorkError, match="already there.*at 1"):
+        await svc.set_recipient("front-door", rule(quiet=True), "sam")
+    assert (await svc.set_recipient("front-door", rule(quiet=True), "sam", version=1)).version == 2
+    for dry in (True, False):
+        with pytest.raises(WorkError, match="at version 2, not 1"):
+            await svc.set_recipient("front-door", rule(to="ops"), "adam", version=1, dry_run=dry)
+    again = await svc.set_recipient("front-door", rule(quiet=True), "sam", version=1)
+    assert not again.changed and again.version == 2
+    with pytest.raises(WorkError, match="at version 2"):
+        await svc.remove_recipient("front-door", "adam", version=1)
+    await svc.remove_recipient("front-door", "adam", version=2)
+    with pytest.raises(WorkError, match="isn't there"):
+        await svc.set_recipient("front-door", rule(), "adam", version=2)
+    await svc.outbox.flush()
+    bus: Any = svc.bus
+    told = [(e.kind, e.data["by"]) for e in bus.published if ".recipient." in e.kind]
+    assert told == [("work.recipient.changed", "adam"), ("work.recipient.changed", "sam"), ("work.recipient.removed", "adam")]
+
+
+async def test_a_rule_that_reaches_nobody_or_repeats_another_is_refused() -> None:
+    svc = await node()
+    for bad in (rule(to="nobody"), rule(trigger="gone")):
+        with pytest.raises(ValueError):
+            await svc.set_recipient("front-door", bad, "adam")
+    with pytest.raises(ValueError):
+        await svc.set_recipient("Front Door", rule(), "adam")
+    for given in ({"to": "agent:seer"}, {"to": ""}, {"when": {}}, {"too": "ops"}):
+        with pytest.raises(ValueError):
+            rule(**given)
+    await svc.set_recipient("front-door", rule(), "adam")
+    with pytest.raises(WorkError, match="'front-door' already says"):
+        await svc.set_recipient("other", rule(to="ops"), "adam")
+    unpaged = await node(paging=None)
+    with pytest.raises(ValueError, match="pages nobody"):
+        await unpaged.set_recipient("front-door", rule(quiet=True), "adam")
+    assert (await unpaged.set_recipient("front-door", rule(), "adam")).warnings
+
+
+async def test_a_check_changes_nothing_and_a_sites_setup_leaves_the_rules() -> None:
+    db = Database("memory")
+    svc = await node(db)
+    assert (await svc.set_recipient("front-door", rule(), "adam", dry_run=True)).changed and not svc.recipients.all()
+    await svc.set_recipient("front-door", rule(), "adam")
+    await svc.set_up("hewie", setup(paging={}), "service:onboard")
+    await svc.set_up("hewie", setup(paging={}, roles={}), "service:onboard")
+    await svc.take_down("hewie", "service:onboard")
+    again = await node(db)  # after a restart too
+    assert [(r.name, r.version, r.by) for r in again.recipients.all()] == [("front-door", 1, "adam")]
+
+
+def test_the_routes() -> None:
+    callers = [
+        {"name": "service:conn", "token": "c0nn", "may": ["setup"]},
+        {"name": "agent:seer", "token": "s33r"},
+    ]
+    cfg = Config.model_validate(NODE | {"http": {"callers": callers}})
+    c = TestClient(create_app(cfg, start=False))
+    body = rule().model_dump()
+    url = "/api/recipients/front-door"
+    assert c.put(url, json=body, headers={"Authorization": "Bearer s33r"}).status_code == 403
+    c.headers["Authorization"] = "Bearer c0nn"
+    assert c.put(f"{url}?dry_run=true", json=body).json()["changed"] and c.get("/api/recipients").json() == []
+    assert c.put(url, json=body).json() == {"name": "front-door", "changed": True, "version": 1, "warnings": []}
+    assert c.get(url).json()["rule"] == body and len(c.get("/api/recipients").json()) == 1
+    assert c.put(url, json=body | {"quiet": True}).status_code == 409
+    assert c.put(f"{url}?version=1", json=body | {"to": "nobody"}).status_code == 422
+    assert c.delete(url).status_code == 422 and c.delete(f"{url}?version=3").status_code == 409
+    assert c.delete(f"{url}?version=1").json()["by"] == "service:conn"
+    assert c.get(url).status_code == 404 and c.delete(f"{url}?version=1").status_code == 404
