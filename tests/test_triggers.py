@@ -193,3 +193,146 @@ async def test_a_drill_can_scale_the_time_to_respond() -> None:
     [triage] = s.case_detail(case.id)["tasks"]
     assert triage["due"] is not None  # no steps named: every step is due by it
     await s.outbox.stop()
+
+
+# -- one failure, one case (relay#98, relay#72) ---------------------------------------------------------------------
+from typing import Any  # noqa: E402
+
+import httpx  # noqa: E402
+import pytest  # noqa: E402
+
+from dispatch.lattice import Lattice, LatticeLink  # noqa: E402
+from dispatch.models import Triage  # noqa: E402
+
+GROUPED: dict[str, Any] = {
+    "group_by": "data.root_entity",
+    "title": "{data[summary]}",
+    "priority": {"field": "data.priority", "map": {"urgent": "urgent", "high": "high", "low": "low"}},
+}
+
+
+def opened(alert_id: str, entity: str, root: str | None = None, **data: object) -> Envelope:
+    marks = {"consequence_of": "a-trip", "root_entity": root} if root else {}
+    body = {"alert_id": alert_id, "summary": f"{entity} is low", **marks, **data}
+    return Envelope(source=SIGINT, kind="sigint.alert.opened", entities=[entity], data=body)
+
+
+async def _deliver(s: DispatchService, *envs: Envelope) -> None:
+    bus: MemoryBus = s.bus  # type: ignore[assignment]
+    for e in envs:
+        await bus.deliver(e)
+
+
+
+async def test_knock_on_alerts_join_the_roots_case() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-own", "lt-w7"), opened("a-trip", "lt-unit"), opened("a-hdr", "lt-hdr", "lt-unit"),
+                   opened("a-w1", "lt-w1", "lt-unit"))
+    assert len(s.cases()) == 2 and len(s.triage_queue()) == 2  # the trip, and the well with a fault of its own
+    [trip] = s.cases(entity="lt-unit")
+    assert trip.occurrences == 3 and len(s.case_detail(trip.id)["tasks"]) == 1  # one triage, so one page
+    assert s.case_detail(trip.id)["alerts"] == [
+        {"id": i, "title": t, "entities": [e], "state": "open", "joined": j, "at": a["at"]}
+        for (i, t, e, j), a in zip(
+            [("a-trip", "lt-unit is low", "lt-unit", "opened"), ("a-hdr", "lt-hdr is low", "lt-hdr", "grouped"),
+             ("a-w1", "lt-w1 is low", "lt-w1", "grouped")], s.case_detail(trip.id)["alerts"], strict=True)
+    ]
+    assert [c.id for c in s.cases(entity="lt-w1")] == [trip.id]  # asked about the well, Dispatch names the trip's case
+    await _deliver(s, opened("a-w1", "lt-w1", "lt-unit"))  # delivered twice
+    assert s.case(trip.id).occurrences == 3
+    await _deliver(s, alert("closed", "a-trip"), alert("closed", "a-hdr"))
+    assert s.case(trip.id).state is CaseState.OPEN  # one well is still low
+    await _deliver(s, alert("closed", "a-w1"))
+    assert s.case(trip.id).state is CaseState.CLOSED and s.case(trip.id).outcome == "cleared"
+
+
+async def test_without_a_root_case_the_first_knock_on_opens_one_and_the_rest_join_it() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-w1", "lt-w1", "lt-unit"), opened("a-w2", "lt-w2", "lt-unit"), opened("a-x", "lt-x", "lt-other"))
+    assert sorted(c.occurrences for c in s.cases()) == [1, 2]
+
+
+async def test_the_window_and_the_trigger_bound_a_group() -> None:
+    s = await _svc(**GROUPED, window="1h")
+    await _deliver(s, opened("a-trip", "lt-unit"))
+    late = opened("a-w1", "lt-w1", "lt-unit")
+    late.time = late.time + timedelta(hours=2)
+    await _deliver(s, late)
+    assert len(s.cases()) == 2
+    ungrouped = await _svc()
+    await _deliver(ungrouped, opened("a-trip", "lt-unit"), opened("a-w1", "lt-w1", "lt-unit"))
+    assert len(ungrouped.cases()) == 2  # off unless the trigger asks
+    with pytest.raises(ValueError):
+        await _svc(**GROUPED, window="soon")
+
+
+async def test_a_knock_on_follows_a_merge_and_raises_the_priority() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-other", "lt-power"), opened("a-trip", "lt-unit"), opened("a-w1", "lt-w1", "lt-unit"))
+    [power], [trip] = s.cases(entity="lt-power"), s.cases(entity="lt-unit")
+    await s.merge(trip.id, power.id, "jo")
+    await _deliver(s, opened("a-w2", "lt-w2", "lt-unit", priority="urgent"))
+    d = s.case_detail(power.id)
+    assert [(a["id"], a["joined"]) for a in d["alerts"]] == [
+        ("a-other", "opened"), ("a-trip", "merged"), ("a-w1", "grouped"), ("a-w2", "grouped")]
+    assert d["priority"] == "urgent" and d["tasks"][0]["priority"] == "urgent"
+    await _deliver(s, *(alert("closed", a) for a in ("a-other", "a-trip", "a-w1", "a-w2")))
+    assert s.case(power.id).state is CaseState.CLOSED
+
+
+async def test_declining_the_root_gives_its_open_knock_ons_a_case() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-trip", "lt-unit"), *(opened(f"a-w{i}", f"lt-w{i}", "lt-unit") for i in (1, 2, 3)),
+                   alert("closed", "a-w1"))
+    [trip] = s.cases()
+    await s.decline(trip.id, "jo", "the speed sensor failed")
+    [left] = s.cases(state=CaseState.OPEN)  # one case, one page, for the two wells still low
+    assert left.triage is Triage.PENDING and left.title == "lt-w2 is low"
+    assert [a["id"] for a in s.case_detail(left.id)["alerts"]] == ["a-w2", "a-w3"]
+    await _deliver(s, alert("closed", "a-w2"), alert("closed", "a-w3"))
+    assert s.case(left.id).state is CaseState.CLOSED
+
+
+async def test_a_close_that_beats_a_knock_on_is_held() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-trip", "lt-unit"), alert("closed", "a-w1"), opened("a-w1", "lt-w1", "lt-unit"))
+    [trip] = s.cases()
+    assert [a["state"] for a in s.case_detail(trip.id)["alerts"]] == ["open", "cleared"] and trip.state is CaseState.OPEN
+
+
+PUMP = {"id": "lt-water", "name": "lake/Water", "kind": "service", "depth": 1}
+
+
+def _lattice(answer: Any) -> tuple[Lattice, list[httpx.Request]]:
+    asked: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        asked.append(req)
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(200, json={"entities": answer})
+
+    return Lattice(LatticeLink(url="http://lattice", token="t"), transport=httpx.MockTransport(handler)), asked
+
+
+async def test_a_well_pump_alarm_affects_the_houses_water() -> None:
+    """relay#72: the case says what it affects and how urgent that makes it, and what is downstream joins it."""
+    s = await _svc(**GROUPED, impact={"priority": {"service": "high"}})
+    s.lattice, asked = _lattice([PUMP])
+    await _deliver(s, opened("a-pump", "lt-pump", priority="low"))
+    [case] = s.cases()
+    assert s.case_detail(case.id)["impact"] == [PUMP] and case.priority is Priority.HIGH
+    assert asked[0].url.path == "/api/ns/home/entities/lt-pump/impact" and asked[0].headers["authorization"] == "Bearer t"
+    sent = next(e for e in s.outbox.history(case.id) if "opened" in str(e))
+    assert sent["data"]["impact"] == [PUMP]
+    await _deliver(s, opened("a-tank", "lt-tank", "lt-pump"), opened("a-tap", "lt-tap", "lt-pump"))
+    assert len(s.cases()) == 1 and s.case(case.id).occurrences == 3
+    assert len(asked) == 1  # only the case that opened
+
+
+async def test_lattice_being_down_never_holds_a_case_back() -> None:
+    s = await _svc(**GROUPED, impact={})
+    s.lattice, asked = _lattice(httpx.ConnectError("down"))
+    await _deliver(s, opened("a-1", "lt-1"), opened("a-2", "lt-2"))
+    assert len(s.cases()) == 2 and all(s.case_detail(c.id)["impact"] == [] for c in s.cases())
+    assert len(asked) == 1  # then left alone for a minute

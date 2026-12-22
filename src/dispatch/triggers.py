@@ -20,12 +20,23 @@ Every rule lives in configuration; nothing about Sigint, Lattice or Home Assista
           field: data.respond_within_s        # seconds, on the event that opens the case
           steps: [respond]                    # which steps it times (default: every step)
           scale: 1.0                          # for drills that compress time: a night in minutes
+        group_by: data.root_entity            # an alert that names its root joins the root's open case
+        window: 4h                            # when that case opened at most this long before the alert
+        impact:                               # ask Lattice what the case affects (needs ``lattice.url``)
+          depth: 6                            # how many relations away to look
+          priority: {service: high}           # affecting an entity of this kind makes the case at least this urgent
 
 One case holds the set of its alerts: every alert counted against it (a repeat on its key, or a case merged into it)
 is a member, and the case clears when its last member clears, never on the first close. A trigger's open and close
 are read by one durable consumer, in the order Relay stored them, so after a backlog a close can't overtake its open;
 a close that still arrives first (from another stream, say) is held for ``hold`` and applied when its case opens,
 which then opens already cleared.
+
+With ``group_by``, one failure is one case. An alert that carries the field (Sigint's ``root_entity``, on an alert that
+is a knock-on of another) joins the open case of the same trigger about that entity: it becomes one of the case's alerts,
+with no triage, task or page of its own. With no such case, it opens its own, and the next knock-on of the same root
+joins that one. If the root's case is declined as a false alarm, the alerts grouped under it that are still open get a
+case again.
 
 A triaged case publishes ``work.<site>.case.triaged`` with the decision, a label for the source (``true`` when
 accepted, ``false`` when declined, ``consequential`` when merged into another case) and the ``source`` it came from:
@@ -36,7 +47,7 @@ calls it.
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -78,6 +89,28 @@ class SlaFrom(BaseModel):
     scale: float = Field(default=1.0, gt=0)
 
 
+class Group(BaseModel):
+    """What an alert may share a case with: the open case of ``trigger`` about ``root``, opened since ``since``."""
+
+    trigger: str
+    root: str | None = None
+    since: datetime
+
+
+class ImpactRule(BaseModel):
+    """Ask Lattice what is downstream of a case's entities, and let what it is raise the priority (relay#72)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    depth: int = Field(default=6, ge=1, le=12)
+    priority: dict[str, Priority] = Field(default_factory=dict)
+
+    def raised(self, priority: Priority, impact: list[dict[str, Any]]) -> Priority:
+        """``priority``, or the most urgent one an affected entity's kind asks for."""
+        return min([priority, *(self.priority[x["kind"]] for x in impact if x.get("kind") in self.priority)],
+                   key=lambda p: p.rank)
+
+
 class RuleConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -97,6 +130,9 @@ class RuleConfig(BaseModel):
     member: str | None = None
     hold: str = "15m"
     sla_from: SlaFrom | None = None
+    group_by: str | None = None
+    window: str = "4h"
+    impact: ImpactRule | None = None
 
 
 def lookup(env: Envelope, path: str) -> Any:
@@ -127,6 +163,7 @@ class RuleTrigger:
         check_pattern(cfg.open)
         if cfg.close:
             check_pattern(cfg.close)
+        parse_duration(cfg.window)
         self.cfg = cfg
         self.name = cfg.name
 
@@ -209,12 +246,24 @@ class RuleTrigger:
                 return
             data = env.data if isinstance(env.data, dict) else {"value": env.data}
             key = self.key(env, env.kind)
+            group = None
+            if self.cfg.group_by:
+                root = lookup(env, self.cfg.group_by)
+                group = Group(
+                    trigger=self.name,
+                    root=str(root) if root else None,
+                    since=env.time - parse_duration(self.cfg.window),
+                )
+            priority, impact = self.priority(env), None
+            if self.cfg.impact and svc.joins(key, group) is None:  # only a case about to open is worth asking for
+                impact = await svc.lattice.downstream(env.entities, self.cfg.impact.depth)
+                priority = self.cfg.impact.raised(priority, impact or [])
             await svc.start_case(
                 self.cfg.process,
                 self.title(env),
                 entities=env.entities,
                 data=data,
-                priority=self.priority(env),
+                priority=priority,
                 key=key,
                 member=self.member(env, key),
                 respond_within=self.respond_within(env),
@@ -224,6 +273,8 @@ class RuleTrigger:
                 actor=f"trigger:{self.name}",
                 triage=self.cfg.triage,
                 source=self.source(env),
+                group=group,
+                impact=impact,
             )
         elif self.cfg.close and matches(self.cfg.close, subject):
             key = self.key(env, self._open_kind())

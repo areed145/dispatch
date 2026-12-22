@@ -6,8 +6,8 @@ and `/` needs `Authorization: Bearer <token>`. A running node serves its OpenAPI
 | Route | Does |
 |---|---|
 | `POST /cases` | Start a case: `process`, `title`, `entities`, `data`, `priority`, `key`, `queue`, `assignee` |
-| `GET /cases?state=&process=&entity=&triage=&limit=` | Cases, newest first; `triage=pending` for the triage queue |
-| `GET /cases/{id}` | One case with its tasks and history |
+| `GET /cases?state=&process=&entity=&triage=&limit=` | Cases, newest first; `triage=pending` for the triage queue. `entity` finds cases about it, and cases that hold an alert about it |
+| `GET /cases/{id}` | One case with its `tasks`, `history`, `alerts` (each with its `title`, `entities`, `state` and how it `joined`: `opened`, `repeated`, `grouped` or `merged`) and `impact` (what Lattice says is downstream) |
 | `PATCH /cases/{id}` | Change priority, `close` with an outcome, or `cancel` |
 | `POST /cases/{id}/accept` | `{"person": ...}`: take a case out of [triage](../explanation/cases.md#triage); 409 if it isn't in triage |
 | `POST /cases/{id}/decline` | `{"by": ..., "reason": ...}`: close a case in triage as not a real problem |
