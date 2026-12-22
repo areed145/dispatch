@@ -29,6 +29,13 @@ def parse_duration(text: str | int | float) -> timedelta:
     return timedelta(**{_UNITS[m.group(2)]: int(m.group(1))})
 
 
+def env(value: str | None) -> str | None:
+    """``${NAME}`` reads the environment, so secrets stay out of the file."""
+    if value and value.startswith("${") and value.endswith("}"):
+        return os.environ.get(value[2:-1])
+    return value
+
+
 class Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -56,6 +63,14 @@ class HttpConfig(Model):
     host: str = "0.0.0.0"
     port: int = 8100
     token: str | None = None
+
+    @field_validator("token")
+    @classmethod
+    def _env(cls, v: str | None) -> str | None:
+        """Unset is an error, not "no token": that would leave the API open to anyone."""
+        if v and not (got := env(v)):
+            raise ValueError(f"http.token is {v}, and that variable isn't set")
+        return got if v else None
 
 
 class NodeConfig(Model):

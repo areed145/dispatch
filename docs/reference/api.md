@@ -1,7 +1,10 @@
 # HTTP API
 
-`dispatch serve` serves the API and the console on port 8100. With `http.token` set, every route except `/healthz`
-and `/` needs `Authorization: Bearer <token>`. A running node serves its OpenAPI page at `/docs`.
+`dispatch serve` serves the API and the console on port 8100. With any [kind of token](configuration.md#who-is-calling)
+set, every route except `/healthz` and `/` needs `Authorization: Bearer <token>`. A running node serves its OpenAPI page at `/docs`.
+
+`person`, `by` and `actor` below say who is asking. Leave them out when the token says so: a caller's own token or a
+person's sign-in. A name that isn't the token's is refused with `403`.
 
 | Route | Does |
 |---|---|
@@ -13,7 +16,8 @@ and `/` needs `Authorization: Bearer <token>`. A running node serves its OpenAPI
 | `POST /cases/{id}/decline` | `{"by": ..., "reason": ...}`: close a case in triage as not a real problem |
 | `POST /cases/{id}/merge` | `{"by": ..., "into": <case id>}`: close a case in triage into another open case |
 | `POST /cases/{id}/message` | Send a named message into a running case, such as `cleared` |
-| `GET /work?for=<person>&roles=` | What's waiting on someone (or `agent:<name>`) |
+| `GET /work?for=<person>&roles=` | What's waiting on someone (or `agent:<name>`); the caller when `for` is left out |
+| `GET /api/me` | Who this request is from: `name` (null if the token doesn't say), `kind`, `roles` held now, `may` |
 | `GET /api/on-call?role=&at=` | Who holds each role now (or at `at`): `role`, `people`, `source` (`override`, `rota` or `role`), `until` and `next`. See [On call](../explanation/paging.md) |
 | `GET /api/on-call/overrides` | Overrides that haven't ended |
 | `POST /api/on-call/overrides` | `{"role": ..., "person": ..., "by": ..., "ends": ..., "starts": ...}`: put someone on for a while, from now unless `starts` is given. Times carry their offset |

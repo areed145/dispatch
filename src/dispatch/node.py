@@ -1,14 +1,12 @@
-"""Pieces every Dispatch node shares: the bus it publishes on, bearer-token auth, health and the console page."""
+"""Pieces every Dispatch node shares: the bus it publishes on, health and the console page."""
 
 from __future__ import annotations
 
-import hmac
 from collections.abc import Callable
 from importlib.resources import files
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.params import Depends as DependsParam
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, Response
 
 from .bus import Bus, MemoryBus, RelayBus
@@ -22,19 +20,6 @@ def make_bus(cfg: NodeConfig) -> Bus:
         return RelayBus(cfg.service, cfg.site, cfg.nats.servers, registry_paths=cfg.relay.kinds or None,
                         connect_options=cfg.nats.options())
     return MemoryBus(cfg.service, cfg.site)
-
-
-def guard(token: str | None) -> list[DependsParam]:
-    """Routes that need ``Authorization: Bearer <token>`` when a token is set."""
-
-    def auth(request: Request) -> None:
-        if not token:
-            return
-        got = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-        if not hmac.compare_digest(got, token):
-            raise HTTPException(401, "a valid bearer token is required")
-
-    return [Depends(auth)]
 
 
 def mount_basics(app: FastAPI, health: Callable[[], dict[str, Any]]) -> None:

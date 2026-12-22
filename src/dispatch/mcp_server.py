@@ -4,14 +4,18 @@
     dispatch mcp --transport http --port 8101      # streamable HTTP
 
 Claude Code: ``claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml``
+
+Over HTTP, once the config has ``http.callers``, an agent needs its own token and is recorded under the name that token
+belongs to. Without callers, and over stdio, names are taken as given.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from .models import CaseState, Priority
+from .models import ActorKind, CaseState, Priority
 from .service import DispatchService
+from .signin import Door, May
 
 INSTRUCTIONS = """Dispatch is the work system: cases (one per thing that needs handling) made of tasks (steps for a
 person, a role's queue or an agent), each with an SLA. Typical flow: list_processes -> my_work for a person or
@@ -22,8 +26,31 @@ Dispatch decides who does what and by when; it never acts on equipment (that is 
 
 def build_server(svc: DispatchService) -> Any:
     from fastmcp import FastMCP
+    from fastmcp.server.auth import AccessToken, TokenVerifier
+    from fastmcp.server.dependencies import get_access_token
 
-    mcp = FastMCP(name="dispatch", instructions=INSTRUCTIONS)
+    http = svc.cfg.http
+    door = Door(None, [c for c in http.callers if c.kind is not ActorKind.PERSON], None, svc.roles_of)
+
+    class Callers(TokenVerifier):
+        async def verify_token(self, token: str) -> AccessToken | None:
+            who = door.caller(token)
+            if who is None or who.name is None:
+                return None
+            return AccessToken(token=token, client_id=who.name, scopes=[str(m) for m in who.may])
+
+    def me(given: str) -> str:
+        """Who is calling, once their token says so; else whoever they say they are."""
+        token = get_access_token()
+        if token is None:
+            return given
+        if May.WORK not in token.scopes:
+            raise PermissionError(f"{token.client_id} may only read")
+        if given not in ("agent", token.client_id):
+            raise PermissionError(f"this token is {token.client_id}'s, so it can't act as {given}")
+        return token.client_id
+
+    mcp = FastMCP(name="dispatch", instructions=INSTRUCTIONS, auth=Callers() if http.callers else None)
 
     @mcp.tool
     def list_processes() -> list[dict[str, Any]]:
@@ -42,7 +69,7 @@ def build_server(svc: DispatchService) -> Any:
     ) -> dict[str, Any]:
         """Start a case. entities are Lattice ids; priority is low, normal, high or urgent."""
         c = await svc.start_case(
-            process, title, entities=entities, data=data, priority=Priority(priority), queue=queue, actor=actor
+            process, title, entities=entities, data=data, priority=Priority(priority), queue=queue, actor=me(actor)
         )
         return svc.case_detail(c.id)
 
@@ -64,12 +91,12 @@ def build_server(svc: DispatchService) -> Any:
     @mcp.tool
     async def claim_task(task_id: str, person: str) -> dict[str, Any]:
         """Take a task so nobody else works it."""
-        return (await svc.claim(task_id, person)).model_dump(mode="json")
+        return (await svc.claim(task_id, me(person))).model_dump(mode="json")
 
     @mcp.tool
     async def complete_task(task_id: str, by: str, result: dict[str, Any] | None = None) -> dict[str, Any]:
         """Finish a task. result must fit the task's form; {"close": "<outcome>"} closes the case early."""
-        return await svc.complete(task_id, by, result)
+        return await svc.complete(task_id, me(by), result)
 
     @mcp.tool
     def who_is_on_call(role: str | None = None) -> list[dict[str, Any]]:
@@ -84,21 +111,21 @@ def build_server(svc: DispatchService) -> Any:
     @mcp.tool
     async def accept_case(case_id: str, person: str) -> dict[str, Any]:
         """Take a case out of triage for a person. Agents propose; a person accepts."""
-        return await svc.accept(case_id, person)
+        return await svc.accept(case_id, me(person))
 
     @mcp.tool
     async def decline_case(case_id: str, person: str, reason: str = "") -> dict[str, Any]:
         """Close a case in triage as not a real problem; its source learns it was a false alarm."""
-        return await svc.decline(case_id, person, reason)
+        return await svc.decline(case_id, me(person), reason)
 
     @mcp.tool
     async def merge_case(case_id: str, into: str, person: str) -> dict[str, Any]:
         """Close a case in triage into another open case about the same problem."""
-        return await svc.merge(case_id, into, person)
+        return await svc.merge(case_id, into, me(person))
 
     @mcp.tool
     async def send_message(case_id: str, name: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
         """Send a named message into a running case, such as 'cleared'."""
-        return await svc.message(case_id, name, data, actor="agent")
+        return await svc.message(case_id, name, data, actor=me("agent"))
 
     return mcp
