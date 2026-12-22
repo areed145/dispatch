@@ -474,3 +474,13 @@ async def test_another_process_gets_there_first(svc: DispatchService, monkeypatc
     monkeypatch.setattr(svc, "case", finished)
     assert step.id not in svc.sweep(now() + timedelta(days=9))
     assert svc.task(step.id).state is TaskState.DONE
+
+
+async def test_a_step_on_offer_is_claimed_only_by_its_assignee_or_who_it_is_offered_to(svc: DispatchService) -> None:
+    _, step = await kims_case(svc)
+    await svc.handoff(step.id, "kim", person="lee")
+    with pytest.raises(WorkError, match="assigned to kim"):
+        await svc.claim(step.id, "sue")
+    t = svc.task(step.id)
+    assert t.assignee == "kim" and t.offer and t.offer.person == "lee"  # the offer still stands
+    assert (await svc.claim(step.id, "lee")).assignee == "lee"

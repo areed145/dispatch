@@ -284,3 +284,21 @@ async def test_a_step_after_an_agent_goes_to_whoever_accepted() -> None:
     respond = next(t for t in detail["tasks"] if t["step"] == "respond")
     assert respond["assignee"] == "adam" and respond["id"] in [x.id for x in s.work_for("adam", [])]
     await s.outbox.stop()
+
+
+async def test_only_its_assignee_claims_a_step_that_waits_for_them(svc: DispatchService) -> None:
+    case = await svc.start_case("task", "Gate code", assignee="kim")
+    [step] = [t for t in svc.work_for("kim") if t.case_id == case.id]
+    assert (step.state, step.assignee) == ("ready", "kim")
+    with pytest.raises(WorkError, match="assigned to kim"):
+        await svc.claim(step.id, "lee")
+    assert svc.task(step.id).assignee == "kim" and svc.task(step.id).state == "ready"
+    assert (await svc.claim(step.id, "kim")).assignee == "kim"
+
+
+async def test_a_step_whose_assignee_is_away_can_go_back_to_a_queue(svc: DispatchService) -> None:
+    case = await svc.start_case("task", "Gate code", assignee="kim")
+    [step] = [t for t in svc.work_for("kim") if t.case_id == case.id]
+    assert (await svc.claim(step.id, "kim")).state == "claimed"
+    await svc.handoff(step.id, "sue", queue="ops")
+    assert (await svc.claim(step.id, "lee")).assignee == "lee"
