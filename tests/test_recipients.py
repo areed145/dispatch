@@ -199,7 +199,10 @@ async def test_signing_in_with_a_role_is_not_enough_to_be_paged(quiet: bool) -> 
 
 async def test_an_hour_nobody_covers_is_not_silence() -> None:
     soon = [(datetime.now(UTC) + timedelta(hours=h)).strftime("%H:00") for h in (2, 3)]
-    svc = await node(on_call={"timezone": "UTC", "rotas": {"owner": [{"people": ["sam"], "starts": soon[0], "ends": soon[1]}]}})
+    svc = await node(
+        roles={"adam": ["on-call"]},
+        on_call={"timezone": "UTC", "rotas": {"owner": [{"people": ["sam"], "starts": soon[0], "ends": soon[1]}]}},
+    )
     await svc.set_recipient("front-door", rule(quiet=True), "adam")
     assert not svc.on_call("owner").people
     await deliver(svc, went_off("a-1"))
