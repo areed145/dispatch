@@ -31,7 +31,7 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `GET /queues` | Unclaimed tasks per queue |
 | `POST /tasks/{id}/claim` | `{"person": ...}` |
 | `POST /tasks/{id}/release` | `{"person": ...}` |
-| `POST /tasks/{id}/handoff` | `{"by": ..., "person" \| "queue" \| "agent": ..., "note": ...}`. A queue or an agent has it at once; a person is offered it (the task's `offer`) and accepts by claiming it. See [Handover](../explanation/handover.md) |
+| `POST /tasks/{id}/handoff` | `{"by": ..., "person" \| "queue" \| "agent": ..., "note": ...}`. A queue or an agent has it at once, and a queue that no role, process, trigger or escalation here names is refused (`404`), unless people [sign in](../how-to/sign-in.md); a person is offered it (the task's `offer`) and accepts by claiming it. See [Handover](../explanation/handover.md) |
 | `GET /handovers?for=&state=&limit=` | Handovers, newest first. `for` keeps those someone offered, was offered or accepted. `state` is `offered`, `accepted`, `declined`, `withdrawn` or `lapsed` |
 | `GET /handovers/draft?for=` | What someone would hand over now: `cases`, `tasks`, `commands`, a first `note`, who is `next`, and what is `queued` for their roles. Nothing is stored |
 | `POST /handovers` | `{"by": ..., "person" \| "role": ..., "note": {"summary", "watch", "unusual"}, "scope": {"cases", "tasks", "commands"}}`: offer it. Everything they have, without a `scope` |

@@ -12,6 +12,9 @@ versions follow [Semantic Versioning](https://semver.org/).
   nothing, `dry_run` only checks, and `warnings` say what would reach nobody. A shift can name its own `timezone`, so
   two sites' rotas each go by their own clock. A caller needs `may: [setup]`, which is never given unless named. New
   events `work.setup.changed` and `work.setup.removed`.
+- A step whose assignee is away can be freed without the HTTP API (#36). `o` on a case in the terminal console hands off
+  its open step, whoever has it, and `hand_off_task` puts one in a queue or gives it to an agent over MCP.
+  A hand-off to a queue that no role, process, trigger or escalation here names is refused, where a misspelled one lost the step.
 
 ### Changed
 

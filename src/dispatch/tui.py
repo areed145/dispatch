@@ -13,7 +13,7 @@ import asyncio
 import contextlib
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, TypeVar
 
 from rich.console import RenderableType
@@ -95,6 +95,7 @@ class Action:
     fields: tuple[Field, ...] = ()
     method: str = "POST"
     body: Callable[[dict[str, str]], Row] = dict
+    step: bool = False  # on a case: it is for one of the case's open steps, not the case
 
 
 def _handoff(got: dict[str, str]) -> Row:
@@ -117,8 +118,13 @@ TRIAGE = (
     Action("m", "merge", "part of another", "Which case is this one part of?", "/cases/{id}/merge", "by",
            (Field("into", "the other case's id", True),)),
 )  # fmt: skip
+HANDOFF = Action(
+    "o", "handoff", "hand off", "Hand this task to whom?", "/tasks/{id}/handoff", "by",
+    (Field("to", "a person, queue:NAME or agent:NAME", True), Field("note", "what they should know")), body=_handoff,
+)  # fmt: skip
 CASE = (
     *TRIAGE,
+    replace(HANDOFF, question="Hand this case's step to whom?", step=True),
     Action("p", "priority", "priority", "Change this case's priority?", "/cases/{id}", "actor",
            (Field("priority", "low, normal, high or urgent", True),), "PATCH", lambda got: {"priority": got["priority"].lower()}),
     Action("e", "close", "close", "Close this case?", "/cases/{id}", "actor", (Field("close", "how it ended", True),), "PATCH"),
@@ -127,9 +133,8 @@ TASK = (
     Action("c", "claim", "claim", "Claim this task?", "/tasks/{id}/claim", "person"),
     Action("d", "complete", "done", "Complete this task?", "/tasks/{id}/complete", "by"),
     Action("l", "release", "release", "Put this task back in its queue?", "/tasks/{id}/release", "person"),
-    Action("o", "handoff", "hand off", "Hand this task to whom?", "/tasks/{id}/handoff", "by",
-           (Field("to", "a person, queue:NAME or agent:NAME", True), Field("note", "what they should know")), body=_handoff),
-)  # fmt: skip
+    HANDOFF,
+)
 HANDOVER = (
     Action("a", "take", "accept", "Accept this handover: its work becomes yours?", "/handovers/{id}/accept", "person"),
     Action("x", "refuse", "decline", "Decline this handover?", "/handovers/{id}/decline", "by", (Field("reason", "why"),)),
@@ -240,6 +245,7 @@ HELP = f"""[b {ACCENT}]Keys[/]
        [b]a[/] accept, [b]x[/] false alarm,
        [b]m[/] part of another case
 [b]Cases[/]
+       [b]o[/] hand off its step, whoever has it,
        [b]p[/] priority, [b]e[/] close
 [b]Handovers[/]
        [b]a[/] accept, [b]x[/] decline,
@@ -612,6 +618,9 @@ class DispatchConsole(App[None]):
             row = {"title": "They get it once they accept; until then it stays yours."}
         elif row is None:
             return self.notify("no row to act on", severity="warning")
+        if action.step:
+            self._ask_step(action, tid, str(row["id"]))
+            return
         fields = _form(row) if name == "complete" else list(action.fields)
         path = action.path.format(id=row.get("id"))
 
@@ -625,8 +634,48 @@ class DispatchConsole(App[None]):
         self.push_screen(Ask(action.question, about, action.says, fields), answered)
 
     @work(group="act")
-    async def _send(self, action: Action, path: str, body: Row) -> None:
+    async def _ask_step(self, action: Action, tid: str, case_id: str) -> None:
+        """Ask about an open step of a case, whoever has it. The list has only the case, so its steps are read first."""
         try:
+            case, held = await asyncio.gather(self.server.get(f"/cases/{case_id}"), self.server.get("/api/on-call"))
+        except Unreachable as e:
+            return self.notify(str(e), severity="warning", markup=False)
+        if len(self.screen_stack) > 1 or self.tab != tid:  # they went on to something else meanwhile
+            return
+        steps = [t for t in case.get("tasks") or [] if t.get("state") in ("ready", "claimed")]
+        if not steps:
+            return self.notify("this case has no open step", severity="warning")
+        which = {str(i): t for i, t in enumerate(steps, 1)}
+        fields = list(action.fields)
+        if queues := [f"queue:{r['role']}" for r in held if r.get("people")]:  # those somebody looks at
+            fields[0] = replace(fields[0], hint=", ".join([*queues[:4], "agent:NAME or a person"]))
+        about = f"{case.get('title')}: " + ", ".join(
+            (f"{i} " if len(steps) > 1 else "") + f"{t.get('title')} ({C.holder(t)})" for i, t in which.items()
+        )
+        if len(steps) > 1:
+            fields.insert(0, Field("step", f"its number, 1 to {len(steps)}", True))
+
+        def answered(got: dict[str, str] | None) -> None:
+            if got is None:
+                return
+            step = which.get(got.pop("step", "1"))
+            if step is None:
+                return self.notify(f"there is no such step: say 1 to {len(steps)}", severity="warning")
+            self._send(action, action.path.format(id=step["id"]), action.body(got), step)
+
+        self.push_screen(Ask(action.question, about, action.says, fields), answered)
+
+    @work(group="act")
+    async def _send(self, action: Action, path: str, body: Row, step: Row | None = None) -> None:
+        """Send it, unless the ``step`` it is about changed hands while the question was open."""
+        try:
+            if step:
+                tasks = (await self.server.get(f"/cases/{step['case_id']}")).get("tasks") or []
+                now: Row = next((t for t in tasks if t["id"] == step["id"]), {})
+                if any(now.get(k) != step.get(k) for k in ("state", "assignee", "queue")):
+                    who = C.holder(now) if now.get("state") in ("ready", "claimed") else str(now.get("state"))
+                    text = f"it changed while you were asked: now {who}. Look before you try again."
+                    return self.notify(text, title=f"not done: {action.says}", severity="warning", timeout=12, markup=False)
             await self.server.send(action.method, path, body | {action.who: self.person})
         except Refused as e:  # in Dispatch's own words
             self.notify(str(e), title=f"not done: {action.says}", severity="error", timeout=12, markup=False)

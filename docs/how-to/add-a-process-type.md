@@ -14,7 +14,7 @@ the steps to open next and, optionally, the outcome to close the case with.
 | `start(case)` | A case is opened |
 | `advance(case, task, result)` | A task of the case is completed, with its result |
 | `message(case, name, data)` | A named message reaches the case, such as `cleared` from a trigger |
-| `describe()` | The API or MCP server lists processes |
+| `describe()` | The API or MCP server lists processes, or a step is handed to a queue: `steps` names each `role` and `escalate_to` it uses, or people can't hand a step to one nobody holds |
 
 ```python
 from typing import Any
