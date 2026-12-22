@@ -129,6 +129,14 @@ def reading(**kw: Any) -> dict[str, Any]:
         (reading(value=59.97), "59.97 °F at hewie, below 60 since {t}"),  # not "60 °F, below 60"
         (reading(value=1482.36, unit="psi", side="above", limit=1450), "1482.4 psi at hewie, above 1450 since {t}"),
         (reading(value=0.0512, unit="in", side="above", limit=0.05), "0.0512 in at hewie, above 0.05 since {t}"),
+        (reading(value=59.9999999), "59.9999999 °F at hewie, below 60 since {t}"),
+        (reading(value=29.94, unit="inHg", side="above", limit=29.92), "29.94 inHg at hewie, above 29.92 since {t}"),
+        (reading(value=99.96, limit=99.98), "99.96 °F at hewie, below 99.98 since {t}"),
+        (reading(value=2e6, unit="scf/d", side="above", limit=1500000), "2000000 scf/d at hewie, above 1500000 since {t}"),
+        (reading(value=0, limit=0.5), "0 °F at hewie, below 0.5 since {t}"),
+        (reading(value=-12.34, limit=-10), "-12.3 °F at hewie, below -10 since {t}"),
+        (reading(value=10**400), "At hewie since {t}"),
+        (reading(limit=10**400), "57 °F at hewie, since {t}"),
         (reading(value=9, unit="%", limit=15), "9% at hewie, below 15 since {t}"),
         (reading(limit=None, side=None), "57 °F at hewie, since {t}"),
         (reading(since="?"), "57 °F at hewie, below 60 since {t}"),
@@ -147,6 +155,15 @@ async def test_a_page_says_what_is_wrong_now(said: Any, expected: str) -> None:
     [p] = pages(s)
     assert s.paging
     assert p["message"] == expected.format(t=s.paging._clock(e.time)) + ". Tap to respond."  # and no "Normal"
+
+
+@pytest.mark.parametrize("at", ["2026-12-22T11:05:00", "2026-12-22", "", "soon", 5, "0001-01-01T00:00:00Z"])
+async def test_an_odd_time_never_stops_a_page(at: Any) -> None:
+    """The reading comes from another piece's payload, and a page that fails is tried again for ever, in silence."""
+    s = await _svc()
+    await deliver(s, alert("opened", "a-1", reading=reading(at=at, since=at)))
+    [p] = pages(s)
+    assert "57 °F" in p["message"] or p["message"].startswith("At hewie since")
 
 
 async def test_an_old_reading_says_when_it_was_read() -> None:

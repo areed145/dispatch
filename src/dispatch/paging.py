@@ -38,7 +38,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -126,20 +126,34 @@ def _fill(template: str, values: dict[str, Any], fallback: str) -> str:
 
 
 def _number(v: float, beside: float | None = None) -> str:
-    """A reading as a person says it: 57.2 rather than 57.2000003, but never rounded onto the limit it is past."""
-    short = f"{v:.1f}".removesuffix(".0") if abs(v) >= 10 else f"{v:.3g}"
-    return f"{v:g}" if beside is not None and v != beside and float(short) == beside else short
+    """A reading as a person says it: 57.2 rather than 57.2000003, with more decimals when it needs them to stay on its
+    own side of ``beside``, the limit it is past. Three digits when it is small, one decimal when it isn't."""
+    if v and not 1e-6 <= abs(v) < 1e12:
+        return f"{v:.6g}"
+    places = 1 if abs(v) >= 10 or not v else 2 - math.floor(math.log10(abs(v)))
+    if beside is not None and v != beside:
+        while places < 12 and (round(v, places) == beside or (round(v, places) > beside) != (v > beside)):
+            places += 1
+    said = f"{v:.{places}f}"
+    return said.rstrip("0").rstrip(".") if "." in said else said
 
 
 def _finite(v: Any) -> float | None:
-    return float(v) if isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) else None
+    if isinstance(v, bool) or not isinstance(v, int | float):
+        return None
+    try:
+        return float(v) if math.isfinite(v) else None
+    except OverflowError:  # a whole number too big for a float
+        return None
 
 
 def _instant(v: Any) -> datetime | None:
+    """A time out of someone's payload, in UTC when it names no zone, or None when it isn't one."""
     try:
-        return parse_time(v) if isinstance(v, str) else None
+        t = parse_time(v) if isinstance(v, str) else None
     except ValueError:
         return None
+    return t.replace(tzinfo=UTC) if t and t.tzinfo is None else t
 
 
 class Level(Model):
@@ -620,7 +634,7 @@ class Paging:
         if limit is None or r.get("side") not in ("below", "above"):
             return f"{said}, since {since}"
         crossed = _instant(r.get("since"))
-        return f"{said}, {r['side']} {limit:g} since {self._clock(crossed) if crossed else since}"
+        return f"{said}, {r['side']} {limit:.10g} since {self._clock(crossed) if crossed else since}"
 
     def _words(self, r: dict[str, Any], at: datetime) -> dict[str, Any]:
         case = self.svc.case(r["case_id"])
