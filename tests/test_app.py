@@ -91,8 +91,9 @@ def test_the_terminal_console_can_be_off_open_or_signed_in(monkeypatch: pytest.M
     assert "t" not in mounted[-1]["command"]
     assert served(token="t", console_sign_in=False, console_person="adam", console_act=True)
     assert mounted[-1]["command"][-1] == "adam"
+    assert served() and mounted[-1]["command"][-1] == "--read-only"  # with no token there's nobody to ask either
     assert not served(console=False)
     assert not served(callers=[{"name": "agent:seer", "token": "s"}])  # nothing for it to read with
-    assert len(mounted) == 3
+    assert len(mounted) == 4
     monkeypatch.setenv("DISPATCH_CONSOLE_SIGN_IN", "")
     assert load_config().http.console_sign_in

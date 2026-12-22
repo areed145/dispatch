@@ -134,8 +134,8 @@ class Server:
             try:
                 detail = clean(json.loads(body)["detail"])
                 if isinstance(detail, list):  # what a request got wrong, a line each
-                    detail = "; ".join(str(e["msg"]) for e in detail)
-            except (ValueError, KeyError, TypeError):
+                    detail = "; ".join(f"{e['loc'][-1]}: {e['msg']}" for e in detail)
+            except (ValueError, LookupError, TypeError):
                 detail = clean(body[:200])
             raise kind(detail if isinstance(detail, str) and detail else f"{r.status_code}: {detail or r.reason_phrase}")
 

@@ -202,6 +202,7 @@ def test_form_values_take_the_type_the_form_names() -> None:
     assert [f.name for f in _form(task)] == list(form)
     got = _typed(task, {"n": "1.5", "any": "a", "s": "12", "i": "3", "pick": "2", "x": "NaN"})
     assert got == {"n": 1.5, "any": "a", "s": "12", "i": 3, "pick": 2, "x": "NaN"}
+    assert _typed(task, {"x": "1e999"}) == {"x": "1e999"}  # can't be sent as a number
 
 
 async def test_terminal_commands_in_other_peoples_text_do_nothing(console: Make, svc: DispatchService) -> None:

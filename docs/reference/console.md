@@ -41,8 +41,8 @@ Each action asks before it is sent, and a refusal is shown in Dispatch's own wor
 - **On a phone,** tap a tab, a row or a key in the footer, and swipe to scroll. The bar at the bottom has the keys a phone
   lacks. `?fontsize=11` in the address fits more on the screen.
 - **Sign-in.** When Dispatch has a `DISPATCH_TOKEN`, the page asks for it once and stays signed in for 30 days.
-- **Open to anyone.** `http.console_sign_in: false` skips that, for a network where everyone may look. Such a console only
-  shows things, with `http.console_person`'s work under My work. With `http.console_act: true` whoever opens it, a script
+- **Open to anyone.** `http.console_sign_in: false` skips that, for a network where everyone may look, and so does
+  having no token at all. Such a console only shows things, with `http.console_person`'s work under My work. With `http.console_act: true` whoever opens it, a script
   included, also works as that person: what they accept, close or hand over is recorded as that person's.
 - **Where people [sign in](../how-to/sign-in.md) with a provider,** the served console only reads, because the shared token may only
   read there. With `sign_in` or `callers` and no shared token it can't read either, so it isn't served and `/` goes to the web page.

@@ -137,7 +137,7 @@ def _serve_terminal(app: FastAPI, cfg: Config) -> bool:
     command = [sys.executable, "-m", "dispatch", "--url", f"http://{f'[{host}]' if ':' in host else host}:{http.port}"]
     if http.console_person:
         command += ["--person", http.console_person]
-    if not http.console_sign_in and not http.console_act:
+    if not (http.console_sign_in and http.token) and not http.console_act:
         command.append("--read-only")  # nobody has said who they are
     mount(app, piece="dispatch", command=command, env={"DISPATCH_TOKEN": http.token} if http.token else {}, token=http.token,
           sign_in=http.console_sign_in, tabs=TABS, limit=http.consoles)  # fmt: skip

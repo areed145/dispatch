@@ -731,9 +731,7 @@ def _typed(task: Row, got: dict[str, str]) -> Row:
             out[k] = choices[v]
         elif "string" not in types:  # one type's name, or a list of them
             with contextlib.suppress(ValueError):
-                out[k] = json.loads(v.lower() if v.lower() in ("true", "false") else v, parse_constant=_no_constant)
+                typed = json.loads(v.lower() if v.lower() in ("true", "false") else v)
+                json.dumps(typed, allow_nan=False)  # refuses NaN and 1e999, which couldn't be sent
+                out[k] = typed
     return out
-
-
-def _no_constant(word: str) -> None:
-    raise ValueError(f"{word} is not JSON")
