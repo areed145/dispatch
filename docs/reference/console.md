@@ -25,6 +25,7 @@ its steps and who has them, its alerts, who was paged, and what happened.
 | `[` `]` | The tab before, the tab after |
 | `↑` `↓`, `tab` | Move; to the detail, to scroll it, and back |
 | `/`, `esc` | Show only rows with these words; clear that |
+| `0` | Go to another piece of Ops OS, once `OPS_OS_LINKS` [says where they are](https://areed145.github.io/relay/reference/console/#going-to-another-piece) |
 | `r`, `?`, `q` | Refresh, show the keys, quit |
 | `c`, `d`, `l`, `o` | On a task: claim it, complete it with what its form asks for, release it, or hand it to a person, `queue:NAME` or `agent:NAME` |
 | `a`, `x`, `m` | On a case in triage: accept it, decline it as a false alarm, or merge it into another |

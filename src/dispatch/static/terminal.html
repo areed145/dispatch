@@ -47,6 +47,7 @@
     <button type="button" data-send="&#13;">Enter</button>
     <button type="button" data-send="/" data-type aria-label="Filter">/</button>
     <button type="button" data-send="?" aria-label="Help">?</button>
+    <button type="button" data-send="&#27;[20~" aria-label="Go to another piece" {{switch}}>⇄</button>
     <button type="button" data-type aria-label="Keyboard">⌨</button>
   </div>
 </div>
@@ -134,6 +135,8 @@
   var nativeOpen = window.open;
   window.open = function (url, target) {
     if (typeof url === "string" && url[0] === "#") { history.replaceState(null, "", url); return null; }
+    // Another piece on this host, by its port (switcher.py)
+    if (typeof url === "string" && url[0] === ":") url = location.protocol + "//" + location.hostname + url;
     return nativeOpen.call(window, url, target);
   };
 

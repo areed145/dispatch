@@ -36,12 +36,14 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from textual_serve.app_service import AppService
 from textual_serve.download_manager import DownloadManager
 
+from .links import LINKS, links
+
 log = logging.getLogger(__name__)
 
 SIGNED_IN_S = 30 * 86400
 QUIT_S = 5.0
 # What the console's process keeps of the server's environment: enough to run Python, and no secrets.
-KEEP = {"PATH", "HOME", "LANG", "LC_ALL", "TZ", "VIRTUAL_ENV", "PYTHONPATH", "PYTHONUNBUFFERED", "SSL_CERT_FILE"}
+KEEP = {"PATH", "HOME", "LANG", "LC_ALL", "TZ", "VIRTUAL_ENV", "PYTHONPATH", "PYTHONUNBUFFERED", "SSL_CERT_FILE", LINKS}
 SET_BY_TEXTUAL_SERVE = ("TEXTUAL", "TERM_PROGRAM", "COLUMNS", "ROWS")
 
 # Why the server closed the page's socket (static/terminal.html acts on these)
@@ -169,9 +171,12 @@ def mount(
 
     With a ``token``, a browser signs in with it first. With ``sign_in`` off, anyone who can reach the server can open
     the console, and read what it shows with the token in its ``env``; the HTTP API still asks for the token.
+
+    With ``$OPS_OS_LINKS`` set, the console can go to the other pieces (:mod:`.switcher`), and a phone's keys include that.
     """
     signed = SignIn(piece, token if sign_in else None)
     page = files(__package__).joinpath("static/terminal.html").read_text().replace("{{piece}}", piece)
+    page = page.replace("{{switch}}", "" if links(wrong=log.warning) else "hidden")
     running: set[ConsoleProcess] = set()
 
     async def index(request: Request) -> Response:
