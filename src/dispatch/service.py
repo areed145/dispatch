@@ -560,12 +560,17 @@ class DispatchService:
             raise LookupError(f"no person {person!r} in roles or a rota (have: {', '.join(sorted(people))})")
 
     def known_queue(self, queue: str, *also: str | None) -> None:
-        """Refuse a queue nobody looks at, for the same reason: one no role, process or agent here goes by."""
-        steps = (s for p in self.processes.all() for s in p.describe().get("steps") or [])
-        named = {self.cfg.default_queue, *also, *(s.get(k) for s in steps for k in ("role", "escalate_to"))}
+        """Refuse a queue nothing here names, for the same reason: no role, process, trigger or escalation has it."""
         roles = self.roles()
-        if roles and self.cfg.sign_in is None and not queue.startswith("agent:") and queue not in {*roles, *named}:
-            raise LookupError(f"no queue {queue!r} here (have: {', '.join(sorted(q for q in {*roles, *named} if q))})")
+        if not roles or self.cfg.sign_in is not None or queue.startswith("agent:") or queue in {*roles, *also}:
+            return
+        steps = (s for p in self.processes.all() for s in p.describe().get("steps") or [] if isinstance(s, dict))
+        named = {
+            *roles, *also, self.cfg.default_queue, *(self.cfg.paging.escalation if self.cfg.paging else ()),
+            *(t.get("queue") for t in self.cfg.triggers), *(s.get(k) for s in steps for k in ("role", "escalate_to")),
+        }  # fmt: skip
+        if queue not in named:
+            raise LookupError(f"no queue {queue!r} here (have: {', '.join(sorted(q for q in named if q))})")
 
     def rota_roles(self, person: str) -> list[str]:
         """The roles someone holds at one time or another: in the config, on a rota, or put on for now."""

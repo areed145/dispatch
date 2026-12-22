@@ -5,9 +5,12 @@ from typing import Any
 
 import pytest
 
-from dispatch.db import now
+from dispatch.bus import MemoryBus
+from dispatch.db import Database, now
 from dispatch.models import CaseState, Priority, TaskState
 from dispatch.service import DispatchService, WorkError
+
+from .conftest import ALERTS, config
 
 
 async def test_case_walks_its_steps(svc: DispatchService) -> None:
@@ -37,6 +40,22 @@ async def test_result_can_close_early_and_messages_close(svc: DispatchService) -
     assert detail["state"] == "closed" and all(t["state"] == "cancelled" for t in detail["tasks"])
     with pytest.raises(WorkError):
         await svc.message(a.id, "cleared")
+
+
+async def test_a_step_can_be_handed_to_any_queue_the_config_names() -> None:
+    levels = {"on-call": [{"to": "on-call", "after": "0s"}]}
+    s = DispatchService(config(triggers=[ALERTS | {"queue": "stewards"}], paging={"escalation": levels}), Database("memory"),
+                        MemoryBus("dispatch", "lake"))
+    await s.connect()
+    odd = s.processes.get("task")
+    odd.describe = lambda: {"steps": ["a step that says nothing"]}  # type: ignore[method-assign]
+    case = await s.start_case("task", "Read the meter", assignee="adam")
+    [t] = s.case_detail(case.id)["tasks"]
+    for queue in ("stewards", "on-call", "eng", "default", "agent:seer"):
+        assert (await s.handoff(t["id"], "adam", queue=queue)).queue == queue
+    with pytest.raises(LookupError, match="no queue 'opps'"):
+        await s.handoff(t["id"], "adam", queue="opps")
+    await s.outbox.stop()
 
 
 async def test_claims_and_handoffs(svc: DispatchService) -> None:

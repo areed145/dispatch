@@ -14,7 +14,7 @@ versions follow [Semantic Versioning](https://semver.org/).
   events `work.setup.changed` and `work.setup.removed`.
 - A step whose assignee is away can be freed without the HTTP API (#36). `o` on a case in the terminal console hands off
   its open step, whoever has it, and `hand_off_task` puts one in a queue or gives it to an agent over MCP.
-  A hand-off to a queue that no role or process here names is refused, where a misspelled one lost the step.
+  A hand-off to a queue that no role, process, trigger or escalation here names is refused, where a misspelled one lost the step.
 
 ### Changed
 
