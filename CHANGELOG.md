@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `0` in the terminal console goes to another piece's, in the same browser tab, once `OPS_OS_LINKS` says where the pieces are
+  (areed145/relay#193, #45). A phone's key bar has a button for it.
 - A site is set up over the API, without a restart (areed145/relay#115). `PUT /api/setups/{site}` takes its processes,
   triggers, roles, rotas and paging in the config file's own shape and replaces what it had; the same one again changes
   nothing, `dry_run` only checks, and `warnings` say what would reach nobody. A shift can name its own `timezone`, so

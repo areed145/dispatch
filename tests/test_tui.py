@@ -350,3 +350,15 @@ def test_dispatch_with_no_command_opens_the_console(monkeypatch: pytest.MonkeyPa
     with pytest.raises(SystemExit, match="no tab 'x'"):
         cli.main(["--tab", "x"])
     assert TABS[0] == "home"
+
+
+async def test_a_key_goes_to_another_piece(console: Make, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPS_OS_LINKS", "conn=:8110,dispatch=:8100")
+    opened: list[str] = []
+    monkeypatch.setattr(DispatchConsole, "open_url", lambda self, url, new_tab=True: opened.append(url))
+    app = console(tab="triage")
+    async with app.run_test(size=(48, 34)) as p:
+        await settle(app, p)
+        await p.press("0", "2", "1")  # 2 is this one
+        await p.pause()
+        assert [url.rpartition(":")[2] for url in opened] == ["8110"]
