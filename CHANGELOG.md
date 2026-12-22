@@ -31,6 +31,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- An empty `DISPATCH_TOKEN`, such as a blank line in an env file, no longer turns off the `http.token` in the config file and leaves the API open (areed145/relay#220). With no token in the file, Dispatch runs open as before.
 - A trigger or page rule copied from a site's setup into the config file while Dispatch is stopped handles what arrived
   in between (#40). It got a consumer of its own that began with what is new, because the setup's was kept for the setup.
 - Page rules that share a name all page (#41). Only the first did: events for the others were dropped, and the health
