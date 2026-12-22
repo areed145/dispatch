@@ -15,9 +15,12 @@ import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Iterator
 from contextvars import ContextVar
+from dataclasses import replace
 from importlib.resources import as_file, files
 from typing import Any, Protocol
 
+from nats.js.api import ConsumerInfo, DeliverPolicy
+from nats.js.errors import NotFoundError
 from relay import Envelope, Kind, Registry, Relay, Source, SubjectError, ValidationFailed, matches, new_id
 
 from .db import Database, dumps, iso, loads, now
@@ -167,6 +170,7 @@ class RelayBus:
         self.relay = Relay(service, site, servers=servers, registry=own_registry(registry_paths), connect_options=connect_options)
         self.site = site
         self._consumers: dict[str, tuple[str, asyncio.Task[None]]] = {}
+        self._drained: dict[str, set[str]] = {}  # what a consumer handled while it was being moved, by envelope id
 
     async def start(self) -> None:
         await self.relay.connect(wait=None)
@@ -194,7 +198,78 @@ class RelayBus:
         await self.relay.publish_envelope(env)
 
     async def consume(self, pattern: str, durable: str, handler: Handler) -> None:
+        handler = await self._move(pattern, durable, handler)
         self._consumers[durable] = (pattern, await self.relay.consume(pattern, durable, handler))
+
+    async def _move(self, pattern: str, durable: str, handler: Handler) -> Handler:
+        """Point an existing consumer at ``pattern`` when it was made with another one, and return the handler to use.
+
+        NATS keeps a durable's filter, whatever pattern it is asked for again. Changing the filter in place would hand
+        over everything stored on the new subjects since the last message on the old ones, so the consumer is replaced:
+        it first handles what it missed on its old pattern, then starts again on the new one from where the stream was
+        when the move began. That place is kept in a second consumer until the move is done, so one cut short is
+        finished by the next try."""
+        js, stream, place = self.relay.js, await self.relay.stream_for(pattern), f"{durable}-moving"
+        old, kept = await self._consumer(stream, durable), await self._consumer(stream, place)
+        if old is not None and old.config.filter_subject != pattern:
+            log.info("%s moves from %s to %s", durable, old.config.filter_subject, pattern)
+            if kept is None:
+                last = (await js.stream_info(stream)).state.last_seq
+                cfg = replace(
+                    old.config,
+                    name=place,
+                    durable_name=place,
+                    deliver_policy=DeliverPolicy.BY_START_SEQUENCE,
+                    opt_start_seq=last + 1,
+                    opt_start_time=None,
+                )
+                kept = await js.add_consumer(stream, cfg)
+            await self._drain(stream, old, durable, handler)
+            await js.delete_consumer(stream, durable)
+            old = None
+        if kept is not None:
+            if old is None:
+                await js.add_consumer(stream, replace(kept.config, name=durable, durable_name=durable, filter_subject=pattern))
+            await js.delete_consumer(stream, place)
+        done = self._drained.pop(durable, None)
+        if not done:
+            return handler
+
+        async def once(env: Envelope) -> None:
+            if env.id not in done:
+                await handler(env)
+
+        return once
+
+    async def _consumer(self, stream: str, durable: str) -> ConsumerInfo | None:
+        try:
+            info: ConsumerInfo = await self.relay.js.consumer_info(stream, durable)
+        except NotFoundError:
+            return None
+        return info
+
+    async def _drain(self, stream: str, old: ConsumerInfo, durable: str, handler: Handler, timeout: float = 90.0) -> None:
+        """Handle everything ``old`` still has waiting. ``timeout`` outlasts a failing message's retries."""
+        done = self._drained.setdefault(durable, set())
+
+        async def noted(env: Envelope) -> None:
+            await handler(env)
+            done.add(env.id)
+
+        task = await self.relay.consume(old.config.filter_subject, durable, noted, stream=stream)
+        try:
+            async with asyncio.timeout(timeout):
+                while True:
+                    info = await self.relay.js.consumer_info(stream, durable)
+                    if not info.num_pending and not info.num_ack_pending:
+                        return
+                    await asyncio.sleep(0.1)
+        except TimeoutError as e:
+            raise TimeoutError(f"still handling what {durable} missed on {old.config.filter_subject}") from e
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
     async def forget(self, durable: str) -> None:
         pattern, task = self._consumers.pop(durable)

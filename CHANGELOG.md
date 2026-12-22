@@ -20,6 +20,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A trigger whose `open` or `close` changed in the config file reads the new pattern after a restart (#22). Its durable
+  consumer kept the old one, so alarms on the new subjects opened no case and nothing said so. The consumer now moves:
+  what it missed on its old subjects is handled first, and subjects it didn't read before start from the change.
 - A page can't be lost silently to an old kinds folder (#24). Dispatch's own kinds ship in the package
   (`src/dispatch/kinds/work.yaml`, moved from `examples/kinds/`) and win over the same ones in `relay.kinds`, so the lake
   no longer mounts them. An event its check refuses is counted as `refused_events` in `/api/info`, turns `ok` false in
