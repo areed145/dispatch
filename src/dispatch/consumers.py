@@ -24,9 +24,26 @@ BEGUN = ""  # the row that says the names have been written down once
 
 @dataclass(frozen=True, slots=True)
 class Wanted:
-    owner: str  # ``trigger:<name>`` or ``page:<rule>``, with ``@<site>`` when a site's setup has it
+    kind: str  # ``trigger`` or ``page``
+    of: str  # the trigger's or page rule's name
     pattern: str
     name: str  # what to call its consumer, if it needs a new one
+    site: str = ""  # whose setup has it; none when the config file does
+
+    @property
+    def owner(self) -> str:
+        return owner(self.kind, self.of, self.site)
+
+
+def owner(kind: str, of: str, site: str = "") -> str:
+    """Whose a consumer is. The site is part of it, so another that takes the name can't take the consumer too. A
+    site has no ``:`` in it, so a name may have anything."""
+    return f"{kind}@{site}:{of}"
+
+
+def _whose(owned: str) -> tuple[str, str]:
+    head, _, of = owned.partition(":")
+    return head.partition("@")[0], of
 
 
 class Consumers:
@@ -46,16 +63,26 @@ class Consumers:
             free = {n: r for n, r in rows.items() if not r["stale"]}
             out: dict[str, Wanted] = {}
             left = list(wanted)
-            for same in (_pattern, _domain):
+            moved = {n for n, r in free.items() if r["owner"] not in keep | {w.owner for w in wanted}}
+
+            def fits(w: Wanted, n: str, step: int) -> bool:
+                r = free[n]
+                if step == 0:
+                    return bool(r["owner"] == w.owner and r["pattern"] == w.pattern)
+                if _domain(r["pattern"]) != _domain(w.pattern):
+                    return False
+                if step == 1:
+                    return bool(r["owner"] == w.owner)
+                return n in moved and _whose(r["owner"]) == (w.kind, w.of)  # from a setup to the file, say
+
+            for step in range(2 if first else 3):  # the first time, a setup's own may not be written down yet
                 for w in list(left):
-                    found = next(
-                        (n for n, r in free.items() if r["owner"] == w.owner and same(r["pattern"]) == same(w.pattern)), None
-                    )
+                    found = next((n for n in free if fits(w, n, step)), None)
                     if found is not None:
                         out[found] = w
                         del free[found]
                         left.remove(w)
-            for w in left:
+            for w in reversed(left):  # of two that want one name, the last had it before names were written down
                 name, n = w.name, 1
                 while name in out or (name in rows and not rows[name]["stale"]):
                     n += 1
@@ -67,6 +94,8 @@ class Consumers:
                 else:
                     self._put(name, w.owner, w.pattern, not first)  # the first time, what is there is still in use
                 out[name] = w
+            for name, w in out.items():
+                self.db.execute("UPDATE dispatch_consumers SET owner = ? WHERE name = ?", (w.owner, name))
             for n, r in free.items():
                 if r["owner"] not in keep:
                     self.db.execute("UPDATE dispatch_consumers SET stale = 1 WHERE name = ?", (n,))
@@ -89,10 +118,6 @@ class Consumers:
             "INSERT INTO dispatch_consumers (name, owner, pattern, stale) VALUES (?, ?, ?, ?)",
             (name, owner, pattern, int(stale)),
         )
-
-
-def _pattern(pattern: str) -> str:
-    return pattern
 
 
 def _domain(pattern: str) -> str:

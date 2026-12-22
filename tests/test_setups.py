@@ -245,14 +245,17 @@ async def test_over_relay_a_trigger_taken_away_and_put_back_skips_what_it_missed
             await svc.stop()
 
 
+PAGE = {"name": "quiet", "match": "relay.*.site.quiet", "to": "on-call", "title": "Quiet"}
+
+
 async def test_a_setups_page_rules_wait_with_its_triggers(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path}/d.db"
     svc = await node(db=Database(url))
-    await svc.set_up("hewie", setup(), "adam")
+    await svc.set_up("hewie", setup(paging=HEWIE["paging"] | {"events": [PAGE]}), "adam")
     had = {w.owner for w in svc._wanted()}
     await svc.stop()
     svc = await node(bare(processes=HEWIE["processes"]), Database(url))
-    assert had and svc._set_aside() == had and not svc.consumers.stale()
+    assert len(had) == 2 and svc._set_aside() == had and not svc.consumers.stale()
     await svc.stop()
 
 
@@ -329,4 +332,18 @@ async def test_a_consumer_that_cant_be_cleared_keeps_one_name(monkeypatch: pytes
         assert not svc.health()["ok"] and len(svc.consumers.stale()) == len(svc.unheard)
     await svc._subscribe()
     assert svc.health()["ok"] and not svc.consumers.stale()
+    await svc.stop()
+
+
+@pytest.mark.parametrize("name", ["alarms@home", "a:b", "alarms-1", "@", "trigger@x:y"])
+async def test_a_trigger_may_have_any_name(name: str) -> None:
+    svc = await node(bare(processes=HEWIE["processes"], triggers=[HEWIE["triggers"][0] | {"name": name}]))
+    await svc.bus.deliver(alert("sigint.alert.opened"))  # type: ignore[attr-defined]
+    assert len(svc.cases()) == 1
+    await svc.stop()
+
+
+async def test_page_rules_of_one_name_are_all_read() -> None:
+    svc = await node(bare(paging={"events": [PAGE, PAGE | {"match": "sigint.*.other.opened"}]}))
+    assert len(svc.bus.durables) == 2  # type: ignore[attr-defined]
     await svc.stop()

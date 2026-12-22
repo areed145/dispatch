@@ -18,7 +18,7 @@ from relay import Envelope, new_id
 
 from .bus import Bus, Outbox, caused_by
 from .config import Config
-from .consumers import Consumers, Wanted
+from .consumers import Consumers, Wanted, owner
 from .db import Database, dumps, iso, loads, now, parse_time
 from .errors import WorkError
 from .handover import Handovers, HandoverState
@@ -244,37 +244,33 @@ class DispatchService:
 
     def _wanted(self) -> list[Wanted]:
         """Every consumer the node should have now: whose it is, the pattern it reads and a name for a new one."""
-        out: dict[tuple[str, int], Wanted] = {}
+        out: dict[tuple[str, str], Wanted] = {}
         own = {t.get("name") for t in self.file.triggers}
-        site = {owner: s for s, owners in self._owners(aside=False).items() for owner in owners}
+        sites = {(kind, of): site for kind, of, site in self._from_setups(aside=False)}
         for t in self.triggers:
             for i, pattern in enumerate(covering(t.patterns())):
                 name = f"dispatch-{t.name}" + (f"-{i}" if i else "")
                 if t.name not in own:  # the file's keep the plain names they have always had
                     name += f"-{_mark(pattern)}"
-                owner = f"trigger:{t.name}"
-                out[owner, i] = Wanted(owner + site.get(owner, ""), pattern, name)
+                out[t.name, name] = Wanted("trigger", t.name, pattern, name, sites.get(("trigger", t.name), ""))
         for rule in self.cfg.paging.events if self.cfg.paging else []:
             for i, pattern in enumerate(covering(rule.patterns())):
-                owner = f"page:{rule.name}"
                 name = f"dispatch-page-{rule.name}-{i}-{_mark(pattern)}"
-                out[owner, i] = Wanted(owner + site.get(owner, ""), pattern, name)
+                out[rule.name, name] = Wanted("page", rule.name, pattern, name, sites.get(("page", rule.name), ""))
         return list(out.values())
 
-    def _owners(self, *, aside: bool) -> dict[str, set[str]]:
-        """The triggers and page rules of each site's setup, by ``@<site>``: of those left out for now, or the rest.
-        The site is part of who owns a consumer, so another that takes the name can't take the consumer too."""
-        out: dict[str, set[str]] = {}
+    def _from_setups(self, *, aside: bool) -> list[tuple[str, str, str]]:
+        """The triggers and page rules of the setups left out for now, or of the rest: kind, name and site."""
+        out: list[tuple[str, str, str]] = []
         for r in self.setups.rows():
             if (r["site"] in self.left_out) == aside:
-                names = {f"trigger:{t.get('name')}" for t in r["body"].get("triggers", [])}
-                names |= {f"page:{e.get('name')}" for e in r["body"].get("paging", {}).get("events", [])}
-                out[f"@{r['site']}"] = names
+                out += [("trigger", str(t.get("name")), r["site"]) for t in r["body"].get("triggers", [])]
+                out += [("page", str(e.get("name")), r["site"]) for e in r["body"].get("paging", {}).get("events", [])]
         return out
 
     def _set_aside(self) -> set[str]:
-        """The triggers and page rules of setups left out for now: their consumers wait until that is put right."""
-        return {owner + site for site, owners in self._owners(aside=True).items() for owner in owners}
+        """Who owns the consumers of setups left out for now: those wait until that is put right."""
+        return {owner(*x) for x in self._from_setups(aside=True)}
 
     async def _subscribe(self) -> None:
         """Bring the consumers in step with the triggers and page rules. One that can't subscribe doesn't stop the
@@ -296,7 +292,6 @@ class DispatchService:
                     log.warning("the consumer %s could not be removed: %s", name, e)
             self.unheard = {}
             for name, w in wanted.items():
-                kind, _, of = w.owner.partition("@")[0].partition(":")
                 try:
                     if self._heard.get(name) == w.pattern:
                         if name in stale:  # marked for removal and wanted again before it was removed
@@ -305,8 +300,9 @@ class DispatchService:
                     if name in stale:
                         await self.bus.forget(name)
                         self.consumers.cleared(name)
+                    handler = self._handler(w.of) if w.kind == "trigger" else self._page_on(w.of)
                     self._heard.pop(name, None)  # changing it stops it first, so until it is back nothing reads there
-                    await self.bus.consume(w.pattern, name, self._handler(of) if kind == "trigger" else self._page_on(of))
+                    await self.bus.consume(w.pattern, name, handler)
                     self.consumers.reads(name, w.pattern)
                     self._heard[name] = w.pattern
                 except Exception as e:
