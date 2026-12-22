@@ -428,3 +428,28 @@ async def test_after_a_restart_the_backlog_is_read_before_anyone_is_rung() -> No
     again.page(after(minutes=1))
     assert [p["event"] for p in pages(again)] == ["requested", "cleared"]
     await again.outbox.stop()
+
+
+async def test_two_rules_of_one_name_both_page() -> None:
+    ask, late = (r | {"name": "commands", "to": "owner"} for r in PAGING["events"])
+    s = await _svc({"events": [ask, late | {"match": "control.*.command.late"}]})
+    await deliver(s, command("requested", None), command("late", None))  # the same command, and nobody answered yet
+    assert [p["title"] for p in pages(s)] == ["Approve boiler.reset", "Not approved in time: boiler.reset"]
+    await deliver(s, command("approved", None, by="sue"))  # ends the page that asked, and not the other's
+    rows = s.db.query("SELECT state FROM dispatch_pages ORDER BY created, id")
+    assert [r["state"] for r in rows] == ["answered", "sent"]
+
+
+async def test_two_rules_of_one_name_can_read_one_subject() -> None:
+    ask = PAGING["events"][0] | {"answered_by": []}
+    stuck = ask | {"when": {"data.state": "stuck"}, "title": "Stuck: {data[action]}"}
+    s = await _svc({"events": [ask, stuck]})
+    await deliver(s, command("requested", None, state="stuck"), command("requested", None, command_id="cmd_2"))
+    assert [p["title"] for p in pages(s)] == ["Stuck: boiler.reset", "Approve boiler.reset"]
+
+
+async def test_a_page_rule_that_just_changed_still_hears_its_old_consumer() -> None:
+    s = await _svc({"events": [PAGING["events"][0]]})
+    s.cfg.paging.events[0] = s.cfg.paging.events[0].model_copy(update={"answered_by": []})  # type: ignore[union-attr]
+    await deliver(s, command("requested", None))
+    assert len(pages(s)) == 1

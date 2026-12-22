@@ -152,6 +152,7 @@ paging:
 | `cleared` | `note` (default) or `drop`: what becomes of a page nobody answered whose alarm cleared |
 | `sweep` | How often due pages are looked for (5s) |
 | `templates` | The words: `new`, `unanswered`, `overdue` and `cleared`, and each with `_many` for a page about several cases. Each has a `title` and a `message`, with `{title}`, `{priority}`, `{site}`, `{since}`, `{until}`, `{knock_ons}`, `{task}`, `{due}`, `{process}`, and `{count}` and `{titles}` in the `_many` ones |
+| `events[].name` | What the rule's consumer and pages are known by. Rules in the config file may share one: each pages for itself |
 | `events[].match`, `when` | The event that needs a person, as in a trigger |
 | `events[].ref` | What makes two messages the same page (default: the message's id) |
 | `events[].answered_by` | Events with the same `ref` that end it. They must be in `match`'s domain, so both are read in order |

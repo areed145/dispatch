@@ -300,7 +300,7 @@ class DispatchService:
                     if name in stale:
                         await self.bus.forget(name)
                         self.consumers.cleared(name)
-                    handler = self._handler(w.of) if w.kind == "trigger" else self._page_on(w.of)
+                    handler = self._handler(w.of) if w.kind == "trigger" else self._page_on(w.of, w.pattern)
                     self._heard.pop(name, None)  # changing it stops it first, so until it is back nothing reads there
                     await self.bus.consume(w.pattern, name, handler)
                     self.consumers.reads(name, w.pattern)
@@ -395,15 +395,18 @@ class DispatchService:
         if self._reading.is_set():  # else connect() subscribes what is there by then
             await self._subscribe()
 
-    def _page_on(self, name: str) -> Any:
+    def _page_on(self, name: str, pattern: str) -> Any:
         async def on(env: Envelope) -> None:
-            rules = self.cfg.paging.events if self.cfg.paging else []
-            rule = next((r for r in rules if r.name == name), None)
-            if self.paging is None or rule is None:
+            rules = [r for r in self.cfg.paging.events if r.name == name] if self.cfg.paging else []
+            if self.paging is None or not rules:
                 return
+            # Rules may share a name: each hears its own consumer, and its pages go by a name of their own.
+            named = [(r, f"{name}#{n}" if n > 1 else name) for n, r in enumerate(rules, 1)]
+            mine = [x for x in named if pattern in covering(x[0].patterns())]
             with caused_by(env.id):
                 with self.db.transaction():
-                    self.paging.event(rule, env)
+                    for rule, key in mine or named:  # none reads this pattern: the config changed a moment ago
+                        self.paging.event(rule, env, key)
                 self.page()
 
         return on
