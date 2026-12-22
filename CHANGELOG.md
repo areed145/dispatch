@@ -8,7 +8,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 ### Added
 
 - The lake's config opens a case when a site is running out of room for messages (`relay.*.space.low`) and closes it when it has
-  room again. Rebuild the image for it: Dispatch needs a `relay-bus` that knows these kinds (#58, areed145/relay#235).
+  room again. Rebuild the image with `--no-cache` for it, or Docker keeps the `relay-bus` it has, which doesn't know these
+  kinds (#58, areed145/relay#235).
 - `PUT /api/recipients/{alarm}` says who hears about one alarm, without sending the site's setup (areed145/relay#199). The
   rule belongs to a trigger, so the alarm still opens one case; its first step goes to another role's queue, or with
   `quiet` there is one page without a sound and no case. A change names the version it changes and is refused when someone
