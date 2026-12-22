@@ -59,6 +59,13 @@ paging:
       quiet: true
       title: "Cold outside at {site}"
       message: "{data[summary]}"
+    - name: sensor-quiet
+      match: sigint.*.alert.opened
+      when: {data.record: sensor-quiet}
+      to: on-call
+      quiet: true
+      title: "A sensor went quiet at {site}"
+      message: "{data[summary]}"
 
 processes:
   # Release 1: an alarm is triaged by whoever is on call (paged through the notify bridge), then responded to by
