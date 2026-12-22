@@ -54,3 +54,13 @@ def test_one_that_takes_the_name_of_a_setup_set_aside_gets_its_own() -> None:
     mine = Wanted("page", "p", "sigint.*.a.*", "p")
     assert c.assign([mine], {theirs.owner}) == {"p-r2": mine} and c.stale() == {"p-r2"}
     assert c.assign([theirs], set()) == {"p": theirs}
+
+
+def test_a_twin_goes_on_where_the_one_set_aside_was_and_hands_it_back() -> None:
+    c = Consumers(Database("memory"))
+    theirs = Wanted("page", "p", "sigint.*.a.*", "p", "hewie")
+    c.assign([theirs], set())
+    mine = Wanted("page", "p", "sigint.*.a.*", "p", twin=theirs.owner)
+    assert c.assign([mine], {theirs.owner}) == {"p": mine}
+    assert c.assign([mine], {theirs.owner}) == {"p": mine} and not c.stale()
+    assert c.assign([theirs], set()) == {"p": theirs} and not c.stale()

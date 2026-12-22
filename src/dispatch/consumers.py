@@ -29,6 +29,7 @@ class Wanted:
     pattern: str
     name: str  # what to call its consumer, if it needs a new one
     site: str = ""  # whose setup has it; none when the config file does
+    twin: str = ""  # the owner in a setup left out for now that takes the same events, so this one goes on for it
 
     @property
     def owner(self) -> str:
@@ -53,8 +54,9 @@ class Consumers:
 
     def assign(self, wanted: list[Wanted], keep: set[str]) -> dict[str, Wanted]:
         """The consumer that reads each wanted pattern, by name. A changed pattern keeps its owner's consumer, and so
-        its place, within a domain. What nothing wants is marked stale, except what belongs to an owner in ``keep``.
-        Whatever NATS has under a stale name must be removed before the name is used, or dropped."""
+        its place, within a domain. A twin's is taken over as it is. What nothing wants is marked stale, except what
+        belongs to an owner in ``keep``. Whatever NATS has under a stale name must be removed before the name is used,
+        or dropped."""
         with self.db.transaction():
             rows = {r["name"]: r for r in self.db.query("SELECT * FROM dispatch_consumers")}
             first = rows.pop(BEGUN, None) is None
@@ -69,13 +71,15 @@ class Consumers:
                 r = free[n]
                 if step == 0:
                     return bool(r["owner"] == w.owner and r["pattern"] == w.pattern)
+                if step == 2:
+                    return bool(r["owner"] == w.twin and r["pattern"] == w.pattern)
                 if _domain(r["pattern"]) != _domain(w.pattern):
                     return False
                 if step == 1:
                     return bool(r["owner"] == w.owner)
                 return n in moved and _whose(r["owner"]) == (w.kind, w.of)  # from a setup to the file, say
 
-            for step in range(2 if first else 3):  # the first time, a setup's own may not be written down yet
+            for step in range(3 if first else 4):  # the first time, a setup's own may not be written down yet
                 for w in list(left):
                     found = next((n for n in free if fits(w, n, step)), None)
                     if found is not None:

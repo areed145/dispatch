@@ -23,6 +23,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A trigger or page rule copied from a site's setup into the config file while Dispatch is stopped handles what arrived
+  in between (#40). It got a consumer of its own that began with what is new, because the setup's was kept for the setup.
 - Page rules that share a name all page (#41). Only the first did: events for the others were dropped, and the health
   check stayed green.
 - A trigger or page rule taken out of the config file, or moved to another domain, and later put back starts with what is new (#33). Its consumer stayed in NATS, so putting it back opened cases for every alarm in between. Dispatch now writes down the consumers it has in `dispatch_consumers` and removes the ones nothing uses. The first start with this version keeps every trigger's place; a trigger that an older Dispatch left behind can still catch up once if it is put back in that same start.
