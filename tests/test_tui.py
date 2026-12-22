@@ -144,6 +144,7 @@ async def test_a_task_is_claimed_handed_off_and_done(console: Make, svc: Dispatc
 
 
 async def test_a_step_someone_else_has_is_freed_from_its_case(console: Make, svc: DispatchService) -> None:
+    await asyncio.sleep(0.005)  # so that it is listed first
     case = await svc.start_case("task", "Read the meter", assignee="kate")
     [task] = svc.case_detail(case.id)["tasks"]
     app = console(tab="cases")
@@ -172,6 +173,7 @@ async def test_a_step_someone_else_has_is_freed_from_its_case(console: Make, svc
 
 
 async def test_a_step_claimed_during_the_question_stays_with_its_new_holder(console: Make, svc: DispatchService) -> None:
+    await asyncio.sleep(0.005)  # so that it is listed first
     case = await svc.start_case("task", "Read the meter", assignee="kate")
     [task] = svc.case_detail(case.id)["tasks"]
     app = console(tab="cases")
@@ -188,6 +190,7 @@ async def test_a_step_claimed_during_the_question_stays_with_its_new_holder(cons
 
 async def test_a_case_with_two_open_steps_asks_which(console: Make, svc: DispatchService,
                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    await asyncio.sleep(0.005)  # so that it is listed first
     case = await svc.start_case("task", "Read the meters", assignee="kate")
     [first] = svc.case_detail(case.id)["tasks"]
     detail, second = svc.case_detail, svc.cases(limit=2)[1]
