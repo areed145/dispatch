@@ -15,7 +15,8 @@ The Relay hub must already be running (`deploy/docker-compose.hub.yml` in
 [areed145/relay](https://github.com/areed145/relay)) with:
 
 - `work` in `topology.domains` of `relay.hub.yaml` and `relay.leaf.yaml`, so a stream stores `work.>`;
-- `work.yaml` in its `examples/kinds/`, which the hub mounts as its strict registry;
+- `work.yaml` in its `examples/kinds/`, which the hub mounts as its strict registry, no older than Dispatch's own
+  `src/dispatch/kinds/work.yaml`;
 - `$JS.ACK.>` in the `lake` user's publish allow list in `nats/hub.conf`, so Dispatch can ack what it consumes.
   Without it every alert is redelivered after 30 seconds and counted again on its case.
 

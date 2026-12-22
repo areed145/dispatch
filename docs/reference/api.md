@@ -28,8 +28,8 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `POST /tasks/{id}/handoff` | `{"by": ..., "person" \| "queue" \| "agent": ...}` |
 | `POST /tasks/{id}/complete` | `{"by": ..., "result": {...}}`; the result must fit the task's form |
 | `GET /api/processes` | Every process with its steps |
-| `GET /api/info` | Site, Relay connection, unsent events, processes and triggers |
-| `GET /healthz` | Liveness |
+| `GET /api/info` | Site, Relay connection, unsent and refused events, processes and triggers |
+| `GET /healthz` | Liveness: 200 while it can answer. `ok` is false, with a `detail`, while an event is refused by its check |
 
 Errors: `404` for an unknown case or task, `409` for work that can't be done as asked (a task someone else
 claimed, a closed case, a result that doesn't fit the form), `422` for a malformed request.

@@ -1,7 +1,7 @@
 # One node on a laptop, alone: no NATS needed. Set relay.enabled (or DISPATCH_NATS_URL) to join Relay.
 site: local
 store: "sqlite:///dispatch.db"
-relay: {enabled: false, kinds: [examples/kinds]}
+relay: {enabled: false}
 http: {port: 8100}
 
 roles:

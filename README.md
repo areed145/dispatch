@@ -68,7 +68,7 @@ curl -X POST localhost:8100/cases -H 'content-type: application/json' \
 curl 'localhost:8100/work?for=adam'
 ```
 
-To join Relay, set `relay.enabled: true` (or `DISPATCH_NATS_URL`), and register `examples/kinds/work.yaml` at the hub.
+To join Relay, set `relay.enabled: true` (or `DISPATCH_NATS_URL`), and register `src/dispatch/kinds/work.yaml` at the hub.
 
 ## Docs
 

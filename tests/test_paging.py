@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from relay import Envelope, Registry, Source
+from relay import Envelope, Source
 
-from dispatch.bus import MemoryBus
+from dispatch.bus import MemoryBus, own_registry
 from dispatch.db import Database, now
 from dispatch.models import CaseState
 from dispatch.service import DispatchService
@@ -18,7 +17,7 @@ from .conftest import config
 
 SIGINT = Source(service="sigint", site="hewie")
 HELM = Source(service="helm", site="lake")
-KINDS = Registry.from_paths([Path(__file__).parents[1] / "examples" / "kinds"])
+KINDS = own_registry()
 
 ALARM: dict[str, Any] = {
     "close_on": ["cleared"],

@@ -34,4 +34,8 @@ is stored once and causation can name it.
 | `work.page.unrouted` | Nobody holds any role the page could go to |
 | `work.rota.overridden`, `.restored` | Someone was put on call for a while, or taken off again |
 
-Schemas for all of them are in `examples/kinds/work.yaml`; register them at the hub.
+Schemas for all of them are in `src/dispatch/kinds/work.yaml`; register them at the hub. Dispatch checks each event
+against that file, which ships with it, before sending.
+
+An event refused by that check is parked so the rest keep moving. `GET /api/info` counts it as `refused_events`,
+`/healthz` says `"ok": false`, and Dispatch tries it again at the next start; a page rings again only if nobody has answered it since.
