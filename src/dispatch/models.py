@@ -11,6 +11,21 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .settings import parse_duration
 
 
+class ActorKind(StrEnum):
+    """What an actor is. Only a person may triage a case or change who is on call."""
+
+    PERSON = "person"
+    AGENT = "agent"
+    SERVICE = "service"
+
+    @classmethod
+    def of(cls, name: str) -> ActorKind:
+        """The kind a name declares by its prefix, ``agent:seer`` or ``service:conn``; any other name is taken
+        for a person's."""
+        prefix = name.strip().lower().partition(":")[0].strip()
+        return cls(prefix) if prefix in (cls.AGENT, cls.SERVICE) else cls.PERSON
+
+
 class Priority(StrEnum):
     LOW = "low"
     NORMAL = "normal"

@@ -87,6 +87,7 @@ nav:
       - Start cases from events: how-to/start-cases-from-events.md
       - Add a process type: how-to/add-a-process-type.md
       - Connect an agent: how-to/connect-an-agent.md
+      - Know who is calling: how-to/sign-in.md
   - Reference:
       - reference/index.md
       - Configuration: reference/configuration.md

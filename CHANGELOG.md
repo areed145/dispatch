@@ -23,6 +23,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Dispatch knows who is calling. `http.callers` gives each agent and service its own token, and `sign_in` accepts a
+  person's OpenID Connect sign-in, such as Pocket ID's, with roles from their groups. A verified caller can't act as
+  anyone else, `GET /work` and `GET /api/me` answer for whoever is asking, and only a person may triage or change the
+  rota. `http.token` reads `${NAME}`, and Dispatch won't start if it isn't set. Off by default (areed145/relay#35).
 - On-call rotas (areed145/relay#49): `on_call` in the config gives a role shifts, a rotation or both, on the site's
   clock. `GET /api/on-call` and the `who_is_on_call` MCP tool say who holds each role now and who is next, and
   `POST /api/on-call/overrides` puts someone else on for a while. A role with a rota belongs to whoever is on call, in

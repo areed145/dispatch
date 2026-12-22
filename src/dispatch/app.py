@@ -1,6 +1,7 @@
 """The HTTP API and the console, served by ``dispatch serve`` (default port 8100).
 
-Every route except ``/healthz`` and ``/`` needs ``Authorization: Bearer <DISPATCH_TOKEN>`` when a token is set.
+Every route except ``/healthz`` and ``/`` needs ``Authorization: Bearer <token>`` when any kind of token is set; see
+:mod:`dispatch.signin` for the kinds and for who a request is from.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, TypeVar
 
+import httpx
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -17,10 +19,15 @@ from . import __version__
 from .config import Config
 from .db import Database
 from .models import CaseState, Priority, Triage
-from .node import guard, make_bus, mount_basics
+from .node import make_bus, mount_basics
 from .service import DispatchService, WorkError
+from .signin import Door, Reader, Worker
 
 T = TypeVar("T")
+
+
+# Whoever the token says is asking. A name here has to be the same one.
+Named = Field(None, description="Who is asking. Needed only when the token doesn't say")
 
 
 class CaseIn(BaseModel):
@@ -33,43 +40,43 @@ class CaseIn(BaseModel):
     queue: str | None = None
     assignee: str | None = None
     correlation: str | None = None
-    actor: str = "api"
+    actor: str | None = Field(None, description="Who is asking; `api` when neither this nor the token says")
 
 
 class Who(BaseModel):
-    person: str
+    person: str | None = Named
 
 
 class HandoffIn(BaseModel):
-    by: str
+    by: str | None = Named
     person: str | None = None
     queue: str | None = None
     agent: str | None = None
 
 
 class CompleteIn(BaseModel):
-    by: str
+    by: str | None = Named
     result: dict[str, Any] = Field(default_factory=dict)
 
 
 class MessageIn(BaseModel):
     name: str = Field(examples=["cleared"])
     data: dict[str, Any] = Field(default_factory=dict)
-    actor: str = "api"
+    actor: str | None = Field(None, description="Who is asking; `api` when neither this nor the token says")
 
 
 class DeclineIn(BaseModel):
-    by: str
+    by: str | None = Named
     reason: str = ""
 
 
 class MergeIn(BaseModel):
-    by: str
+    by: str | None = Named
     into: str = Field(description="The open case this one is the same problem as")
 
 
 class CaseUpdate(BaseModel):
-    actor: str
+    actor: str | None = Named
     priority: Priority | None = None
     close: str | None = None
     cancel: str | None = None
@@ -78,7 +85,7 @@ class CaseUpdate(BaseModel):
 class OverrideIn(BaseModel):
     role: str = Field(examples=["on-call"])
     person: str
-    by: str
+    by: str | None = Named
     ends: datetime = Field(description="When the rota takes over again, with an offset")
     starts: datetime | None = Field(default=None, description="Now, when left out")
 
@@ -96,7 +103,8 @@ async def call(fn: Callable[[], Awaitable[T]]) -> T:
         raise HTTPException(409, str(e)) from e
 
 
-def create_app(cfg: Config, service: DispatchService | None = None, *, start: bool = True) -> FastAPI:
+def create_app(cfg: Config, service: DispatchService | None = None, *, start: bool = True,
+               transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     svc = service or build_service(cfg)
 
     @asynccontextmanager
@@ -116,19 +124,19 @@ def create_app(cfg: Config, service: DispatchService | None = None, *, start: bo
         description="The work system: cases, tasks, queues and SLAs, started from events on Relay.",
     )
     app.state.service = svc
-    g = guard(cfg.http.token)
+    app.state.door = Door(cfg.http.token, cfg.http.callers, cfg.sign_in, svc.roles_of, transport)
     mount_basics(app, lambda: {"ok": True, "site": cfg.site, "relay": svc.bus.connected})
 
-    @app.get("/api/info", dependencies=g)
-    async def info() -> dict[str, Any]:
+    @app.get("/api/info")
+    async def info(who: Reader) -> dict[str, Any]:
         return svc.info() | {"version": __version__}
 
-    @app.get("/api/processes", dependencies=g)
-    async def processes() -> list[dict[str, Any]]:
+    @app.get("/api/processes")
+    async def processes(who: Reader) -> list[dict[str, Any]]:
         return [p.describe() for p in svc.processes.all()]
 
-    @app.post("/cases", dependencies=g, status_code=201)
-    async def start_case(body: CaseIn) -> dict[str, Any]:
+    @app.post("/cases", status_code=201)
+    async def start_case(who: Worker, body: CaseIn) -> dict[str, Any]:
         async def go() -> dict[str, Any]:
             c = await svc.start_case(
                 body.process,
@@ -140,14 +148,15 @@ def create_app(cfg: Config, service: DispatchService | None = None, *, start: bo
                 queue=body.queue,
                 assignee=body.assignee,
                 correlation=body.correlation,
-                actor=body.actor,
+                actor=who.named(body.actor, "actor", "api"),
             )
             return svc.case_detail(c.id)
 
         return await call(go)
 
-    @app.get("/cases", dependencies=g)
+    @app.get("/cases")
     async def cases(
+        who: Reader,
         state: CaseState | None = None,
         process: str | None = None,
         entity: str | None = None,
@@ -158,85 +167,98 @@ def create_app(cfg: Config, service: DispatchService | None = None, *, start: bo
             c.model_dump(mode="json") for c in svc.cases(state=state, process=process, entity=entity, limit=limit, triage=triage)
         ]
 
-    @app.get("/cases/{case_id}", dependencies=g)
-    async def case(case_id: str) -> dict[str, Any]:
+    @app.get("/cases/{case_id}")
+    async def case(who: Reader, case_id: str) -> dict[str, Any]:
         async def go() -> dict[str, Any]:
             return svc.case_detail(case_id)
 
         return await call(go)
 
-    @app.patch("/cases/{case_id}", dependencies=g)
-    async def update_case(case_id: str, body: CaseUpdate) -> dict[str, Any]:
-        return await call(
-            lambda: svc.update_case(case_id, body.actor, priority=body.priority, close=body.close, cancel=body.cancel)
-        )
+    @app.patch("/cases/{case_id}")
+    async def update_case(who: Worker, case_id: str, body: CaseUpdate) -> dict[str, Any]:
+        by = who.named(body.actor, "actor")
+        return await call(lambda: svc.update_case(case_id, by, priority=body.priority, close=body.close, cancel=body.cancel))
 
-    @app.post("/cases/{case_id}/accept", dependencies=g)
-    async def accept(case_id: str, body: Who) -> dict[str, Any]:
+    @app.post("/cases/{case_id}/accept")
+    async def accept(who: Worker, case_id: str, body: Who) -> dict[str, Any]:
         """Take a case out of triage: it goes live and the clock to respond starts. 409 if it isn't in triage."""
-        return await call(lambda: svc.accept(case_id, body.person))
+        return await call(lambda: svc.accept(case_id, who.named(body.person, "person")))
 
-    @app.post("/cases/{case_id}/decline", dependencies=g)
-    async def decline(case_id: str, body: DeclineIn) -> dict[str, Any]:
+    @app.post("/cases/{case_id}/decline")
+    async def decline(who: Worker, case_id: str, body: DeclineIn) -> dict[str, Any]:
         """Not a real problem: closes as declined, and the source is told it was a false alarm."""
-        return await call(lambda: svc.decline(case_id, body.by, body.reason))
+        return await call(lambda: svc.decline(case_id, who.named(body.by, "by"), body.reason))
 
-    @app.post("/cases/{case_id}/merge", dependencies=g)
-    async def merge(case_id: str, body: MergeIn) -> dict[str, Any]:
+    @app.post("/cases/{case_id}/merge")
+    async def merge(who: Worker, case_id: str, body: MergeIn) -> dict[str, Any]:
         """The same problem as another open case: closes into it, and the source is told it was consequential."""
-        return await call(lambda: svc.merge(case_id, body.into, body.by))
+        return await call(lambda: svc.merge(case_id, body.into, who.named(body.by, "by")))
 
-    @app.post("/cases/{case_id}/message", dependencies=g)
-    async def message(case_id: str, body: MessageIn) -> dict[str, Any]:
-        return await call(lambda: svc.message(case_id, body.name, body.data, actor=body.actor))
+    @app.post("/cases/{case_id}/message")
+    async def message(who: Worker, case_id: str, body: MessageIn) -> dict[str, Any]:
+        return await call(lambda: svc.message(case_id, body.name, body.data, actor=who.named(body.actor, "actor", "api")))
 
-    @app.get("/api/on-call", dependencies=g, summary="Who is on call")
-    async def who_is_on(role: str | None = None, at: datetime | None = None) -> list[dict[str, Any]]:
+    @app.get("/api/on-call", summary="Who is on call")
+    async def who_is_on(who: Reader, role: str | None = None, at: datetime | None = None) -> list[dict[str, Any]]:
         """Who holds each role now (or ``at``), why (``override``, ``rota`` or ``role``), until when, and who is next."""
         if at is not None and at.tzinfo is None:
             raise HTTPException(400, "at needs its offset, such as 2026-12-24T18:00:00-06:00")
         rota = [svc.on_call(role, at)] if role else svc.rota(at)
         return [o.model_dump(mode="json") for o in rota]
 
-    @app.get("/api/on-call/overrides", dependencies=g, summary="Overrides that haven't ended")
-    async def overrides() -> list[dict[str, Any]]:
+    @app.get("/api/on-call/overrides", summary="Overrides that haven't ended")
+    async def overrides(who: Reader) -> list[dict[str, Any]]:
         return [o.model_dump(mode="json") for o in svc.overrides()]
 
-    @app.post("/api/on-call/overrides", dependencies=g, status_code=201, summary="Put someone on call for a while")
-    async def override(body: OverrideIn) -> dict[str, Any]:
-        o = await call(lambda: svc.override(body.role, body.person, body.by, ends=body.ends, starts=body.starts))
+    @app.post("/api/on-call/overrides", status_code=201, summary="Put someone on call for a while")
+    async def override(who: Worker, body: OverrideIn) -> dict[str, Any]:
+        o = await call(lambda: svc.override(body.role, body.person, who.named(body.by, "by"), ends=body.ends, starts=body.starts))
         return o.model_dump(mode="json")
 
-    @app.delete("/api/on-call/overrides/{override_id}", dependencies=g, summary="Take an override away")
-    async def restore(override_id: str, by: str) -> dict[str, Any]:
-        return (await call(lambda: svc.restore(override_id, by))).model_dump(mode="json")
+    @app.delete("/api/on-call/overrides/{override_id}", summary="Take an override away")
+    async def restore(who: Worker, override_id: str, by: str | None = None) -> dict[str, Any]:
+        return (await call(lambda: svc.restore(override_id, who.named(by, "by")))).model_dump(mode="json")
 
-    @app.get("/work", dependencies=g)
-    async def work(for_: str = Query(alias="for"), roles: str | None = None) -> list[dict[str, Any]]:
-        """What's waiting on someone. ``roles`` (comma-separated) overrides the configured roles."""
-        rl = [r for r in roles.split(",") if r] if roles is not None else None
-        return [t.model_dump(mode="json") for t in svc.work_for(for_, rl)]
+    @app.get("/work")
+    async def work(who: Reader, for_: str | None = Query(None, alias="for"), roles: str | None = None) -> list[dict[str, Any]]:
+        """What's waiting on someone, the caller unless ``for`` says otherwise. ``roles`` (comma-separated) overrides
+        the roles they hold: a signed-in caller's come from their groups, anyone else's from the config."""
+        person = for_ or who.name
+        if not person:
+            raise HTTPException(422, "for is needed: the request doesn't say who it is from")
+        if roles is not None:
+            held = [r for r in roles.split(",") if r]
+        else:
+            held = svc.roles_of(person, who.roles if person == who.name else None)
+        return [t.model_dump(mode="json") for t in svc.work_for(person, held)]
 
-    @app.get("/queues", dependencies=g)
-    async def queues() -> list[dict[str, Any]]:
+    @app.get("/api/me", summary="Who this request is from")
+    async def me(who: Reader) -> dict[str, Any]:
+        """``name`` is null when the token doesn't say who is asking."""
+        roles = svc.roles_of(who.name, who.roles) if who.name else []
+        return {"name": who.name, "kind": who.kind, "roles": roles, "may": sorted(who.may)}
+
+    @app.get("/queues")
+    async def queues(who: Reader) -> list[dict[str, Any]]:
         return svc.queues()
 
-    @app.post("/tasks/{task_id}/claim", dependencies=g)
-    async def claim(task_id: str, body: Who) -> dict[str, Any]:
-        return (await call(lambda: svc.claim(task_id, body.person))).model_dump(mode="json")
+    @app.post("/tasks/{task_id}/claim")
+    async def claim(who: Worker, task_id: str, body: Who) -> dict[str, Any]:
+        return (await call(lambda: svc.claim(task_id, who.named(body.person, "person")))).model_dump(mode="json")
 
-    @app.post("/tasks/{task_id}/release", dependencies=g)
-    async def release(task_id: str, body: Who) -> dict[str, Any]:
-        return (await call(lambda: svc.release(task_id, body.person))).model_dump(mode="json")
+    @app.post("/tasks/{task_id}/release")
+    async def release(who: Worker, task_id: str, body: Who) -> dict[str, Any]:
+        return (await call(lambda: svc.release(task_id, who.named(body.person, "person")))).model_dump(mode="json")
 
-    @app.post("/tasks/{task_id}/handoff", dependencies=g)
-    async def handoff(task_id: str, body: HandoffIn) -> dict[str, Any]:
+    @app.post("/tasks/{task_id}/handoff")
+    async def handoff(who: Worker, task_id: str, body: HandoffIn) -> dict[str, Any]:
+        by = who.named(body.by, "by")
         return (
-            await call(lambda: svc.handoff(task_id, body.by, person=body.person, queue=body.queue, agent=body.agent))
+            await call(lambda: svc.handoff(task_id, by, person=body.person, queue=body.queue, agent=body.agent))
         ).model_dump(mode="json")
 
-    @app.post("/tasks/{task_id}/complete", dependencies=g)
-    async def complete(task_id: str, body: CompleteIn) -> dict[str, Any]:
-        return await call(lambda: svc.complete(task_id, body.by, body.result))
+    @app.post("/tasks/{task_id}/complete")
+    async def complete(who: Worker, task_id: str, body: CompleteIn) -> dict[str, Any]:
+        return await call(lambda: svc.complete(task_id, who.named(body.by, "by"), body.result))
 
     return app

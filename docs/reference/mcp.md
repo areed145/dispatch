@@ -20,5 +20,9 @@ claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
 | `triage_queue` | Open cases waiting in triage, oldest first |
 | `accept_case`, `decline_case`, `merge_case` | Triage a case for a person; refused for `agent:<name>` |
 
+Over HTTP, once [`http.callers`](configuration.md#who-is-calling) is set, each agent needs its own token and is recorded
+under that token's name. Without callers it takes no token at all, so it listens on this machine only, with or without
+`sign_in`.
+
 An agent that works tasks, such as Seer, polls `my_work("agent:<name>")`, claims a task, and completes it with its
 answer as the result.

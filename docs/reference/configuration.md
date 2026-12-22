@@ -8,9 +8,17 @@ site: lake                         # this node's site, as in Relay
 store: "postgresql://dispatch@db/dispatch"   # or sqlite:///path, or memory
 nats: {servers: ["nats://127.0.0.1:4222"], user: dispatch, password: "..."}
 relay: {enabled: true, kinds: [kinds/]}       # kinds/ lets Dispatch check its own events before sending
-http: {port: 8100, token: "..."}
+http:
+  port: 8100
+  token: "${DISPATCH_TOKEN}"
+  callers:                          # services and agents, each with its own token
+    - {name: "agent:seer", token: "${SEER_DISPATCH_TOKEN}"}
+sign_in:                            # optional: people sign in, see Who is calling below
+  issuer: https://id.example.net
+  audience: ["<client id of Conn>"]
+  roles: {house: [ops, eng]}
 
-roles:                              # who is in which role, until the shared sign-in supplies it
+roles:                              # who is paged, and the roles of people who don't come through sign_in
   adam: [ops, eng]
 on_call: {...}                      # who holds a role now: see On call below
 paging: {...}                       # who is told work waits: see Paging below. Without it Dispatch pages nobody
@@ -31,6 +39,32 @@ triggers: [...]                     # see Triggers
 | `DISPATCH_PORT` | `http.port` |
 | `DISPATCH_NATS_URL` | `nats.servers` (comma-separated), and turns `relay.enabled` on |
 | `DISPATCH_NATS_USER`, `DISPATCH_NATS_PASSWORD`, `DISPATCH_NATS_CREDS` | NATS credentials |
+
+`${NAME}` in `http.token` reads the environment, and Dispatch won't start if it isn't set. In a caller's `token` it does
+too, and a caller whose variable is unset can't get in.
+
+## Who is calling
+
+[Know who is calling](../how-to/sign-in.md) sets these up.
+
+`http.callers` gives a service or an agent its own token:
+
+| Key | Sets |
+|---|---|
+| `name` | Who it is, and by its prefix what: `agent:seer`, `service:conn`, or a person's plain name |
+| `token` | Its token |
+| `may` | `[work]`, the default, lets it change cases and tasks; `[]` only lets it read. Triage and the rota are a person's either way |
+
+`sign_in` accepts tokens that an OpenID Connect provider issued to a person:
+
+| Key | Sets |
+|---|---|
+| `issuer` | The provider, whose published keys check every token |
+| `audience` | The client ids whose tokens to accept |
+| `name_claim` | The claim with the person's name (`preferred_username`). A token without it isn't a person's and is refused |
+| `roles_claim` | The claim with their groups (`groups`) |
+| `roles` | Group to the roles it gives. A group not listed is a role of the same name |
+| `timeout` | Seconds to wait for the provider's keys (5) |
 
 ## Lattice
 

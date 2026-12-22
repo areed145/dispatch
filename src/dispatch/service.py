@@ -20,7 +20,7 @@ from .bus import Bus, Outbox, caused_by
 from .config import Config
 from .db import Database, dumps, iso, loads, now, parse_time
 from .lattice import Lattice
-from .models import Case, CaseState, Priority, Step, Task, TaskState, Triage
+from .models import ActorKind, Case, CaseState, Priority, Step, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
 from .paging import PageRule, Paging
 from .processes import NextSteps, Processes
@@ -374,11 +374,12 @@ class DispatchService:
         r = self.db.one("SELECT * FROM dispatch_cases WHERE key = ? AND state = ?", (key, CaseState.OPEN.value))
         return _case(r) if r else None
 
-    def roles_of(self, person: str) -> list[str]:
-        """The roles someone holds now. A role with a rota or an override is held by whoever is on call."""
+    def roles_of(self, person: str, given: list[str] | None = None) -> list[str]:
+        """The roles someone holds now: ``given`` by their sign-in, or the config's. A role with a rota or an override
+        is held by whoever is on call."""
         t, overrides = now(), self.overrides()
         timed = {*self.cfg.on_call.rotas, *(o.role for o in overrides)}
-        held = [r for r in self.cfg.roles.get(person, []) if r not in timed]
+        held = [r for r in (self.cfg.roles.get(person, []) if given is None else given) if r not in timed]
         return held + sorted(r for r in timed if person in holders(r, t, self.cfg.on_call, self.cfg.roles, overrides)[0])
 
     # -- on call ---------------------------------------------------------------------------------------------
@@ -405,7 +406,7 @@ class DispatchService:
         known = {*self.cfg.on_call.rotas, *(r for rs in self.cfg.roles.values() for r in rs)}
         if role not in known:
             raise LookupError(f"no role {role!r} (have: {', '.join(sorted(known))})")
-        if person.startswith("agent:") or by.startswith("agent:"):
+        if ActorKind.of(person) is not ActorKind.PERSON or ActorKind.of(by) is not ActorKind.PERSON:
             raise WorkError("who is on call is a person's to decide, and a person is who is on call")
         people = {*self.cfg.roles, *(p for shifts in self.cfg.on_call.rotas.values() for s in shifts for p in s.people)}
         if person not in people:  # a misspelled name would send every page to nobody
@@ -426,6 +427,8 @@ class DispatchService:
 
     async def restore(self, override_id: str, by: str) -> Override:
         """Take an override away: its role goes back to the rota."""
+        if ActorKind.of(by) is not ActorKind.PERSON:
+            raise WorkError("who is on call is a person's to decide")
         with self.db.transaction():
             r = self.db.one("SELECT * FROM dispatch_overrides WHERE id = ?", (override_id,))
             if r is None:
@@ -998,8 +1001,9 @@ class DispatchService:
 
     # -- triage ----------------------------------------------------------------------------------------------
     def _in_triage(self, case_id: str, by: str) -> Case:
-        if by.startswith("agent:"):  # autonomy is earned per decision type (Release 2); until then a person triages
-            raise WorkError("triage is a person's decision: an agent can suggest it, not make it")
+        # autonomy is earned per decision type (Release 2); until then a person triages
+        if ActorKind.of(by) is not ActorKind.PERSON:
+            raise WorkError("triage is a person's decision: an agent or a service can suggest it, not make it")
         case = self.case(case_id)
         if case.state is not CaseState.OPEN:
             raise WorkError(f"case {case_id} is {case.state.value}")
