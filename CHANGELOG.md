@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `GET /api/triggers?subject=` lists the triggers that a recipient rule can name, and whose queue each one's case goes to
+  without one, so a screen can offer them (areed145/relay#200).
 - The lake's config opens a case when a site is running out of room for messages (`relay.*.space.low`) and closes it when it has
   room again. Rebuild the image with `--no-cache` for it, or Docker keeps the `relay-bus` it has, which doesn't know these
   kinds (#58, areed145/relay#235).

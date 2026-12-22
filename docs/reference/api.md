@@ -28,6 +28,7 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `GET /api/setups`, `GET /api/setups/{site}` | What each site adds to this node: `site`, `at`, `by` and the `setup` as it was sent |
 | `PUT /api/setups/{site}?dry_run=&by=` | Set a site up, or change it, without a restart. See [Set up a site](../how-to/set-up-a-site.md). Answers `{"site", "changed", "names", "warnings"}`; `dry_run=true` only checks. 409 when a name is taken or open cases need what it drops, 422 when it doesn't load |
 | `DELETE /api/setups/{site}?by=` | Take everything a site added away. 409 while open cases run its processes |
+| `GET /api/triggers?subject=` | The triggers a recipient rule can name, or those that open a case on `subject` (`sigint.lake.alert.opened`): `name`, `open`, `when`, `process`, and `to`, whose queue its case goes to when no rule says otherwise (null when its first step names a `person`) |
 | `GET /api/recipients`, `GET /api/recipients/{alarm}` | [Who hears about single alarms](../explanation/triggers.md#who-hears-about-one-alarm): `alarm`, `version`, `at`, `by` and the `rule` |
 | `PUT /api/recipients/{alarm}?version=&dry_run=&by=` | Say who hears about one alarm: `{"trigger", "to", "quiet"}`. Without `version` it only adds; a change names the version it changes. Answers `{"alarm", "changed", "version", "warnings"}`. 409 when someone changed it since, 422 when nobody would hear |
 | `DELETE /api/recipients/{alarm}?version=&by=` | Take a rule away: the trigger and its process say who hears again |

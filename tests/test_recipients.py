@@ -248,3 +248,22 @@ def test_the_routes() -> None:
     assert c.delete(url).status_code == 422 and c.delete(f"{url}?version=3").status_code == 409
     assert c.delete(f"{url}?version=1").json()["by"] == "service:conn"
     assert c.get(url).status_code == 404 and c.delete(f"{url}?version=1").status_code == 404
+
+
+async def test_the_triggers_a_rule_can_name() -> None:
+    def on(name: str, **kw: Any) -> dict[str, Any]:
+        return {"name": name, "open": "relay.*.site.quiet", **kw}
+
+    more = {
+        "agents": {"steps": [{"name": "look", "agent": "seer"}, {"name": "fix", "role": "eng"}]},
+        "kates": {"steps": [{"name": "do", "person": "kate"}]},
+    }
+    asked = [on("queued", queue="eng"), on("plain"), on("agent", process="agents"), on("kate", process="kates")]
+    svc = await node(triggers=[ALARMS, *asked, on("broken", process="gone")], processes=NODE["processes"] | more)
+    got = {t["name"]: (t["to"], t["person"]) for t in svc.triggers_for()}
+    want = {"sigint-alarms": "on-call", "queued": "eng", "plain": svc.cfg.default_queue, "agent": "eng"}
+    assert got == {k: (v, None) for k, v in want.items()} | {"kate": (None, "kate")}
+    assert [t["name"] for t in svc.triggers_for("sigint.lake.alert.opened")] == ["sigint-alarms"]
+    c = TestClient(create_app(Config.model_validate(NODE), start=False))
+    assert c.get("/api/triggers?subject=ha.lake.state.changed").json() == []
+    assert c.get("/api/triggers").json()[0]["when"] == {"data.class": "alarm"}
