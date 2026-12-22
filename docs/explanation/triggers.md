@@ -22,6 +22,10 @@ triggers:
     feedback: data.alert_id              # optional: the source's own id for it, sent back with the triage decision
     member: data.alert_id                # optional: names one alert in its open and its close (default: feedback)
     hold: 15m                            # optional: how long a close that beat its open waits for it
+    sla_from:                            # optional: the alarm's own time to respond as the steps' time limit
+      field: data.respond_within_s       # seconds, on the event that opens the case
+      steps: [respond]                   # optional: the steps it times (default: every step)
+      scale: 1.0                         # optional: for drills that compress time
 ```
 
 **Filters.** `when` maps envelope paths to the value they must have. Sigint marks each alert's class (`alarm`,
@@ -45,6 +49,12 @@ Because one consumer reads both patterns in order, a backlog (a site reconnectin
 Dispatch an alert's close before its open. A close that still comes first, with no case to clear, is held for `hold`;
 if its open arrives in that time, the case opens and clears at once. `work.<site>.case.closed` lists the case's alerts
 and their state, so a person who closes it by hand records which were still open.
+
+**Time to respond.** An alarm record says how long an operator has to respond (ISA-18.2's time to respond; Sigint
+sends it as `respond_within_s`). With `sla_from`, the case keeps it (`data._respond`: `within_s`, the time it is
+`by`, and the `steps` it times), and each of those steps is due that long after the case opened instead of after its
+own `sla`. An event without the field falls back to the steps' own SLAs. Keep a short acknowledgement step, such as
+triage, on its own SLA by leaving it out of `steps`.
 
 **Titles** use Python format syntax over `kind`, `site`, `entities` and `data`; a missing field shows as `?`.
 

@@ -7,6 +7,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A case's time limit comes from its alarm (relay#112). A trigger's `sla_from` reads the alarm's time to respond (`data.respond_within_s` from Sigint), keeps it on the case as `data._respond`, and makes the steps it names due that long after the case opens, instead of after the process's SLA. `scale` compresses it for drills.
 - VS Code picks this folder's own `.venv`: the dev kit no longer sets `python.defaultInterpreterPath` to `${workspaceFolder}/...`, which reported an invalid interpreter in the multi-root workspace, and the dev container writes `/workspaces/ops-os.code-workspace` (areed145/relay#133).
 - One ordered life per case (relay#120). A trigger reads its open and close through one durable consumer,
   `dispatch-<trigger>`, in the order Relay stored them, so after a backlog a close no longer overtakes its open and
