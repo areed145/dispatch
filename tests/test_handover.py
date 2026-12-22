@@ -484,3 +484,12 @@ async def test_a_step_on_offer_is_claimed_only_by_its_assignee_or_who_it_is_offe
     t = svc.task(step.id)
     assert t.assignee == "kim" and t.offer and t.offer.person == "lee"  # the offer still stands
     assert (await svc.claim(step.id, "lee")).assignee == "lee"
+
+
+async def test_a_step_offered_with_a_shift_is_taken_by_accepting_the_shift(svc: DispatchService) -> None:
+    _, step = await kims_case(svc)
+    h = await svc.handovers.offer("kim", person="lee")
+    with pytest.raises(WorkError, match="accept that instead"):
+        await svc.claim(step.id, "lee")
+    await svc.handovers.accept(h.id, "lee")
+    assert (await svc.claim(step.id, "lee")).assignee == "lee"
