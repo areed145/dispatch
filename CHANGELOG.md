@@ -20,6 +20,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A page says what is wrong instead of the case's priority (#48). "Normal at lake since 06:05. Tap to triage." read as if
+  all was well; it is now "57 °F at lake, below 60 since 05:50. Tap to respond." when the alert carries a `reading`
+  with a unit, and "At lake since 06:05. Tap to respond." when it doesn't. Only a high or urgent priority is named.
+  Templates can use `{situation}` and `{urgency}`; `{priority}` still works.
 - A trigger or page rule that can't subscribe no longer stops the others and the outbox. It turns `ok` false in
   `/healthz`, says which subject it can't hear, and is tried again with each SLA sweep.
 
