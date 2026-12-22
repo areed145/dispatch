@@ -5,11 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
 from relay import Relay
 
 from dispatch.bus import RelayBus
 from dispatch.db import Database
 from dispatch.service import DispatchService
+from dispatch.setups import Setup
 
 from .conftest import config
 from .natsutil import apply_streams, eventually, nats_server
@@ -209,4 +211,37 @@ async def test_the_first_start_that_writes_consumers_down_keeps_their_place(tmp_
             await sigint.publish("sigint.alert.opened", {"alert_id": "a-missed"})
             svc = await dispatch(url, db, FREEZER)
             await eventually(lambda: seen(svc) == ["a-missed"])
+            await svc.stop()
+
+
+@pytest.mark.parametrize("upgraded", [False, True])  # upgraded: no consumer was written down before it was left out
+async def test_a_setup_left_out_for_now_catches_up_once_it_fits(tmp_path: Path, upgraded: bool) -> None:
+    """The file takes the name of a setup's trigger for a while, for other events in the same domain."""
+    db, setup = tmp_path / "d.db", Setup(triggers=[FREEZER])
+
+    async def start(*triggers: dict[str, Any]) -> DispatchService:
+        cfg = config(relay={"enabled": True}, nats={"servers": [url]}, triggers=list(triggers))
+        svc = DispatchService(cfg, Database(f"sqlite:///{db}"), RelayBus("dispatch", "lake", [url]))
+        await svc.connect()
+        return svc
+
+    with nats_server(tmp_path) as url:
+        await apply_streams(url, ["sigint", "work"], site="lake")
+        async with Relay("sigint", "lake", servers=[url]) as sigint:
+            svc = await start()
+            await svc.set_up("hewie", setup, "adam")
+            if upgraded:
+                svc.db.execute("DELETE FROM dispatch_consumers")
+            await svc.stop()
+
+            svc = await start(FREEZER | {"open": "sigint.*.door.opened"})
+            assert "hewie" in svc.left_out
+            await sigint.publish("sigint.alert.opened", {"alert_id": "while-aside"})
+            await sigint.publish("sigint.door.opened", {"alert_id": "door"})
+            await eventually(lambda: seen(svc) == ["door"])
+            await svc.stop()
+
+            svc = await start()
+            await eventually(lambda: seen(svc) == ["door", "while-aside"])
+            assert not svc.left_out
             await svc.stop()

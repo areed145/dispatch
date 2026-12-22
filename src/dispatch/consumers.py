@@ -24,7 +24,7 @@ BEGUN = ""  # the row that says the names have been written down once
 
 @dataclass(frozen=True, slots=True)
 class Wanted:
-    owner: str  # ``trigger:<name>`` or ``page:<rule>``
+    owner: str  # ``trigger:<name>`` or ``page:<rule>``, with ``@<site>`` when a site's setup has it
     pattern: str
     name: str  # what to call its consumer, if it needs a new one
 

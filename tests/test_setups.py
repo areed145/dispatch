@@ -245,21 +245,37 @@ async def test_over_relay_a_trigger_taken_away_and_put_back_skips_what_it_missed
             await svc.stop()
 
 
-@pytest.mark.parametrize("upgraded", [False, True])  # upgraded: no consumer was written down before it was left out
-async def test_a_setup_left_out_for_now_keeps_its_consumers(tmp_path: Path, upgraded: bool) -> None:
-    """The file took a name of its own, so the setup doesn't fit until that is put right: its alarms wait for it."""
+async def test_a_setups_page_rules_wait_with_its_triggers(tmp_path: Path) -> None:
     url = f"sqlite:///{tmp_path}/d.db"
     svc = await node(db=Database(url))
     await svc.set_up("hewie", setup(), "adam")
-    had = set(svc.bus.durables)  # type: ignore[attr-defined]
-    if upgraded:
-        svc.db.execute("DELETE FROM dispatch_consumers")
+    had = {w.owner for w in svc._wanted()}
     await svc.stop()
     svc = await node(bare(processes=HEWIE["processes"]), Database(url))
-    assert svc.left_out and not svc.consumers.stale()
+    assert had and svc._set_aside() == had and not svc.consumers.stale()
     await svc.stop()
-    svc = await node(db=Database(url))
-    assert set(svc.bus.durables) == had and not svc.consumers.stale()  # type: ignore[attr-defined]
+
+
+async def test_a_consumer_put_back_before_it_was_removed_is_not_removed_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = await node()
+    await svc.set_up("hewie", setup(), "adam")
+
+    def locked() -> None:
+        raise RuntimeError("database is locked")
+
+    with monkeypatch.context() as m:
+        m.setattr(svc.consumers, "stale", locked)
+        await svc.take_down("hewie", "adam")
+    assert svc.consumers.stale()
+    await svc.set_up("hewie", setup(), "adam")
+    assert svc.health()["ok"] and not svc.consumers.stale()
+    await svc.stop()
+
+
+async def test_two_triggers_of_one_name_read_an_alarm_once() -> None:
+    twice = HEWIE["triggers"][0] | {"process": "triage"}
+    svc = await node(bare(triggers=[twice, twice]))
+    assert len(svc.bus.durables) == 1  # type: ignore[attr-defined]
     await svc.stop()
 
 
