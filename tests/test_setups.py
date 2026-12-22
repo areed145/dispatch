@@ -371,3 +371,16 @@ async def test_another_sites_rule_doesnt_take_the_place_of_one_left_out(tmp_path
     await svc.set_up("donald", Setup.model_validate({"paging": {"events": [PAGE]}}), "adam")
     assert not {w.twin for w in svc._wanted()} - {""}
     await svc.stop()
+
+
+async def test_a_store_from_before_places_were_lent_still_opens(tmp_path: Path) -> None:
+    db = f"sqlite:///{tmp_path}/d.db"
+    svc = await node(db=Database(db))
+    await svc.set_up("hewie", setup(), "adam")
+    svc.db.execute("ALTER TABLE dispatch_consumers DROP COLUMN lender")
+    had = svc.consumers.stale(), len(svc.db.query("SELECT name FROM dispatch_consumers"))
+    await svc.stop()
+    svc = await node(db=Database(db))
+    assert svc.health()["ok"]
+    assert (svc.consumers.stale(), len(svc.db.query("SELECT lender FROM dispatch_consumers"))) == had
+    await svc.stop()

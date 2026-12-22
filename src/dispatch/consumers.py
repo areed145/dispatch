@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS dispatch_consumers (
   name    TEXT PRIMARY KEY,
   owner   TEXT NOT NULL,
   pattern TEXT NOT NULL,
-  stale   INTEGER NOT NULL
+  stale   INTEGER NOT NULL,
+  lender  TEXT
 )
 """
 BEGUN = ""  # the row that says the names have been written down once
@@ -73,7 +74,7 @@ class Consumers:
                 if step == 0:
                     return bool(r["owner"] == w.owner and r["pattern"] == w.pattern)
                 if step == 2:
-                    return bool(r["owner"] == w.twin and r["pattern"] == w.pattern)
+                    return bool(r["owner"] == w.twin and r["pattern"] == w.pattern) or (n in moved and r["lender"] == w.owner)
                 if _domain(r["pattern"]) != _domain(w.pattern):
                     return False
                 if step == 1:
@@ -85,6 +86,9 @@ class Consumers:
                     found = next((n for n in free if fits(w, n, step)), None)
                     if found is not None:
                         out[found] = w
+                        if step > 1:
+                            lender = w.twin if step == 2 and free[found]["owner"] == w.twin else None
+                            self.db.execute("UPDATE dispatch_consumers SET lender = ? WHERE name = ?", (lender, found))
                         del free[found]
                         left.remove(w)
             for w in reversed(left):  # of two that want one name, the last had it before names were written down
@@ -101,14 +105,10 @@ class Consumers:
                 out[name] = w
             for name, w in out.items():
                 self.db.execute("UPDATE dispatch_consumers SET owner = ? WHERE name = ?", (w.owner, name))
-            has = {(r["owner"], _domain(r["pattern"])) for r in free.values()}
             for n, r in free.items():
-                if r["owner"] in keep:
-                    continue
-                back = next((k for k in keep if _whose(k) == _whose(r["owner"])), None)
-                if back and (back, _domain(r["pattern"])) not in has:  # it was taken over from there
-                    self.db.execute("UPDATE dispatch_consumers SET owner = ? WHERE name = ?", (back, n))
-                else:
+                if r["lender"] in keep and r["owner"] not in keep:
+                    self.db.execute("UPDATE dispatch_consumers SET owner = lender, lender = NULL WHERE name = ?", (n,))
+                elif r["owner"] not in keep:
                     self.db.execute("UPDATE dispatch_consumers SET stale = 1 WHERE name = ?", (n,))
         return out
 

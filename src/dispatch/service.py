@@ -121,6 +121,7 @@ ADDED_COLUMNS = [
     ("dispatch_cases", "triage", "TEXT"),
     ("dispatch_cases", "accepted", "TEXT"),
     ("dispatch_tasks", "mark", "TEXT"),
+    ("dispatch_consumers", "lender", "TEXT"),
 ]
 
 # The label a triage decision gives the source that raised the case.
@@ -206,13 +207,13 @@ class DispatchService:
         self.db = db
         self.bus = bus
         db.script(DDL)
+        self.consumers = Consumers(db)
         migrate(db)
         self.outbox = Outbox(db, bus, domain="work")
         self.lattice = Lattice(cfg.lattice)
         self.helm = Helm(cfg.helm)
         self.handovers = Handovers(self, cfg.handover)
         self.setups = SetupStore(db)
-        self.consumers = Consumers(db)
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
         self._heard: dict[str, str] = {}  # the consumers running now, and the pattern each reads

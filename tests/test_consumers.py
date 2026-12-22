@@ -75,11 +75,25 @@ def test_a_place_goes_back_to_a_setup_that_is_still_left_out() -> None:
     assert c.assign([theirs], set()) == {"p": theirs} and not c.stale()
 
 
-def test_another_rules_consumer_doesnt_go_to_a_setup_that_has_its_own() -> None:
+def test_a_place_goes_back_to_the_setup_it_came_from() -> None:
     c = Consumers(Database("memory"))
-    theirs = Wanted("page", "p", "sigint.*.a.*", "p", "hewie")
+    hewie, donald = (Wanted("page", "p", "sigint.*.a.*", f"p-{s}", s) for s in ("hewie", "donald"))
+    aside = {hewie.owner, donald.owner}
+    c.assign([hewie, donald], set())
+    copy = Wanted("page", "p", "sigint.*.a.*", "p", twin=donald.owner)
+    other = Wanted("page", "p", "sigint.*.b.*", "p-b")  # the file may have two rules of one name
+    assert c.assign([copy, other], aside) == {"p-donald": copy, "p-b": other}
+    c.cleared("p-b")
+    assert c.assign([copy], aside) == {"p-donald": copy} and c.stale() == {"p-b"}
+    assert c.assign([], aside) == {} and c.stale() == {"p-b"}
+    assert c.assign([hewie, donald], set()) == {"p-hewie": hewie, "p-donald": donald}
+
+
+def test_a_setup_that_fits_again_gets_its_own_place_not_another_rules() -> None:
+    c = Consumers(Database("memory"))
+    theirs = Wanted("page", "p", "sigint.*.a.*", "z", "hewie")
     c.assign([theirs], set())
-    c.assign([Wanted("page", "p", "sigint.*.a.*", "p")], {theirs.owner})
-    c.cleared("p-r2")
-    c.assign([], {theirs.owner})
-    assert c.stale() == {"p-r2"}
+    copy, other = Wanted("page", "p", "sigint.*.a.*", "p", twin=theirs.owner), Wanted("page", "p", "sigint.*.b.*", "a")
+    c.assign([other, copy], {theirs.owner})
+    c.cleared("a")
+    assert c.assign([theirs], set()) == {"z": theirs}
