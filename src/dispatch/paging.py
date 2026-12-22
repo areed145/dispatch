@@ -210,6 +210,10 @@ class Paging:
         self.settle = parse_duration(cfg.settle)
         svc.db.script(DDL)
 
+    def use(self, cfg: PagingConfig) -> None:
+        """Go by another escalation and other page rules, from now on."""
+        self.cfg = cfg
+
     # -- what needs a page -------------------------------------------------------------------------------------
     def levels(self, queue: str) -> list[Level]:
         """A queue's escalation, or just whoever holds the role when it has none."""

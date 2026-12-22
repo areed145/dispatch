@@ -90,6 +90,9 @@ class Bus(Protocol):
         causation: str | None = None,
     ) -> None: ...
     async def consume(self, pattern: str, durable: str, handler: Handler) -> None: ...
+    async def forget(self, durable: str) -> None:
+        """Stop a consumer for good: one of the same name later starts with what is new then."""
+        ...
 
     @property
     def connected(self) -> bool: ...
@@ -102,8 +105,7 @@ class MemoryBus:
         self.source = Source(service=service, site=site)
         self.site = site
         self.published: list[Envelope] = []
-        self._consumers: list[tuple[str, Handler]] = []
-        self.durables: list[str] = []
+        self._consumers: dict[str, tuple[str, Handler]] = {}
 
     async def start(self) -> None:
         return None
@@ -135,13 +137,19 @@ class MemoryBus:
     async def deliver(self, env: Envelope) -> None:
         """Hand an envelope to every matching consumer, as if it had arrived from Relay."""
         self.published.append(env)
-        for pattern, handler in list(self._consumers):
+        for pattern, handler in list(self._consumers.values()):
             if matches(pattern, str(env.subject)):
                 await handler(env)
 
     async def consume(self, pattern: str, durable: str, handler: Handler) -> None:
-        self._consumers.append((pattern, handler))
-        self.durables.append(durable)
+        self._consumers[durable] = (pattern, handler)
+
+    async def forget(self, durable: str) -> None:
+        self._consumers.pop(durable, None)
+
+    @property
+    def durables(self) -> list[str]:
+        return list(self._consumers)
 
 
 class RelayBus:
@@ -158,6 +166,7 @@ class RelayBus:
     ) -> None:
         self.relay = Relay(service, site, servers=servers, registry=own_registry(registry_paths), connect_options=connect_options)
         self.site = site
+        self._consumers: dict[str, tuple[str, asyncio.Task[None]]] = {}
 
     async def start(self) -> None:
         await self.relay.connect(wait=None)
@@ -185,7 +194,15 @@ class RelayBus:
         await self.relay.publish_envelope(env)
 
     async def consume(self, pattern: str, durable: str, handler: Handler) -> None:
-        await self.relay.consume(pattern, durable, handler)
+        self._consumers[durable] = (pattern, await self.relay.consume(pattern, durable, handler))
+
+    async def forget(self, durable: str) -> None:
+        pattern, task = self._consumers.pop(durable)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        # kept, it would hand everything it missed to a trigger given the same name later
+        await self.relay.js.delete_consumer(await self.relay.stream_for(pattern), durable)
 
 
 class Outbox:

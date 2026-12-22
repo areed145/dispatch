@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _DURATION = re.compile(r"^(\d+)([smhdw])$")
 _UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
-_TOKEN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+TOKEN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
 def parse_duration(text: str | int | float) -> timedelta:
@@ -86,7 +86,7 @@ class NodeConfig(Model):
     @field_validator("site", "service")
     @classmethod
     def _token(cls, v: str) -> str:
-        if not _TOKEN.match(v):
+        if not TOKEN.match(v):
             raise ValueError(f"{v!r} must be lowercase letters, digits, '-' or '_'")
         return v
 

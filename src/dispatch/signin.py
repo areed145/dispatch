@@ -44,6 +44,7 @@ class May(StrEnum):
     """What a caller may do. Anyone who gets in may read."""
 
     WORK = "work"  # start and change cases, take and finish tasks; triage and the rota stay a person's
+    SETUP = "setup"  # change what a site adds: its processes, triggers, people and rotas
 
 
 class Caller(Model):
@@ -52,7 +53,7 @@ class Caller(Model):
 
     name: str
     token: str | None = Field(None, description="Its token, normally ${ENV_VAR}; a caller without one can't get in")
-    may: list[May] | None = Field(None, description="Default: everything. [] may only read")
+    may: list[May] | None = Field(None, description="Default: [work]. [] may only read; setup is only ever given by name")
 
     @field_validator("name")
     @classmethod
@@ -71,7 +72,7 @@ class Caller(Model):
         return ActorKind.of(self.name)
 
     def actor(self, roles: list[str]) -> Actor:
-        return Actor(self.name, self.kind, roles, frozenset(May if self.may is None else self.may))
+        return Actor(self.name, self.kind, roles, frozenset([May.WORK] if self.may is None else self.may))
 
 
 class SignInConfig(Model):
@@ -195,7 +196,7 @@ class SignIn:
         if not isinstance(groups, list):
             groups = [groups]
         roles = sorted({r for g in groups for r in self.cfg.roles.get(str(g), [str(g)])})
-        return Actor(name.strip(), ActorKind.PERSON, roles, frozenset(May))
+        return Actor(name.strip(), ActorKind.PERSON, roles, frozenset([May.WORK]))
 
 
 def _same(a: str, b: str) -> bool:
@@ -251,12 +252,15 @@ def _needs(may: May | None = None) -> Callable[[Request], Awaitable[Actor]]:
         if may is not None and may not in who.may:
             if who.name is None:
                 raise HTTPException(403, "the shared token may only read once sign-in is on: sign in, or use your own token")
+            if may is May.SETUP:
+                raise HTTPException(403, f"{who.name} may not change a site's setup: that takes a caller with may: [setup]")
             raise HTTPException(403, f"{who.name} may only read")
         return who
 
     return actor
 
 
-# What a route asks for: anyone let in, or someone who may change something.
+# What a route asks for: anyone let in, someone who may change work, or someone who may change a site's setup.
 Reader = Annotated[Actor, Depends(_needs())]
 Worker = Annotated[Actor, Depends(_needs(May.WORK))]
+Installer = Annotated[Actor, Depends(_needs(May.SETUP))]

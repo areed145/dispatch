@@ -1,7 +1,9 @@
 # Configuration
 
 One YAML file per node (`-c` or `$DISPATCH_CONFIG`), then `DISPATCH_*` environment variables. Everything about the
-domain lives here: processes, triggers, roles and queues. `examples/dispatch.local.yaml` is a complete example.
+domain lives here: processes, triggers, roles and queues. `examples/dispatch.local.yaml` is a complete example. The
+processes, triggers, roles, rotas, escalation and page rules can also come over the API, a site at a time, without a
+restart: see [Set up a site](../how-to/set-up-a-site.md).
 
 ```yaml
 site: lake                         # this node's site, as in Relay
@@ -53,7 +55,7 @@ too, and a caller whose variable is unset can't get in.
 |---|---|
 | `name` | Who it is, and by its prefix what: `agent:seer`, `service:conn`, or a person's plain name |
 | `token` | Its token |
-| `may` | `[work]`, the default, lets it change cases and tasks; `[]` only lets it read. Triage and the rota are a person's either way |
+| `may` | `[work]`, the default, lets it change cases and tasks; `[]` only lets it read. Triage and the rota are a person's either way. `setup` lets it change [what a site adds](../how-to/set-up-a-site.md), and is never given unless named |
 
 `sign_in` accepts tokens that an OpenID Connect provider issued to a person:
 
