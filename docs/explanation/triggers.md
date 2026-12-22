@@ -99,6 +99,7 @@ triage, on its own SLA by leaving it out of `steps`.
 |---|---|
 | `sigint.*.alert.opened` | Triage the alert, closed automatically when Sigint closes the alert |
 | `relay.*.site.quiet` | Find out why a site went quiet, closed when `relay.*.site.back` says it is back |
+| `relay.*.space.low` | Make room at a site whose disk or message store is nearly full, closed on `relay.*.space.ok` |
 | `lattice.*.review.added` | Settle a suggested match, closed when the review item is decided |
 | A Home Assistant event, such as a door open for two hours | Check the door |
 | A request from a person or an agent | Any process, through `POST /cases` or the MCP server |
