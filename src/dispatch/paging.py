@@ -46,7 +46,7 @@ from relay import Envelope, matches, new_id
 from relay.subjects import check_pattern
 
 from .db import dumps, iso, loads, now, parse_time
-from .models import Case, CaseState, Priority, Task
+from .models import Case, CaseState, Priority, Task, TaskState
 from .settings import Model, parse_duration
 from .triggers import _Safe, fits, lookup
 
@@ -336,6 +336,32 @@ class Paging:
         self.db.execute(
             "UPDATE dispatch_pages SET next_at = ? WHERE state IN ('waiting', 'sent', 'clearing') AND next_at < ?", (over, over)
         )
+
+    def resend(self, kind: str, data: dict[str, Any]) -> bool:
+        """What to do at a start with an event that was refused, so nobody heard it: whether to send it as it was. A
+        page isn't. It rings again in today's words, to whoever is on now, once ``settle`` has let an answer in the
+        backlog arrive; one that is over by then doesn't ring at all."""
+        tag = data.get("tag")
+        if kind == "work.page.updated" and not data.get("withdraw"):
+            self._refresh({tag})
+            return False
+        if kind != "work.page.requested":
+            return True
+        over = iso(now() + self.settle)
+        for r in self.db.query("SELECT * FROM dispatch_pages WHERE tag = ? AND state IN ('sent', 'told')", (tag,)):
+            if r["state"] == "told" and not self._still_theirs(r):
+                continue
+            self.db.execute(
+                "UPDATE dispatch_pages SET state = 'waiting', level = ?, next_at = ? WHERE id = ?",
+                (max(int(r["level"]) - 1, 0), over, r["id"]),
+            )
+        return False
+
+    def _still_theirs(self, r: dict[str, Any]) -> bool:
+        """Whether the work someone was told about is still to do."""
+        if r["task_id"]:
+            return self.svc.task(r["task_id"]).state in (TaskState.READY, TaskState.CLAIMED)
+        return r["case_id"] is None or self.svc.case(r["case_id"]).state is CaseState.OPEN
 
     # -- other pieces' events ----------------------------------------------------------------------------------
     def event(self, rule: PageRule, env: Envelope) -> None:

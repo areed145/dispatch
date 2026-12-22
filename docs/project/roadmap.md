@@ -21,7 +21,7 @@ Dispatch's work is tracked in Relay's milestones for [phase 3](https://github.co
 ## Next steps
 
 1. **The alert-to-case flow at home** ([relay#15](https://github.com/areed145/relay/issues/15)): register
-   `examples/kinds/work.yaml` at the Relay hub, run Dispatch on the lake NUC with the `sigint-alerts` trigger, and
+   `src/dispatch/kinds/work.yaml` at the Relay hub, run Dispatch on the lake NUC with the `sigint-alerts` trigger, and
    watch it in Relay's console. See [Run at home](../how-to/run-at-home.md). This waits on Sigint publishing its
    alerts on Relay ([relay#10](https://github.com/areed145/relay/issues/10)).
 2. **The correlation rule** ([relay#12](https://github.com/areed145/relay/issues/12)): copy `correlation` from the

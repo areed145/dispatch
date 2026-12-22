@@ -12,7 +12,6 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]   # reach the hub's NATS on the NUC's port 4222
     volumes:
       - ./dispatch.lake.yaml:/etc/dispatch/dispatch.yaml:ro
-      - ../examples/kinds:/etc/dispatch/kinds:ro
       - dispatch-data:/var/lib/dispatch
     restart: unless-stopped
 volumes:

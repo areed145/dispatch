@@ -4,8 +4,9 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from relay import Envelope
 
-from dispatch.bus import MemoryBus
+from dispatch.bus import MemoryBus, own_registry
 from dispatch.config import Config
 from dispatch.db import Database
 from dispatch.service import DispatchService
@@ -29,6 +30,19 @@ def config(**kw: Any) -> Config:
                            "triggers": [ALERTS], "roles": {"adam": ["ops"]}}
     raw.update(kw)
     return Config.model_validate(raw)
+
+
+@pytest.fixture(autouse=True)
+def kinds_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every event any test publishes has a kind in the file Dispatch ships, and fits its schema."""
+    registry, deliver = own_registry(), MemoryBus.deliver
+
+    async def checked(self: MemoryBus, env: Envelope) -> None:
+        if env.source.service == "dispatch":
+            registry.check(env)
+        await deliver(self, env)
+
+    monkeypatch.setattr(MemoryBus, "deliver", checked)
 
 
 @pytest.fixture

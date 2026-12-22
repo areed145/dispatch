@@ -7,6 +7,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A page can't be lost silently to an old kinds folder (#24). Dispatch's own kinds ship in the package
+  (`src/dispatch/kinds/work.yaml`, moved from `examples/kinds/`) and win over the same ones in `relay.kinds`, so the lake
+  no longer mounts them. An event its check refuses is counted as `refused_events` in `/api/info`, turns `ok` false in
+  `/healthz`, and is tried again at the next start; a page rings again only if nobody has answered it since.
 - A missed deadline reaches someone who can act and says what it is about (areed145/relay#113). `work.task.escalated`
   carries the case's title, the step, its priority and who has it now, and a command that expired marks the step of
   whoever holds it.

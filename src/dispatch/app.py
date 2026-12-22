@@ -125,7 +125,7 @@ def create_app(cfg: Config, service: DispatchService | None = None, *, start: bo
     )
     app.state.service = svc
     app.state.door = Door(cfg.http.token, cfg.http.callers, cfg.sign_in, svc.roles_of, transport)
-    mount_basics(app, lambda: {"ok": True, "site": cfg.site, "relay": svc.bus.connected})
+    mount_basics(app, svc.health)
 
     @app.get("/api/info")
     async def info(who: Reader) -> dict[str, Any]:

@@ -7,7 +7,7 @@ nats:
   # as site lake (work.lake.*) and read anything. Its password comes from DISPATCH_NATS_PASSWORD (see lake.env).
   servers: ["nats://host.docker.internal:4222"]
   user: lake
-relay: {enabled: true, kinds: [/etc/dispatch/kinds]}
+relay: {enabled: true}
 http:
   port: 8100
   # token: from DISPATCH_TOKEN
