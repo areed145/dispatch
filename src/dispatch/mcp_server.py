@@ -57,7 +57,7 @@ def build_server(svc: DispatchService) -> Any:
     @mcp.tool
     def list_processes() -> list[dict[str, Any]]:
         """Every process a case can follow, with its steps, SLAs and forms."""
-        return [p.describe() for p in svc.processes.all()]
+        return [svc.process(p.name) for p in svc.processes.all()]
 
     @mcp.tool
     async def start_case(

@@ -7,12 +7,18 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A case keeps the steps it opened with. A setup or a config file with other steps for a process reached the cases that were
+  already open (areed145/relay#224).
 - An agent can't change who hears about an alarm or what a site adds, by its own token or as a name it gives. A request that
   names nobody is still let in with the shared token until `sign_in` is on. A config that gives an agent `may: [setup]` no
   longer starts (areed145/relay#222).
 
 ### Added
 
+- `PUT /api/processes/{name}` changes a process's steps without the site's setup, as a draft or for the next case, and
+  `DELETE` puts the site's back. Steps that would leave a case waiting for no one can't be turned on. `GET /api/processes`
+  says who changed what. New events `work.process.changed` and `work.process.restored`; register the kinds at the hub before
+  this Dispatch sends them (areed145/relay#224).
 - `sign_in.setup` names the roles whose people may say who hears about an alarm and change what a site adds. Nobody who
   signed in could (areed145/relay#222).
 - `GET /api/triggers?subject=` lists the triggers that a recipient rule can name, and whose queue each one's case goes to

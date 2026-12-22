@@ -9,6 +9,7 @@ designed from Fuzer's engine, is the planned second plug-in (see ``docs/project/
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -61,7 +62,7 @@ class StepsProcess:
 
     type = "steps"
 
-    def __init__(self, name: str, steps: list[dict[str, Any] | Step], close_on: list[str] | None = None,
+    def __init__(self, name: str, steps: Sequence[dict[str, Any] | Step], close_on: list[str] | None = None,
                  description: str = "") -> None:
         self.name = name
         self.description = description
@@ -117,6 +118,9 @@ class Processes:
             return self._by_name[name]
         except KeyError:
             raise LookupError(f"no process named {name!r} (have: {', '.join(sorted(self._by_name))})") from None
+
+    def replace(self, process: Process) -> None:
+        self._by_name[process.name] = process
 
     def all(self) -> list[Process]:
         return [self._by_name[n] for n in sorted(self._by_name)]

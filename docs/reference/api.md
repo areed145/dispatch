@@ -44,7 +44,9 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `POST /handovers/{id}/decline` | `{"by": ..., "reason": ...}` |
 | `POST /handovers/{id}/withdraw` | `{"person": ...}`: take your own offer back |
 | `POST /tasks/{id}/complete` | `{"by": ..., "result": {...}}`; the result must fit the task's form |
-| `GET /api/processes` | Every process with its steps |
+| `GET /api/processes`, `GET /api/processes/{name}` | A process with the `steps` that new cases follow, its `version`, whether a person `can_change` it, and the triggers it is `started_by`. `changed` says who [changed it on a screen](../explanation/processes.md#changing-one-on-a-screen), with the site's own steps; `draft` has steps nobody follows yet, and the `problems` that keep them from being turned on |
+| `PUT /api/processes/{name}?version=&dry_run=&by=` | Change its steps: `{"steps": [...], "stage": "draft" \| "on"}`, all of them, naming the version it changes (0 for one nobody has changed). Answers `{"process", "changed", "version", "problems", "warnings"}`; `dry_run=true` only checks. 409 when someone changed it since, for an agent, and for a process that is built in or a plug-in's. 422 when they aren't steps, or when `on` would leave a case waiting for no one |
+| `DELETE /api/processes/{name}?version=&draft=&by=` | Go back to the site's steps for the next case, and drop any draft. `draft=true` drops only the draft |
 | `GET /api/info` | Site, Relay connection, unsent and refused events, processes and triggers |
 | `GET /healthz` | Liveness: 200 while it can answer. `ok` is false, with a `detail`, while an event is refused by its check |
 

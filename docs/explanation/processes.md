@@ -25,6 +25,35 @@ processes:
 A step goes to exactly one of `role` (a queue), `person` or `agent` (the `agent:<name>` queue). With none, it goes to
 the case's `queue`, or to `default_queue`.
 
+## Changing one on a screen
+
+A person who wants another step, or more time for one, shouldn't have to edit the site's setup. `PUT
+/api/processes/{name}` takes the steps on their own, all of them:
+
+```bash
+curl -X PUT "http://dispatch:8093/api/processes/alarm?version=0&by=adam" -H "Authorization: Bearer $DISPATCH_TOKEN" \
+  -H "Content-Type: application/json" -d '{"stage": "draft", "steps": [
+    {"name": "triage", "title": "Accept, decline or merge this alarm", "role": "on-call", "sla": "15m", "escalate_to": "ops"},
+    {"name": "check", "title": "Check the house", "role": "ops", "sla": "1h"},
+    {"name": "respond", "title": "Do what the alarm says", "sla": "2h"}]}'
+```
+
+- **A draft does nothing.** It is kept beside the steps that run, with what is wrong with it. `"stage": "on"` puts steps to
+  work, and the draft is gone.
+- **The next case follows them. Open ones keep theirs.** Every case holds the steps it opened with, so no change moves a
+  case that someone is working on, whether it came from a screen, a setup or the config file. A case of a plug-in's process
+  type follows its process by name.
+- **Steps that would strand a case can't be turned on:** a role nobody holds, a person nobody knows, no time at all, an
+  agent first where a person accepts the case, or a step missing that a trigger gives the alarm's own time to respond. A
+  step with someone to go to and no time limit, or in a queue that pages nobody, is a warning.
+- **What closes the case from outside stays the site's.** `close_on` isn't part of a change.
+- **A change goes before the setup's steps,** and is kept when the setup is sent again. If the setup now brings other steps
+  than the change began from, the answer says so, and so does `site_moved_on`. `DELETE` goes back to the site's.
+- **If a later setup takes away a role that a change needs,** `/healthz` says `"ok": false` and which.
+- **Only a person changes a process.** An agent is refused. With sign-in it takes a role under `sign_in.setup`.
+
+A process that is built in, or of a plug-in's type, can't be changed this way, and a new one still comes with a setup.
+
 ## Built in
 
 | Process | What it is |

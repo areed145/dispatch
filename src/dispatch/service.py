@@ -17,6 +17,18 @@ from jsonschema import Draft202012Validator
 from relay import Envelope, matches, new_id
 
 from .bus import Bus, Outbox, caused_by
+from .changes import (
+    ChangePlan,
+    ChangeStage,
+    ChangeStore,
+    ProcessChange,
+    StoredChange,
+    keep,
+    plain,
+    problems,
+    started_by,
+)
+from .changes import warnings as change_warnings
 from .config import Config
 from .consumers import Consumers, Wanted, owner
 from .db import Database, dumps, iso, loads, now, parse_time
@@ -27,7 +39,7 @@ from .lattice import Lattice
 from .models import ActorKind, Case, CaseState, Priority, Step, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging
-from .processes import NextSteps, Processes
+from .processes import NextSteps, Process, Processes, StepsProcess
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
 from .settings import TOKEN, parse_duration
 from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warnings
@@ -53,7 +65,8 @@ CREATE TABLE IF NOT EXISTS dispatch_cases (
   opened      TEXT NOT NULL,
   closed      TEXT,
   triage      TEXT,
-  accepted    TEXT
+  accepted    TEXT,
+  steps       TEXT
 );
 CREATE INDEX IF NOT EXISTS dispatch_cases_key ON dispatch_cases (key, state);
 CREATE TABLE IF NOT EXISTS dispatch_tasks (
@@ -123,6 +136,7 @@ TO = "_to"
 ADDED_COLUMNS = [
     ("dispatch_cases", "triage", "TEXT"),
     ("dispatch_cases", "accepted", "TEXT"),
+    ("dispatch_cases", "steps", "TEXT"),
     ("dispatch_tasks", "mark", "TEXT"),
     ("dispatch_consumers", "lender", "TEXT"),
 ]
@@ -154,6 +168,21 @@ def _same_events(a: dict[str, Any], b: dict[str, Any]) -> bool:
         return a == b
     keys = ("open", "close", "match", "when")
     return bool(b) and b.get("type", "rule") == "rule" and all((a.get(k) or None) == (b.get(k) or None) for k in keys)
+
+
+def follows(process: Process) -> str | None:
+    """The steps a case of this process keeps. None for a plug-in's process, whose cases follow it by name."""
+    if type(process) is not StepsProcess:
+        return None
+    return dumps({"steps": plain(process.steps), "close_on": process.close_on})
+
+
+def stranger(cfg: Config, person: str) -> str | None:
+    """Why a name reaches nobody here, or None when it may."""
+    people = {*cfg.roles, *(p for shifts in cfg.on_call.rotas.values() for s in shifts for p in s.people)}
+    if people and cfg.sign_in is None and person not in people:
+        return f"no person {person!r} in roles or a rota (have: {', '.join(sorted(people))})"
+    return None
 
 
 def _aware(t: datetime) -> datetime:
@@ -218,15 +247,18 @@ class DispatchService:
         self.handovers = Handovers(self, cfg.handover)
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
+        self.changes = ChangeStore(db)
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
         self._heard: dict[str, str] = {}  # the consumers running now, and the pattern each reads
         self._setting_up, self._subscribing = asyncio.Lock(), asyncio.Lock()
+        self.run: Running
         self.processes: Processes
         self.triggers: list[Trigger]
         self.paging = Paging(self, cfg.paging) if cfg.paging else None
         sound, self.left_out = self._sound(self.setups.rows())
-        self._use(Running(merge(cfg, sound)))
+        self._use(self._running(sound))
+        self._keep_steps()
         for site, why in self.left_out.items():
             log.error("%s's setup is left out: %s", site, why)
         self._tasks: list[asyncio.Task[None]] = []
@@ -345,8 +377,33 @@ class DispatchService:
                 left[r["site"]] = str(e)
         return out, left
 
+    def _running(self, setups: dict[str, Setup]) -> Running:
+        """What the node runs by with these setups, and with what people changed on a screen."""
+        return Running(merge(self.file, setups), self.changes.live())
+
+    def _keep_steps(self) -> None:
+        """Give the open cases of an older release the steps they are following, so a change leaves them alone too."""
+        for r in self.db.query("SELECT DISTINCT process FROM dispatch_cases WHERE state = 'open' AND steps IS NULL"):
+            try:
+                kept = follows(self.processes.get(r["process"]))
+            except LookupError:
+                continue
+            if kept:
+                self.db.execute(
+                    "UPDATE dispatch_cases SET steps = ? WHERE process = ? AND state = 'open' AND steps IS NULL",
+                    (kept, r["process"]),
+                )
+
+    def process_of(self, case: Case) -> Process:
+        """The process a case follows: the steps it opened with, whatever became of them since."""
+        row = self.db.one("SELECT steps FROM dispatch_cases WHERE id = ?", (case.id,))
+        if row and row["steps"]:
+            kept = loads(row["steps"])
+            return StepsProcess(case.process, kept["steps"], kept["close_on"])
+        return self.processes.get(case.process)
+
     def _use(self, run: Running) -> None:
-        self.cfg, self.processes, self.triggers = run.cfg, run.processes, run.triggers
+        self.run, self.cfg, self.processes, self.triggers = run, run.cfg, run.processes, run.triggers
         if self.paging and run.cfg.paging:
             self.paging.use(run.cfg.paging)
 
@@ -378,13 +435,14 @@ class DispatchService:
             sound, left = self._sound([r for r in rows if r["site"] != site])
             order = [r["site"] for r in rows] + [site]
             wanted = sound | {site: setup}
-            run = Running(merge(self.file, {s: wanted[s] for s in dict.fromkeys(order) if s in wanted}))
+            run = self._running({s: wanted[s] for s in dict.fromkeys(order) if s in wanted})
             check(run, self.file)
             self._spare(run)
             body = loads(dumps(setup.stored()))
             changed = body != next((r["body"] for r in rows if r["site"] == site), None)
             plan = Plan(site=site, changed=changed, names=setup.names())
             plan.warnings = warnings(run, setup, lambda role: self._held(run.cfg, role)) + self._lost_rules(run)
+            plan.warnings += self._changed_steps(run, setup) + self._lost_steps(run)
             if dry_run:
                 return plan
             if changed:
@@ -404,7 +462,7 @@ class DispatchService:
         async with self._setting_up:
             gone = self.setup(site)
             sound, left = self._sound([r for r in self.setups.rows() if r["site"] != site])
-            run = Running(merge(self.file, sound))
+            run = self._running(sound)
             check(run, self.file)
             self._spare(run)
             with self.db.transaction():
@@ -468,10 +526,10 @@ class DispatchService:
         return [f"nobody hears of {alarm!r} by its recipient rule: {why}" for alarm, why in whys if why]
 
     @staticmethod
-    def _not_an_agent(by: str) -> None:
+    def _not_an_agent(by: str, what: str = "who hears about what") -> None:
         """An agent may suggest who hears about what, and never decides it, on a node that takes names as given too."""
         if ActorKind.of(by) is ActorKind.AGENT:
-            raise WorkError(f"{by} is an agent, and who hears about what is a person's to decide")
+            raise WorkError(f"{by} is an agent, and {what} is a person's to decide")
 
     async def set_recipient(
         self, alarm: str, rule: RecipientRule, by: str, *, version: int | None = None, dry_run: bool = False
@@ -510,6 +568,118 @@ class DispatchService:
                 self.recipients.put(alarm, None, by)
                 self._recipient_event("removed", alarm, old.rule, by)
             return old
+
+    # -- the steps a person gave a process ---------------------------------------------------------------------
+    def _problems(self, run: Running, name: str, steps: list[Step]) -> list[str]:
+        def held(role: str) -> bool:
+            return run.cfg.sign_in is not None or self._held(run.cfg, role)  # then people's own groups give them roles
+
+        return problems(steps, run.sites[name], started_by(name, run.triggers), held, lambda p: stranger(run.cfg, p))
+
+    def _change_warnings(self, run: Running, name: str, steps: list[Step]) -> list[str]:
+        paged = set(run.cfg.paging.escalation) if run.cfg.paging else None
+        return change_warnings(steps, started_by(name, run.triggers), paged)
+
+    def _lost_steps(self, run: Running | None = None) -> list[str]:
+        """What has gone wrong since with the steps people turned on: a later setup took a role away, say."""
+        run = run or self.run
+        out = []
+        for name in self.changes.live():
+            if name in run.sites:
+                live = run.processes.get(name)
+                assert isinstance(live, StepsProcess)
+                out += [f"process {name!r}, as changed on a screen: {why}" for why in self._problems(run, name, live.steps)]
+        return out
+
+    def _changed_steps(self, run: Running, setup: Setup) -> list[str]:
+        """The processes in a setup that people changed on a screen, where it brings other steps than they started from."""
+        return [
+            f"process {name!r} was changed on a screen by {c.live.by}, and that goes before this setup's steps for it"
+            for name, c in self.changes.all().items()
+            if c.live and name in setup.processes and name in run.sites and c.live.base != plain(run.sites[name].steps)
+        ]
+
+    def process(self, name: str) -> dict[str, Any]:
+        """One process: the steps new cases follow, what its site says when a person changed them, and any draft."""
+        out, site, c = self.processes.get(name).describe(), self.run.sites.get(name), self.changes.get(name)
+        starts = started_by(name, self.triggers)
+        out |= {"can_change": site is not None, "version": c.version, "started_by": starts, "changed": None, "draft": None}
+        if site is None:
+            return out
+        base = plain(site.steps)
+        if c.live:
+            out["changed"] = {"at": c.live.at, "by": c.live.by, "site_steps": base, "site_moved_on": c.live.base != base}
+        if c.draft:
+            steps = [Step.model_validate(s) for s in c.draft.steps]
+            out["draft"] = c.draft.model_dump(mode="json", exclude={"base"}) | {
+                "site_moved_on": c.draft.base != base,
+                "problems": self._problems(self.run, name, steps),
+                "warnings": self._change_warnings(self.run, name, steps),
+            }
+        return out
+
+    def _to_change(self, name: str, version: int) -> tuple[StepsProcess, StoredChange]:
+        self.processes.get(name)  # a name that isn't here
+        site = self.run.sites.get(name)
+        if site is None:
+            raise WorkError(f"process {name!r} is built in or a plug-in's, so its steps can't be changed here")
+        old = self.changes.get(name)
+        if version != old.version:
+            raise WorkError(f"process {name!r} was changed since: it is at version {old.version}, not {version}")
+        return site, old
+
+    async def change_process(
+        self, name: str, change: ProcessChange, by: str, *, version: int, dry_run: bool = False
+    ) -> ChangePlan:
+        """Keep a draft of a process's steps, or turn steps on: the next case follows them, and open ones keep theirs.
+        Steps that would leave a case waiting for no one stay a draft. ``dry_run`` only says what is wrong with them."""
+        self._not_an_agent(by, "how a case is worked")
+        async with self._setting_up:
+            site, old = self._to_change(name, version)
+            steps, base = change.plain(), plain(site.steps)
+            plan = ChangePlan(process=name, changed=False, version=old.version)
+            plan.problems = self._problems(self.run, name, change.steps)
+            plan.warnings = self._change_warnings(self.run, name, change.steps)
+            if change.stage is ChangeStage.DRAFT:
+                new = old.model_copy(update={"draft": keep(steps, base, by)})
+                plan.changed = old.draft is None or old.draft.steps != steps
+            else:
+                running = old.live.steps if old.live else base
+                live = old.live if steps == running and steps != base else None if steps == base else keep(steps, base, by)
+                new = old.model_copy(update={"live": live, "draft": None})
+                plan.changed = steps != running or old.draft is not None
+            if dry_run:
+                return plan
+            if plan.problems and change.stage is ChangeStage.ON:
+                raise ValueError("; ".join(plan.problems))
+            if plan.changed:
+                plan.version = self._change(old, new, by)
+            return plan
+
+    async def restore_process(self, name: str, by: str, *, version: int, draft: bool = False) -> ChangePlan:
+        """Put a process back to how its site has it, for the next case, and drop any draft. ``draft`` drops only that."""
+        self._not_an_agent(by, "how a case is worked")
+        async with self._setting_up:
+            _, old = self._to_change(name, version)
+            new = old.model_copy(update={"draft": None} if draft else {"draft": None, "live": None})
+            plan = ChangePlan(process=name, changed=new != old, version=old.version)
+            if plan.changed:
+                plan.version = self._change(old, new, by)
+            return plan
+
+    def _change(self, old: StoredChange, new: StoredChange, by: str) -> int:
+        """Keep it and put it to work; its new version. The next case follows it, so its triggers and pages stay as they are."""
+        with self.db.transaction():
+            version = self.changes.put(new).version
+            if new.live != old.live:
+                run = Running(self.cfg, self.changes.live())
+                steps = [s["name"] for s in run.processes.get(new.process).describe()["steps"]]
+                what = "changed" if new.live else "restored"
+                data = {"process": new.process, "by": by, "steps": steps}
+                self.outbox.record(f"process.{what}", f"process:{new.process}", data, actor=by)
+        if new.live != old.live:
+            self.run, self.processes = run, run.processes
+        return version
 
     def _recipient_event(self, what: str, alarm: str, rule: RecipientRule, by: str) -> None:
         data = {"alarm": alarm, "by": by, "trigger": rule.trigger, "to": rule.to, "quiet": rule.quiet}
@@ -616,6 +786,7 @@ class DispatchService:
         wrong += [f"{site}'s setup is left out: {why}" for site, why in self.left_out.items()]
         wrong += [f"can't listen to {why}" for why in self.unheard.values()]
         wrong += self._lost_rules()
+        wrong += self._lost_steps()
         out: dict[str, Any] = {"ok": not wrong, "site": self.cfg.site, "relay": self.bus.connected}
         if wrong:
             out["detail"] = "; ".join(wrong)
@@ -736,9 +907,8 @@ class DispatchService:
     def known(self, person: str) -> None:
         """Refuse a name nobody here has: work or pages sent to a misspelled one reach nobody. With sign-in, people come
         from the provider, so the config can't say who exists."""
-        people = {*self.cfg.roles, *(p for shifts in self.cfg.on_call.rotas.values() for s in shifts for p in s.people)}
-        if people and self.cfg.sign_in is None and person not in people:
-            raise LookupError(f"no person {person!r} in roles or a rota (have: {', '.join(sorted(people))})")
+        if why := stranger(self.cfg, person):
+            raise LookupError(why)
 
     def known_queue(self, queue: str, *also: str | None) -> None:
         """Refuse a queue nothing here names, for the same reason: no role, process, trigger or escalation has it."""
@@ -954,7 +1124,7 @@ class DispatchService:
                 case.data[TO] = to
             self.db.execute(
                 "INSERT INTO dispatch_cases (id, process, title, state, priority, site, entities, data, key, correlation, "
-                "opened, triage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "opened, triage, steps) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     case.id,
                     case.process,
@@ -968,6 +1138,7 @@ class DispatchService:
                     case.correlation or case.id,
                     iso(t),
                     case.triage.value if case.triage else None,
+                    follows(proc),
                 ),
             )
             case.correlation = case.correlation or case.id
@@ -1321,7 +1492,7 @@ class DispatchService:
             )
             self._event("completed", task, case, by, step=task.step, result=result)
             self._answered(task, by)
-            self._apply(case, self.processes.get(case.process).advance(case, task, result), by)
+            self._apply(case, self.process_of(case).advance(case, task, result), by)
         self.page()
         return self.case_detail(case.id)
 
@@ -1343,7 +1514,7 @@ class DispatchService:
             body["alerts"] = case.data[ALERTS]
         self.outbox.record("case.message", case.id, body, entities=case.entities, correlation=case.correlation, actor=actor)
         if deliver:
-            self._apply(case, self.processes.get(case.process).message(case, name, data), actor)
+            self._apply(case, self.process_of(case).message(case, name, data), actor)
 
     async def clear(self, key: str, member: str, name: str, data: dict[str, Any], *, actor: str, hold: timedelta) -> Case | None:
         """One of a case's alerts cleared. The case is the open one on ``key``, or the one a case on ``key`` was merged
@@ -1472,7 +1643,7 @@ class DispatchService:
                 )
                 self._event("completed", task, case, by, step=task.step, result={"triage": "accepted"})
                 self._answered(task, by)
-                out = self.processes.get(case.process).advance(case, task, {"triage": "accepted"})
+                out = self.process_of(case).advance(case, task, {"triage": "accepted"})
                 if out.close is None and "assignee" not in case.data:
                     # every later step without a role, person or agent goes to whoever accepted it, so keep it on the
                     # case: a step after an agent's brief is opened from the stored case, not this one
