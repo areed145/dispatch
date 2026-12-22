@@ -91,9 +91,16 @@ def test_a_place_goes_back_to_the_setup_it_came_from() -> None:
 
 def test_a_setup_that_fits_again_gets_its_own_place_not_another_rules() -> None:
     c = Consumers(Database("memory"))
-    theirs = Wanted("page", "p", "sigint.*.a.*", "z", "hewie")
-    c.assign([theirs], set())
-    copy, other = Wanted("page", "p", "sigint.*.a.*", "p", twin=theirs.owner), Wanted("page", "p", "sigint.*.b.*", "a")
-    c.assign([other, copy], {theirs.owner})
-    c.cleared("a")
+    other, theirs = Wanted("page", "p", "sigint.*.b.*", "a"), Wanted("page", "p", "sigint.*.a.*", "z", "hewie")
+    c.assign([theirs, other], set())  # so the other's row comes first
+    c.assign([other, Wanted("page", "p", "sigint.*.a.*", "p", twin=theirs.owner)], {theirs.owner})
     assert c.assign([theirs], set()) == {"z": theirs}
+
+
+def test_a_place_in_each_domain_goes_over_and_back() -> None:
+    c = Consumers(Database("memory"))
+    theirs = [Wanted("trigger", "t", p, n, "hewie") for p, n in (("sigint.*.a.*", "t"), ("ha.*.a.*", "t-1"))]
+    copies = [Wanted("trigger", "t", w.pattern, w.name, twin=w.owner) for w in theirs]
+    c.assign(theirs, set())
+    assert c.assign(copies, {theirs[0].owner}) == dict(zip(("t", "t-1"), copies, strict=True))
+    assert c.assign(theirs, set()) == dict(zip(("t", "t-1"), theirs, strict=True)) and not c.stale()

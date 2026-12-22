@@ -74,7 +74,8 @@ class Consumers:
                 if step == 0:
                     return bool(r["owner"] == w.owner and r["pattern"] == w.pattern)
                 if step == 2:
-                    return bool(r["owner"] == w.twin and r["pattern"] == w.pattern) or (n in moved and r["lender"] == w.owner)
+                    theirs = r["owner"] == w.twin or (n in moved and r["lender"] == w.owner)  # taken over, or back
+                    return bool(theirs and r["pattern"] == w.pattern)
                 if _domain(r["pattern"]) != _domain(w.pattern):
                     return False
                 if step == 1:
