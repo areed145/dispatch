@@ -25,7 +25,7 @@ from typing import Annotated, Any
 import httpx
 import jwt
 from fastapi import Depends, HTTPException, Request
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from .models import ActorKind
 from .settings import Model, env
@@ -67,6 +67,12 @@ class Caller(Model):
     def _token(cls, v: str | None) -> str | None:
         return env(v) or None
 
+    @model_validator(mode="after")
+    def _agents_dont_set_up(self) -> Caller:
+        if self.may and May.SETUP in self.may and self.kind is ActorKind.AGENT:
+            raise ValueError(f"{self.name} is an agent, and an agent may not change who hears about what")
+        return self
+
     @property
     def kind(self) -> ActorKind:
         return ActorKind.of(self.name)
@@ -85,6 +91,7 @@ class SignInConfig(Model):
     roles: dict[str, list[str]] = Field(
         default_factory=dict, description="Group -> the roles it gives; a group not listed is a role of the same name"
     )
+    setup: list[str] = Field(default_factory=list, description="The roles whose people may also change a site's setup")
     timeout: float = 5.0
 
 
@@ -196,7 +203,8 @@ class SignIn:
         if not isinstance(groups, list):
             groups = [groups]
         roles = sorted({r for g in groups for r in self.cfg.roles.get(str(g), [str(g)])})
-        return Actor(name.strip(), ActorKind.PERSON, roles, frozenset([May.WORK]))
+        may = [May.WORK, May.SETUP] if set(roles) & set(self.cfg.setup) else [May.WORK]
+        return Actor(name.strip(), ActorKind.PERSON, roles, frozenset(may))
 
 
 def _same(a: str, b: str) -> bool:
@@ -253,7 +261,8 @@ def _needs(may: May | None = None) -> Callable[[Request], Awaitable[Actor]]:
             if who.name is None:
                 raise HTTPException(403, "the shared token may only read once sign-in is on: sign in, or use your own token")
             if may is May.SETUP:
-                raise HTTPException(403, f"{who.name} may not change a site's setup: that takes a caller with may: [setup]")
+                raise HTTPException(403, f"{who.name} may not change a site's setup: "
+                                         "that takes a caller with may: [setup], or a role in sign_in.setup")
             raise HTTPException(403, f"{who.name} may only read")
         return who
 

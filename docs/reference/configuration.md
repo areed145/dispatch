@@ -66,7 +66,7 @@ too, and a caller whose variable is unset can't get in.
 |---|---|
 | `name` | Who it is, and by its prefix what: `agent:seer`, `service:conn`, or a person's plain name |
 | `token` | Its token |
-| `may` | `[work]`, the default, lets it change cases and tasks; `[]` only lets it read. Triage and the rota are a person's either way. `setup` lets it change [what a site adds](../how-to/set-up-a-site.md) and [who hears about one alarm](../explanation/triggers.md#who-hears-about-one-alarm), and is never given unless named |
+| `may` | `[work]`, the default, lets it change cases and tasks; `[]` only lets it read. Triage and the rota are a person's either way. `setup` lets it change [what a site adds](../how-to/set-up-a-site.md) and [who hears about one alarm](../explanation/triggers.md#who-hears-about-one-alarm), is never given unless named, and an agent can't have it |
 
 `sign_in` accepts tokens that an OpenID Connect provider issued to a person:
 
@@ -77,6 +77,7 @@ too, and a caller whose variable is unset can't get in.
 | `name_claim` | The claim with the person's name (`preferred_username`). A token without it isn't a person's and is refused |
 | `roles_claim` | The claim with their groups (`groups`) |
 | `roles` | Group to the roles it gives. A group not listed is a role of the same name |
+| `setup` | The roles whose people may also change [what a site adds](../how-to/set-up-a-site.md) and [who hears about one alarm](../explanation/triggers.md#who-hears-about-one-alarm). None unless named |
 | `timeout` | Seconds to wait for the provider's keys (5) |
 
 ## Lattice

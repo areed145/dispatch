@@ -5,8 +5,16 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Changed
+
+- An agent can't change who hears about an alarm or what a site adds, by its own token or as a name it gives. A request that
+  names nobody is still let in with the shared token until `sign_in` is on. A config that gives an agent `may: [setup]` no
+  longer starts (areed145/relay#222).
+
 ### Added
 
+- `sign_in.setup` names the roles whose people may say who hears about an alarm and change what a site adds. Nobody who
+  signed in could (areed145/relay#222).
 - `GET /api/triggers?subject=` lists the triggers that a recipient rule can name, and whose queue each one's case goes to
   without one, so a screen can offer them (areed145/relay#200).
 - The lake's config opens a case when a site is running out of room for messages (`relay.*.space.low`) and closes it when it has

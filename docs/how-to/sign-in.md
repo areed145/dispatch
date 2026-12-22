@@ -14,8 +14,8 @@ http:
 ```
 
 Make a token with `openssl rand -hex 32`, put it in the environment of both sides, and restart Dispatch. Requests with it
-are recorded as `agent:seer`'s whatever their body says, and it can never triage a case or
-change who is on call.
+are recorded as `agent:seer`'s whatever their body says, and it can never triage a case,
+change who is on call or say who hears about an alarm.
 
 ```bash
 curl -H "Authorization: Bearer $SEER_DISPATCH_TOKEN" http://localhost:8100/api/me
@@ -34,6 +34,7 @@ sign_in:
   issuer: https://id.example.net          # Pocket ID's address
   audience: ["<client id of Conn>"]
   roles: {house: [ops]}                   # members of the group "house" see the work that waits for "ops"
+  setup: [ops]                            # and may say who hears about an alarm
 ```
 
 1. In Pocket ID, make a group for the people who work a queue and add them to it.
@@ -43,6 +44,9 @@ sign_in:
 From then on:
 
 - a person's roles come from their groups. A role with a rota still belongs to whoever is on call;
+- changing who hears about an alarm, or what a site adds, takes a role named in `setup`. Without one nobody who signs in
+  can turn on an alarm that they make in Conn. The rule says who changed it last. A group that `roles` doesn't list counts as a role of the same name here too, so
+  a group called `ops` would also match;
 - the `roles` section of the file still says who is paged, since Dispatch pages people who aren't signed in. Use the
   same names there as in the provider;
 - the shared token may only read, because a request with it can't say who is asking. Anything that changes work

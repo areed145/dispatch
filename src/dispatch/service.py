@@ -370,6 +370,7 @@ class DispatchService:
     async def set_up(self, site: str, setup: Setup, by: str, *, dry_run: bool = False) -> Plan:
         """Put a site's setup to work, in place of the one it had. The same one again changes nothing. ``dry_run``
         checks it against everything else here and says what it would do."""
+        self._not_an_agent(by)
         if not TOKEN.match(site):
             raise ValueError(f"site {site!r} must be lowercase letters, digits, '-' or '_'")
         async with self._setting_up:
@@ -399,6 +400,7 @@ class DispatchService:
 
     async def take_down(self, site: str, by: str) -> Stored:
         """Take away everything a site added. Refused while open cases run its processes, or another site needs them."""
+        self._not_an_agent(by)
         async with self._setting_up:
             gone = self.setup(site)
             sound, left = self._sound([r for r in self.setups.rows() if r["site"] != site])
@@ -465,11 +467,18 @@ class DispatchService:
         whys = [(r.alarm, self.unheard_rule(r.rule, run)) for r in self.recipients.all()]
         return [f"nobody hears of {alarm!r} by its recipient rule: {why}" for alarm, why in whys if why]
 
+    @staticmethod
+    def _not_an_agent(by: str) -> None:
+        """An agent may suggest who hears about what, and never decides it, on a node that takes names as given too."""
+        if ActorKind.of(by) is ActorKind.AGENT:
+            raise WorkError(f"{by} is an agent, and who hears about what is a person's to decide")
+
     async def set_recipient(
         self, alarm: str, rule: RecipientRule, by: str, *, version: int | None = None, dry_run: bool = False
     ) -> RecipientPlan:
         """Say who hears about an alarm: a new rule, or a change to ``version`` of it. The same one again changes nothing.
         ``dry_run`` only checks it."""
+        self._not_an_agent(by)
         if not TOKEN.match(alarm):
             raise ValueError(f"alarm {alarm!r} must be lowercase letters, digits, '-' or '_'")
         async with self._setting_up:
@@ -493,6 +502,7 @@ class DispatchService:
 
     async def remove_recipient(self, alarm: str, by: str, *, version: int) -> StoredRecipient:
         """Take ``version`` of a rule away: its trigger and process say who hears from then on."""
+        self._not_an_agent(by)
         async with self._setting_up:
             old = self.recipient(alarm)
             self._current(alarm, old, version)
