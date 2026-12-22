@@ -245,16 +245,72 @@ async def test_over_relay_a_trigger_taken_away_and_put_back_skips_what_it_missed
             await svc.stop()
 
 
-async def test_a_setup_left_out_for_now_keeps_its_consumers(tmp_path: Path) -> None:
+@pytest.mark.parametrize("upgraded", [False, True])  # upgraded: no consumer was written down before it was left out
+async def test_a_setup_left_out_for_now_keeps_its_consumers(tmp_path: Path, upgraded: bool) -> None:
     """The file took a name of its own, so the setup doesn't fit until that is put right: its alarms wait for it."""
     url = f"sqlite:///{tmp_path}/d.db"
     svc = await node(db=Database(url))
     await svc.set_up("hewie", setup(), "adam")
     had = set(svc.bus.durables)  # type: ignore[attr-defined]
+    if upgraded:
+        svc.db.execute("DELETE FROM dispatch_consumers")
     await svc.stop()
     svc = await node(bare(processes=HEWIE["processes"]), Database(url))
     assert svc.left_out and not svc.consumers.stale()
     await svc.stop()
     svc = await node(db=Database(url))
     assert set(svc.bus.durables) == had and not svc.consumers.stale()  # type: ignore[attr-defined]
+    await svc.stop()
+
+
+async def test_a_change_that_failed_and_was_undone_is_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = await node()
+    await svc.set_up("hewie", setup(), "adam")
+    before = svc.bus.durables  # type: ignore[attr-defined]
+    consume = svc.bus.consume
+
+    async def stall(pattern: str, durable: str, handler: Any) -> None:
+        await svc.bus.forget(durable)  # as RelayBus does: the old reader stops first
+        raise TimeoutError
+
+    monkeypatch.setattr(svc.bus, "consume", stall)
+    other = HEWIE["triggers"][0] | {"open": "sigint.hewie.alarm.opened", "close": None}
+    assert (await svc.set_up("hewie", setup(triggers=[other]), "adam")).warnings and not svc.health()["ok"]
+    monkeypatch.setattr(svc.bus, "consume", consume)
+    await svc.set_up("hewie", setup(), "adam")
+    assert svc.bus.durables == before and svc.health()["ok"]  # type: ignore[attr-defined]
+    await svc.bus.deliver(alert("sigint.alert.opened"))  # type: ignore[attr-defined]
+    assert len(svc.cases()) == 1
+    await svc.stop()
+
+
+async def test_a_store_that_fails_shows_and_is_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = await node()
+
+    def locked(*a: Any) -> None:
+        raise RuntimeError("database is locked")
+
+    with monkeypatch.context() as m:
+        m.setattr(svc.consumers, "assign", locked)
+        plan = await svc.set_up("hewie", setup(), "adam")
+        assert "database is locked" in plan.warnings[0] and not svc.health()["ok"]
+    await svc._subscribe()
+    assert svc.health()["ok"] and svc.bus.durables  # type: ignore[attr-defined]
+    await svc.stop()
+
+
+async def test_a_consumer_that_cant_be_cleared_keeps_one_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = await node()
+
+    async def refuse(durable: str) -> None:
+        raise TimeoutError
+
+    with monkeypatch.context() as m:
+        m.setattr(svc.bus, "forget", refuse)
+        await svc.set_up("hewie", setup(), "adam")
+        for _ in range(3):
+            await svc._subscribe()
+        assert not svc.health()["ok"] and len(svc.consumers.stale()) == len(svc.unheard)
+    await svc._subscribe()
+    assert svc.health()["ok"] and not svc.consumers.stale()
     await svc.stop()

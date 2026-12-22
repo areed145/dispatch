@@ -255,7 +255,7 @@ class DispatchService:
         for rule in self.cfg.paging.events if self.cfg.paging else []:
             for i, pattern in enumerate(covering(rule.patterns())):
                 out.append(Wanted(f"page:{rule.name}", pattern, f"dispatch-page-{rule.name}-{i}-{_mark(pattern)}"))
-        return out
+        return list({w.name: w for w in out}.values())
 
     def _set_aside(self) -> set[str]:
         """The triggers and page rules of setups left out for now: their consumers wait until that is put right."""
@@ -270,8 +270,13 @@ class DispatchService:
         """Bring the consumers in step with the triggers and page rules. One that can't subscribe doesn't stop the
         others: it is kept in ``unheard``, turns the health check red, and is tried again with each sweep."""
         async with self._subscribing:
-            wanted = self.consumers.assign(self._wanted(), self._set_aside())
-            stale = self.consumers.stale()
+            try:
+                wanted = self.consumers.assign(self._wanted(), self._set_aside())
+                stale = self.consumers.stale()
+            except Exception as e:  # the store is busy or away: what is running goes on, and the sweep tries again
+                self.unheard = {"": f"what the config asks for, since the store failed: {e or type(e).__name__}"}
+                log.exception("the consumers could not be brought in step")
+                return
             for name in (stale | set(self._heard)) - set(wanted):
                 self._heard.pop(name, None)
                 try:
@@ -288,6 +293,7 @@ class DispatchService:
                     if name in stale:
                         await self.bus.forget(name)
                         self.consumers.cleared(name)
+                    self._heard.pop(name, None)  # changing it stops it first, so until it is back nothing reads there
                     await self.bus.consume(w.pattern, name, self._handler(of) if kind == "trigger" else self._page_on(of))
                     self.consumers.reads(name, w.pattern)
                     self._heard[name] = w.pattern

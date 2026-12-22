@@ -41,7 +41,7 @@ class Consumers:
         with self.db.transaction():
             rows = {r["name"]: r for r in self.db.query("SELECT * FROM dispatch_consumers")}
             first = rows.pop(BEGUN, None) is None
-            if first:
+            if first and not keep:  # else what belongs to those owners isn't written down yet, and must not look new
                 self._put(BEGUN, "", "", False)
             free = {n: r for n, r in rows.items() if not r["stale"]}
             out: dict[str, Wanted] = {}
@@ -57,10 +57,15 @@ class Consumers:
                         left.remove(w)
             for w in left:
                 name, n = w.name, 1
-                while name in rows or name in out:
+                while name in out or (name in rows and not rows[name]["stale"]):
                     n += 1
                     name = f"{w.name}-r{n}"
-                self._put(name, w.owner, w.pattern, not first)  # the first time, what is there is still in use
+                if name in rows:  # still to be removed, so it stays stale
+                    self.db.execute(
+                        "UPDATE dispatch_consumers SET owner = ?, pattern = ? WHERE name = ?", (w.owner, w.pattern, name)
+                    )
+                else:
+                    self._put(name, w.owner, w.pattern, not first)  # the first time, what is there is still in use
                 out[name] = w
             for n, r in free.items():
                 if r["owner"] not in keep:
