@@ -336,3 +336,38 @@ async def test_lattice_being_down_never_holds_a_case_back() -> None:
     await _deliver(s, opened("a-1", "lt-1"), opened("a-2", "lt-2"))
     assert len(s.cases()) == 2 and all(s.case_detail(c.id)["impact"] == [] for c in s.cases())
     assert len(asked) == 1  # then left alone for a minute
+
+
+async def test_a_quiet_site_opens_a_case_that_closes_when_it_is_back() -> None:
+    """The lake's own trigger (deploy/dispatch.lake.yaml), as Relay's hub drives it (relay#110)."""
+    from pathlib import Path
+
+    import pytest
+    import yaml
+    from relay import Kind
+
+    try:
+        Kind.parse("relay.site.quiet")
+    except ValueError:
+        pytest.skip("the installed relay-bus has no site liveness yet")
+    lake = yaml.safe_load((Path(__file__).parents[1] / "deploy" / "dispatch.lake.yaml").read_text())
+    [rule] = [t for t in lake["triggers"] if t["name"] == "quiet-sites"]
+    s = DispatchService(config(processes=lake["processes"], triggers=[rule]), Database("memory"), MemoryBus("dispatch", "lake"))
+    await s.connect()
+    bus: MemoryBus = s.bus  # type: ignore[assignment]
+    hub = Source(service="relay", site="lake")
+
+    def say(event: str, site: str) -> Envelope:
+        data = {"site": site, "last_seen": "2026-12-21T00:40:00+00:00"}
+        return Envelope(source=hub, kind=f"relay.site.{event}", data=data)
+
+    await bus.deliver(say("quiet", "hewie"))
+    [case] = s.cases()
+    assert case.title == "hewie went quiet"
+    assert case.priority is Priority.HIGH and case.triage == "pending"
+    await bus.deliver(say("heartbeat", "hewie"))
+    await bus.deliver(say("back", "barn"))
+    assert s.case(case.id).state is CaseState.OPEN
+    await bus.deliver(say("back", "hewie"))
+    assert s.case(case.id).state is CaseState.CLOSED
+    await s.outbox.stop()

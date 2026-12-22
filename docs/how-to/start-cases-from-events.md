@@ -42,7 +42,24 @@ dispatch -c dispatch.yaml check     # lists the processes and triggers it loaded
 Turn Relay on (`relay.enabled: true` and `nats.servers`, or just `DISPATCH_NATS_URL`) and restart. Each trigger uses a
 durable consumer, so a Dispatch that was down catches up on what it missed.
 
-## 4. Try it without Relay
+## 4. Open a case when a site goes quiet
+
+Silence from a site is an alarm of its own: its alarms can't reach anyone. Relay's hub publishes `relay.<hub>.site.quiet`
+when a site's heartbeats stop and `relay.<hub>.site.back` when they return, so the same rule turns it into a case:
+
+```yaml
+  - name: quiet-sites
+    open: "relay.*.site.quiet"
+    close: "relay.*.site.back"
+    process: triage
+    key: [data.site]                 # one case per site, not per hub
+    title: "{data[site]} went quiet"
+    priority: high
+```
+
+Both events are stored only at a hub, so this trigger belongs to the Dispatch that runs there.
+
+## 5. Try it without Relay
 
 ```bash
 dispatch demo
