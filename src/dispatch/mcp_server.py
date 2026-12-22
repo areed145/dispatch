@@ -105,9 +105,9 @@ def build_server(svc: DispatchService) -> Any:
         task_id: str, by: str, queue: str | None = None, agent: str | None = None, note: str = ""
     ) -> dict[str, Any]:
         """Put a task in a role's queue, or give it to an agent, whoever has it now: exactly one of the two. This frees
-        a step whose assignee is away, so that someone in the queue can claim it. note says what they should know.
-        Offering a task to a person is for people."""
-        if (queue is None) == (agent is None):
+        a step whose assignee is away, so that someone in the queue can claim it. who_is_on_call lists the roles that have
+        a queue. note says what they should know. Offering a task to a person is for people."""
+        if bool(queue) == bool(agent):
             raise WorkError("hand off to exactly one of queue or agent")
         return (await svc.handoff(task_id, me(by), queue=queue, agent=agent, note=note)).model_dump(mode="json")
 

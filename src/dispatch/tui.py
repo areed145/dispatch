@@ -661,13 +661,21 @@ class DispatchConsole(App[None]):
             step = which.get(got.pop("step", "1"))
             if step is None:
                 return self.notify(f"there is no such step: say 1 to {len(steps)}", severity="warning")
-            self._send(action, action.path.format(id=step["id"]), action.body(got))
+            self._send(action, action.path.format(id=step["id"]), action.body(got), step)
 
         self.push_screen(Ask(action.question, about, action.says, fields), answered)
 
     @work(group="act")
-    async def _send(self, action: Action, path: str, body: Row) -> None:
+    async def _send(self, action: Action, path: str, body: Row, step: Row | None = None) -> None:
+        """Send it, unless the ``step`` it is about changed hands while the question was open."""
         try:
+            if step:
+                tasks = (await self.server.get(f"/cases/{step['case_id']}")).get("tasks") or []
+                now: Row = next((t for t in tasks if t["id"] == step["id"]), {})
+                if any(now.get(k) != step.get(k) for k in ("state", "assignee", "queue")):
+                    who = C.holder(now) if now.get("state") in ("ready", "claimed") else str(now.get("state"))
+                    text = f"it changed while you were asked: now {who}. Look before you try again."
+                    return self.notify(text, title=f"not done: {action.says}", severity="warning", timeout=12, markup=False)
             await self.server.send(action.method, path, body | {action.who: self.person})
         except Refused as e:  # in Dispatch's own words
             self.notify(str(e), title=f"not done: {action.says}", severity="error", timeout=12, markup=False)

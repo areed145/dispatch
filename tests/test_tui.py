@@ -171,6 +171,21 @@ async def test_a_step_someone_else_has_is_freed_from_its_case(console: Make, svc
         assert not isinstance(app.screen, Ask) and "no open step" in list(app._notifications)[-1].message
 
 
+async def test_a_step_claimed_during_the_question_stays_with_its_new_holder(console: Make, svc: DispatchService) -> None:
+    case = await svc.start_case("task", "Read the meter", assignee="kate")
+    [task] = svc.case_detail(case.id)["tasks"]
+    app = console(tab="cases")
+    async with app.run_test(size=(120, 40), notifications=True) as p:
+        await settle(app, p)
+        await p.press("o")
+        await settle(app, p)
+        await svc.handoff(task["id"], "adam", queue="ops")
+        await svc.claim(task["id"], "bob")
+        await p.press(*"queue:ops", "enter")
+        await settle(app, p)
+        assert svc.task(task["id"]).assignee == "bob" and "now bob" in list(app._notifications)[-1].message
+
+
 async def test_a_case_with_two_open_steps_asks_which(console: Make, svc: DispatchService,
                                                      monkeypatch: pytest.MonkeyPatch) -> None:
     case = await svc.start_case("task", "Read the meters", assignee="kate")
@@ -238,6 +253,7 @@ async def test_a_read_only_console_offers_no_actions(console: Make, svc: Dispatc
         assert app.rows["work"] and "read only" in shown(app, "#status")
         for tab, keys in (("2", "cdlo"), ("3", "axm"), ("4", "axmope"), ("5", "axwo")):
             await p.press(tab, *keys)
+            await settle(app, p)  # a case's steps are read before its question
             assert not isinstance(app.screen, Ask), tab
 
 

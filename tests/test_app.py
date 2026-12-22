@@ -70,13 +70,15 @@ def test_a_step_is_freed_over_mcp() -> None:
         case = await svc.start_case("task", "Read the meter", assignee="kim")
         [task] = svc.case_detail(case.id)["tasks"]
         async with Client(build_server(svc)) as c:
-            for to in ({}, {"queue": "ops", "agent": "seer"}):
+            for to in ({}, {"queue": ""}, {"queue": "ops", "agent": "seer"}):
                 with pytest.raises(ToolError, match="exactly one of queue or agent"):
                     await c.call_tool("hand_off_task", {"task_id": task["id"], "by": "agent:seer"} | to)
             await c.call_tool("hand_off_task", {"task_id": task["id"], "by": "agent:seer", "queue": "ops", "note": "Kim is away"})
-        freed = svc.task(task["id"])
+            freed = svc.task(task["id"])
+            await c.call_tool("hand_off_task", {"task_id": task["id"], "by": "kim", "queue": "", "agent": "agent:seer"})
+            assert svc.task(task["id"]).queue == "agent:seer"
         assert (freed.state, freed.assignee, freed.queue) == ("ready", None, "ops")
-        assert svc.case_detail(case.id)["history"][-1]["actor"] == "agent:seer"
+        assert svc.case_detail(case.id)["history"][-2]["actor"] == "agent:seer"
         await svc.outbox.stop()
 
     asyncio.run(go())

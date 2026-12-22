@@ -51,6 +51,9 @@ async def test_claims_and_handoffs(svc: DispatchService) -> None:
     assert [x.id for x in svc.work_for("agent:seer")] == [t.id]
     with pytest.raises(WorkError):
         await svc.handoff(t.id, "adam", person="a", queue="b")
+    with pytest.raises(LookupError, match=r"no queue 'opps' here \(have: .*eng, house, ops"):
+        await svc.handoff(t.id, "adam", queue="opps")
+    assert (await svc.handoff(t.id, "adam", queue=" house ")).queue == "house"  # where its case put it
 
 
 async def test_dedupe_by_key(svc: DispatchService) -> None:

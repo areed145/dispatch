@@ -559,6 +559,14 @@ class DispatchService:
         if people and self.cfg.sign_in is None and person not in people:
             raise LookupError(f"no person {person!r} in roles or a rota (have: {', '.join(sorted(people))})")
 
+    def known_queue(self, queue: str, *also: str | None) -> None:
+        """Refuse a queue nobody looks at, for the same reason: one no role, process or agent here goes by."""
+        steps = (s for p in self.processes.all() for s in p.describe().get("steps") or [])
+        named = {self.cfg.default_queue, *also, *(s.get(k) for s in steps for k in ("role", "escalate_to"))}
+        roles = self.roles()
+        if roles and self.cfg.sign_in is None and not queue.startswith("agent:") and queue not in {*roles, *named}:
+            raise LookupError(f"no queue {queue!r} here (have: {', '.join(sorted(q for q in {*roles, *named} if q))})")
+
     def rota_roles(self, person: str) -> list[str]:
         """The roles someone holds at one time or another: in the config, on a rota, or put on for now."""
         on = [r for r, shifts in self.cfg.on_call.rotas.items() if any(person in s.people for s in shifts)]
@@ -1079,6 +1087,7 @@ class DispatchService:
         """Give a task to a role's queue or an agent, at once, or offer it to a person (exactly one).
 
         A person has to accept it: until they do, whoever has it keeps it, and ``offer`` says who it is offered to."""
+        person, queue, agent = ((x or "").strip() or None for x in (person, queue, agent))
         if sum(x is not None for x in (person, queue, agent)) != 1:
             raise WorkError("hand off to exactly one of person, queue or agent")
         with self.db.transaction():
@@ -1086,7 +1095,8 @@ class DispatchService:
             if person is not None:
                 self.handovers.offer_step(task, by, person, note)
             else:
-                new_queue = queue or f"agent:{agent}"
+                new_queue = queue or f"agent:{(agent or '').removeprefix('agent:')}"
+                self.known_queue(new_queue, task.queue, case.data.get("queue"))
                 self.db.execute(
                     "UPDATE dispatch_tasks SET state = 'ready', assignee = NULL, queue = ?, updated = ? WHERE id = ?",
                     (new_queue, iso(now()), task_id),
