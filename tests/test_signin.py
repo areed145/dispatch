@@ -298,3 +298,17 @@ async def test_over_mcp_http_an_agent_needs_its_own_token() -> None:
             assert (await call("seer-t", "accept_case", case_id=case.id, person=who)).json()["result"]["isError"]
         assert (await call("conn-t", **LEAK)).json()["result"]["isError"]
     assert svc.task(tid).assignee == "agent:seer" and len(svc.cases()) == 2
+
+
+def test_a_role_lets_a_person_change_who_hears(client: Client) -> None:
+    rule = {"trigger": "gone", "to": "ops"}
+    for setup, status in (([], 403), (["ops"], 422)):  # let in, and told that there is no such trigger
+        c = client(SIGN_IN | {"setup": setup})
+        c.headers["Authorization"] = f"Bearer {signed()}"
+        assert c.put("/api/recipients/front-door", json=rule).status_code == status
+        assert ("setup" in c.get("/api/me").json()["may"]) == bool(setup)
+
+
+def test_an_agent_cant_be_given_setup() -> None:
+    with pytest.raises(ValidationError, match="is an agent"):
+        config(http={"callers": [{"name": "agent:seer", "token": "t", "may": ["work", "setup"]}]})

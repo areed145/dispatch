@@ -250,6 +250,21 @@ def test_the_routes() -> None:
     assert c.get(url).status_code == 404 and c.delete(f"{url}?version=1").status_code == 404
 
 
+async def test_an_agent_never_decides_who_hears() -> None:
+    svc = await node()
+    await svc.set_recipient("front-door", rule(), "adam")
+    asked = [
+        svc.set_recipient("front-door", rule(quiet=True), "agent:seer", version=1),
+        svc.remove_recipient("front-door", "Agent:seer", version=1),
+        svc.set_up("hewie", setup(paging={}), "agent:seer"),
+        svc.take_down("hewie", "agent:seer"),
+    ]
+    for ask in asked:
+        with pytest.raises(WorkError, match="is an agent"):
+            await ask
+    assert svc.recipient("front-door").by == "adam" and svc.setups.all() == []
+
+
 async def test_the_triggers_a_rule_can_name() -> None:
     def on(name: str, **kw: Any) -> dict[str, Any]:
         return {"name": name, "open": "relay.*.site.quiet", **kw}
