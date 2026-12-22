@@ -64,3 +64,22 @@ def test_a_twin_goes_on_where_the_one_set_aside_was_and_hands_it_back() -> None:
     assert c.assign([mine], {theirs.owner}) == {"p": mine}
     assert c.assign([mine], {theirs.owner}) == {"p": mine} and not c.stale()
     assert c.assign([theirs], set()) == {"p": theirs} and not c.stale()
+
+
+def test_a_place_goes_back_to_a_setup_that_is_still_left_out() -> None:
+    c = Consumers(Database("memory"))
+    theirs = Wanted("page", "p", "sigint.*.a.*", "p", "hewie")
+    c.assign([theirs], set())
+    c.assign([Wanted("page", "p", "sigint.*.a.*", "p", twin=theirs.owner)], {theirs.owner})
+    assert c.assign([], {theirs.owner}) == {} and not c.stale()
+    assert c.assign([theirs], set()) == {"p": theirs} and not c.stale()
+
+
+def test_another_rules_consumer_doesnt_go_to_a_setup_that_has_its_own() -> None:
+    c = Consumers(Database("memory"))
+    theirs = Wanted("page", "p", "sigint.*.a.*", "p", "hewie")
+    c.assign([theirs], set())
+    c.assign([Wanted("page", "p", "sigint.*.a.*", "p")], {theirs.owner})
+    c.cleared("p-r2")
+    c.assign([], {theirs.owner})
+    assert c.stale() == {"p-r2"}

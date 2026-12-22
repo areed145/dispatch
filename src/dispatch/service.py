@@ -269,7 +269,8 @@ class DispatchService:
                 out[t.name, name] = Wanted("trigger", t.name, pattern, name, sites.get(("trigger", t.name), ""), twin)
         for rule in self.cfg.paging.events if self.cfg.paging else []:
             site, theirs = their_rules.get(rule.name, ("", {}))
-            twin = owner("page", rule.name, site) if _same_events(rule.model_dump(), theirs) else ""
+            filed = ("page", rule.name) not in sites
+            twin = owner("page", rule.name, site) if filed and _same_events(rule.model_dump(), theirs) else ""
             for i, pattern in enumerate(covering(rule.patterns())):
                 name = f"dispatch-page-{rule.name}-{i}-{_mark(pattern)}"
                 out[rule.name, name] = Wanted("page", rule.name, pattern, name, sites.get(("page", rule.name), ""), twin)

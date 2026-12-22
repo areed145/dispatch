@@ -54,7 +54,8 @@ class Consumers:
 
     def assign(self, wanted: list[Wanted], keep: set[str]) -> dict[str, Wanted]:
         """The consumer that reads each wanted pattern, by name. A changed pattern keeps its owner's consumer, and so
-        its place, within a domain. A twin's is taken over as it is. What nothing wants is marked stale, except what
+        its place, within a domain. A twin's is taken over as it is, and goes back when
+        the one that took it goes. What nothing wants is marked stale, except what
         belongs to an owner in ``keep``. Whatever NATS has under a stale name must be removed before the name is used,
         or dropped."""
         with self.db.transaction():
@@ -100,8 +101,14 @@ class Consumers:
                 out[name] = w
             for name, w in out.items():
                 self.db.execute("UPDATE dispatch_consumers SET owner = ? WHERE name = ?", (w.owner, name))
+            has = {(r["owner"], _domain(r["pattern"])) for r in free.values()}
             for n, r in free.items():
-                if r["owner"] not in keep:
+                if r["owner"] in keep:
+                    continue
+                back = next((k for k in keep if _whose(k) == _whose(r["owner"])), None)
+                if back and (back, _domain(r["pattern"])) not in has:  # it was taken over from there
+                    self.db.execute("UPDATE dispatch_consumers SET owner = ? WHERE name = ?", (back, n))
+                else:
                     self.db.execute("UPDATE dispatch_consumers SET stale = 1 WHERE name = ?", (n,))
         return out
 
