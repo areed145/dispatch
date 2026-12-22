@@ -1,4 +1,4 @@
-"""Pieces every Dispatch node shares: the bus it publishes on, health and the console page."""
+"""Pieces every Dispatch node shares: the bus it publishes on, health and the web page."""
 
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ def mount_basics(app: FastAPI, health: Callable[[], dict[str, Any]]) -> None:
     async def healthz() -> dict[str, Any]:
         return health()
 
-    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    async def console() -> str:
+    @app.get("/web", response_class=HTMLResponse, include_in_schema=False)
+    async def web() -> str:
         return files("dispatch").joinpath("static/console.html").read_text()
 
     @app.get("/static/{name}", include_in_schema=False)

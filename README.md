@@ -21,7 +21,7 @@ Dispatch turns them into work:
 - **On call and paging:** rotas say who holds a role now; new and late work pages them, then the next level.
 - **Events out:** every change is published on Relay as `work.<site>.case.*` and `work.<site>.task.*`, through an
   outbox so nothing is lost while NATS is down.
-- **An HTTP API, an MCP server for agents, a command line and a console.**
+- **An HTTP API, an MCP server for agents, a command line and a terminal console, also in the browser and on a phone.**
 
 ## The guiding principle
 
@@ -59,7 +59,7 @@ work and forwards a person's claim or complete.
 ```bash
 pip install "dispatch-work[all] @ git+https://github.com/areed145/dispatch"
 dispatch demo                                          # a fake alert opens a case, its clearing closes it
-dispatch -c examples/dispatch.local.yaml serve         # API and console on http://localhost:8100
+dispatch -c examples/dispatch.local.yaml serve         # terminal console on http://localhost:8100, web page at /web
 ```
 
 ```bash
@@ -74,7 +74,7 @@ To join Relay, set `relay.enabled: true` (or `DISPATCH_NATS_URL`), and register 
 
 - **Tutorials:** [Getting started](docs/tutorials/index.md)
 - **How-to guides:** [Run at home](docs/how-to/run-at-home.md) · [Start cases from events](docs/how-to/start-cases-from-events.md) · [Add a process type](docs/how-to/add-a-process-type.md) · [Connect an agent](docs/how-to/connect-an-agent.md)
-- **Reference:** [Configuration](docs/reference/configuration.md) · [HTTP API](docs/reference/api.md) · [MCP server](docs/reference/mcp.md) · [Events on Relay](docs/reference/events.md)
+- **Reference:** [Console](docs/reference/console.md) · [Command line](docs/reference/cli.md) · [Configuration](docs/reference/configuration.md) · [HTTP API](docs/reference/api.md) · [MCP server](docs/reference/mcp.md) · [Events on Relay](docs/reference/events.md)
 - **Explanation:** [Principle and scope](docs/explanation/scope.md) · [Cases and tasks](docs/explanation/cases.md) · [Processes](docs/explanation/processes.md) · [Triggers](docs/explanation/triggers.md)
 - **Project:** [Plan](docs/project/plan.md) · [Roadmap](docs/project/roadmap.md) · [Gaps](docs/project/gaps.md)
 

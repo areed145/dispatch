@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from typing import Any
+
+import pytest
 from fastapi.testclient import TestClient
 
 from dispatch.app import create_app
 from dispatch.bus import MemoryBus
+from dispatch.config import load_config
 from dispatch.db import Database
 from dispatch.service import DispatchService
 
@@ -22,7 +26,8 @@ def test_api_round_trip() -> None:
     with client() as c:
         assert c.get("/healthz").json()["ok"] is True
         assert c.get("/cases").status_code == 401
-        assert "<title>Dispatch</title>" in c.get("/").text
+        assert "<title>dispatch</title>" in c.get("/").text  # the terminal console
+        assert "<title>Dispatch</title>" in c.get("/web").text
         r = c.post("/cases", headers=H, json={"process": "triage", "title": "Leak", "entities": ["ent_SINK"]})
         assert r.status_code == 201
         case = r.json()
@@ -69,3 +74,26 @@ def test_triage_over_http() -> None:
         r = c.post(f"/cases/{other.id}/merge", headers=H, json={"by": "adam", "into": case.id})
         assert r.json()["triage"] == "merged"
         assert c.post("/cases/nope/decline", headers=H, json={"by": "adam"}).status_code == 404
+
+
+def test_the_terminal_console_can_be_off_open_or_signed_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    mounted: list[dict[str, Any]] = []
+    monkeypatch.setattr("dispatch.terminal.mount", lambda app, **kw: mounted.append(kw))
+
+    def served(**http: Any) -> bool:
+        cfg = config(http=http)
+        app = create_app(cfg, DispatchService(cfg, Database("memory"), MemoryBus("dispatch", "lake")), start=False)
+        return TestClient(app).get("/", follow_redirects=False).headers.get("location") != "web"
+
+    assert served(token="t") and mounted[-1]["sign_in"] and "--person" not in mounted[-1]["command"]
+    assert served(token="t", console_sign_in=False, console_person="adam") and not mounted[-1]["sign_in"]
+    assert mounted[-1]["command"][-3:] == ["--person", "adam", "--read-only"] and mounted[-1]["env"] == {"DISPATCH_TOKEN": "t"}
+    assert "t" not in mounted[-1]["command"]
+    assert served(token="t", console_sign_in=False, console_person="adam", console_act=True)
+    assert mounted[-1]["command"][-1] == "adam"
+    assert served() and mounted[-1]["command"][-1] == "--read-only"  # with no token there's nobody to ask either
+    assert not served(console=False)
+    assert not served(callers=[{"name": "agent:seer", "token": "s"}])  # nothing for it to read with
+    assert len(mounted) == 4
+    monkeypatch.setenv("DISPATCH_CONSOLE_SIGN_IN", "")
+    assert load_config().http.console_sign_in

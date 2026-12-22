@@ -1,14 +1,31 @@
-"""``dispatch``: run the service, its MCP server, a local demo, or check a configuration."""
+"""``dispatch``: open the terminal console, run the service, its MCP server or a local demo, or check a configuration."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
+import os
 import sys
 
 from . import __version__
 from .config import Config, load_config
+
+
+def _console(cfg: Config, a: argparse.Namespace) -> None:
+    try:
+        from .console import Server
+        from .tui import TABS, DispatchConsole
+    except ImportError as e:
+        sys.exit(f"dispatch: the console needs the tui extra: pip install 'dispatch-work[tui]' ({e})")
+    if a.tab not in TABS:
+        sys.exit(f"dispatch: no tab {a.tab!r}: one of {', '.join(TABS)}")
+    url = a.url or os.environ.get("DISPATCH_URL") or f"http://127.0.0.1:{cfg.http.port}"
+    person = a.person or os.environ.get("DISPATCH_PERSON")
+    app = DispatchConsole(Server(url, cfg.http.token), person=person, tab=a.tab, read_only=a.read_only,
+                          splash=not a.no_splash and "NO_COLOR" not in os.environ)  # fmt: skip
+    app.run()
+    sys.exit(app.return_code or 0)
 
 
 def _serve(cfg: Config, a: argparse.Namespace) -> None:
@@ -16,7 +33,8 @@ def _serve(cfg: Config, a: argparse.Namespace) -> None:
 
     from .app import create_app
 
-    uvicorn.run(create_app(cfg), host=a.host or cfg.http.host, port=a.port or cfg.http.port, log_level="info")
+    cfg.http.host, cfg.http.port = a.host or cfg.http.host, a.port or cfg.http.port  # the served console reads them
+    uvicorn.run(create_app(cfg), host=cfg.http.host, port=cfg.http.port, log_level="info")
 
 
 def _mcp(cfg: Config, a: argparse.Namespace) -> None:
@@ -78,11 +96,18 @@ def _check(cfg: Config, a: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(prog="dispatch", description="Dispatch: who does what about it, and by when.")
+    p = argparse.ArgumentParser(prog="dispatch", description="Dispatch: who does what about it, and by when. "
+                                "With no command, opens the terminal console on a running Dispatch.")
     p.add_argument("--version", action="version", version=f"dispatch {__version__}")
     p.add_argument("-c", "--config", help="YAML config (default $DISPATCH_CONFIG)")
-    sub = p.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("serve", help="run the API, the console and the triggers")
+    c = p.add_argument_group("console (the default)")
+    c.add_argument("--url", help="the Dispatch to open (default $DISPATCH_URL, else this machine's)")
+    c.add_argument("--person", help="who you are, when the token doesn't say (default $DISPATCH_PERSON)")
+    c.add_argument("--tab", default="home", help="the tab to open on, such as work or triage")
+    c.add_argument("--read-only", action="store_true", help="only show things: offer no actions")
+    c.add_argument("--no-splash", action="store_true", help="skip the banner")
+    sub = p.add_subparsers(dest="cmd")
+    s = sub.add_parser("serve", help="run the API, the terminal console, the web page and the triggers")
     s.add_argument("--host")
     s.add_argument("--port", type=int)
     m = sub.add_parser("mcp", help="run the MCP server")
@@ -95,4 +120,4 @@ def main(argv: list[str] | None = None) -> None:
         cfg = load_config(a.config)
     except Exception as e:  # a bad config is the commonest first-run problem: say what's wrong, plainly
         sys.exit(f"dispatch: {e}")
-    {"serve": _serve, "mcp": _mcp, "demo": _demo, "check": _check}[a.cmd](cfg, a)
+    {None: _console, "serve": _serve, "mcp": _mcp, "demo": _demo, "check": _check}[a.cmd](cfg, a)

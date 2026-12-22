@@ -1,13 +1,16 @@
 # HTTP API
 
-`dispatch serve` serves the API and the console on port 8100. With any [kind of token](configuration.md#who-is-calling)
-set, every route except `/healthz` and `/` needs `Authorization: Bearer <token>`. A running node serves its OpenAPI page at `/docs`.
+`dispatch serve` serves the API and the [consoles](console.md) on port 8100. With any [kind of token](configuration.md#who-is-calling)
+set, every route except `/healthz`, `/`, `/web` and `/terminal/*` needs `Authorization: Bearer <token>`. A running node serves its OpenAPI page at `/docs`.
 
 `person`, `by` and `actor` below say who is asking. Leave them out when the token says so: a caller's own token or a
 person's sign-in. A name that isn't the token's is refused with `403`.
 
 | Route | Does |
 |---|---|
+| `GET /` | The [terminal console](console.md), or a redirect to `/web` when it is off or not installed |
+| `GET /web` | The [web page](console.md#the-web-page) |
+| `GET`, `POST /terminal/session`, `/terminal/ws` | How the console's page signs in and runs; not for other callers |
 | `POST /cases` | Start a case: `process`, `title`, `entities`, `data`, `priority`, `key`, `queue`, `assignee` |
 | `GET /cases?state=&process=&entity=&triage=&limit=` | Cases, newest first; `triage=pending` for the triage queue. `entity` finds cases about it, and cases that hold an alert about it |
 | `GET /cases/{id}` | One case with its `tasks`, `history`, `alerts` (each with its `title`, `entities`, `state` and how it `joined`: `opened`, `repeated`, `grouped` or `merged`), `impact` (what Lattice says is downstream) and `pages` (why each went out, who was `paged`, and how it ended). A task's `mark` is something its holder should know, such as a command that wasn't approved in time |

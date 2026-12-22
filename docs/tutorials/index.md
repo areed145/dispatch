@@ -23,7 +23,7 @@ A fake Sigint alert opens a case, the alert clearing closes it, and the case's h
 
 ```bash
 dispatch -c examples/dispatch.local.yaml check     # load the config, list processes and triggers
-dispatch -c examples/dispatch.local.yaml serve     # API and console on http://localhost:8100
+dispatch -c examples/dispatch.local.yaml serve     # terminal console on http://localhost:8100
 ```
 
 Then start a case and look at someone's work:

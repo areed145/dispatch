@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{piece}}</title>
+<link rel="icon" href="static/favicon.svg">
+<meta name="theme-color" content="#181b1f">
+<link rel="stylesheet" href="terminal/static/css/xterm.css">
+<style>
+  /* The name textual-serve's terminal asks for, from the font it ships, so no page load leaves the network. */
+  @font-face { font-family: "Roboto Mono"; src: url("terminal/static/fonts/RobotoMono-VariableFont_wght.ttf"); font-weight: 100 700; }
+  :root { --bg: #111217; --surface: #181b1f; --line: #2c2f35; --fg: #f3f1ee; --muted: #9fa1ab; --accent: #36e8ff;
+          --accent-fg: #07191b; --no: #f87171; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden;
+               font: 15px/1.5 "DM Sans", system-ui, sans-serif; }
+  #app { position: fixed; inset: 0 0 auto 0; height: 100dvh; display: flex; flex-direction: column;
+         padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  #terminal { flex: 1; min-height: 0; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #keys { display: none; gap: 6px; padding: 6px; background: var(--surface); border-top: 1px solid var(--line); }
+  #keys button { flex: 1; min-width: 0; height: 44px; padding: 0; border: 1px solid var(--line); border-radius: 6px;
+                 background: var(--bg); color: var(--fg); font: 500 15px system-ui, sans-serif; touch-action: manipulation; }
+  #keys button:active { border-color: var(--accent); color: var(--accent); }
+  @media (pointer: coarse) { #keys { display: flex; } }
+  #card { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--bg); }
+  #card[hidden] { display: none; }
+  #card form { width: 100%; max-width: 400px; padding: 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  #card h1 { margin: 0 0 8px; font-size: 17px; }
+  #card p { margin: 0 0 16px; color: var(--muted); }
+  #card p.bad { color: var(--no); }
+  #card input { width: 100%; height: 44px; margin-bottom: 12px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px;
+                background: var(--bg); color: var(--fg); font-size: 16px; }
+  #card input:focus { outline: none; border-color: var(--accent); }
+  #card button { width: 100%; height: 44px; border: 0; border-radius: 6px; background: var(--accent); color: var(--accent-fg);
+                 font: 600 15px "DM Sans", system-ui, sans-serif; cursor: pointer; }
+  #card a { display: block; margin-top: 16px; color: var(--muted); text-align: center; font-size: 13px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="terminal" class="textual-terminal"></div>
+  <div id="keys">
+    <button type="button" data-send="&#27;">Esc</button>
+    <button type="button" data-send="&#27;[A" aria-label="Up">↑</button>
+    <button type="button" data-send="&#27;[B" aria-label="Down">↓</button>
+    <button type="button" data-send="&#13;">Enter</button>
+    <button type="button" data-send="/" data-type aria-label="Filter">/</button>
+    <button type="button" data-send="?" aria-label="Help">?</button>
+    <button type="button" data-type aria-label="Keyboard">⌨</button>
+  </div>
+</div>
+<div id="card">
+  <form>
+    <h1>{{piece}}</h1>
+    <p id="say">Connecting</p>
+    <input id="token" type="password" autocomplete="current-password" aria-label="Token" placeholder="Token" hidden>
+    <button id="go" hidden></button>
+    <a href="web">Open the web page instead</a>
+  </form>
+</div>
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var PIECE = "{{piece}}", SEEN = PIECE + "-console-seen";
+  var touch = matchMedia("(pointer: coarse)").matches;
+  var socket = null, tries = 0;
+
+  // -- the card: signing in, and what went wrong --
+  function card(text, button, act, opts) {
+    opts = opts || {};
+    $("say").textContent = text;
+    $("say").className = opts.bad ? "bad" : "";
+    $("token").hidden = !opts.token;
+    $("go").hidden = !button;
+    $("go").textContent = button || "";
+    $("card").querySelector("form").onsubmit = function (e) { e.preventDefault(); if (act) act(); };
+    $("card").hidden = false;
+    if (opts.token) $("token").focus();
+  }
+  function signIn(token) {
+    return fetch("terminal/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: token }) })
+      .then(function (r) { return r.ok; });
+  }
+  function askToken(bad) {
+    card(bad ? "That is not this node's token." : "Sign in with this node's token. This browser stays signed in for 30 days.",
+      "Sign in", function () {
+        signIn($("token").value.trim()).then(function (ok) { if (ok) open(); else askToken(true); }).catch(waitForServer);
+      }, { token: true, bad: bad });
+  }
+
+  // -- connecting --
+  function begin() {
+    fetch("terminal/session").then(function (r) {
+      if (r.ok) return open();
+      if (r.status !== 401) throw new Error(r.status);
+      var kept = localStorage.getItem(PIECE + "-token");  // the web page's, when this browser signed in there
+      if (!kept) return askToken(false);
+      return signIn(kept).then(function (ok) { if (ok) open(); else askToken(false); });
+    }).catch(waitForServer);
+  }
+  function again() { location.reload(); }
+  function waitForServer() {
+    card("Lost the connection. Trying again.", "Try now", again);
+    setTimeout(function () {
+      fetch("terminal/session").then(again).catch(waitForServer);
+    }, Math.min(1000 * Math.pow(2, tries++), 15000));
+  }
+  function closed(code) {
+    if (code === 1000) { sessionStorage.removeItem(SEEN); card("The console has closed.", "Open it again", again); }
+    else if (code === 4401) askToken(false);
+    else if (code === 4403) card("This page is at an address the server doesn't recognize as its own. If it is behind a proxy, the proxy must pass on the Host header.", null, null, { bad: true });
+    else if (code === 4429) card("Too many consoles are open. Close one, then try again.", "Try again", again, { bad: true });
+    else if (code === 4500) card("The console stopped. The server's log says why.", "Open it again", again, { bad: true });
+    else if (document.visibilityState === "hidden") document.addEventListener("visibilitychange", again, { once: true });
+    else waitForServer();
+  }
+
+  // textual-serve's terminal builds its own socket from data-session-websocket-url: add what the console needs to
+  // know to the address, and keep the socket, for the key bar and for the reason it closed.
+  var Native = window.WebSocket;
+  window.WebSocket = function (url) {
+    var u = new URL(url);
+    u.searchParams.set("tz", Intl.DateTimeFormat().resolvedOptions().timeZone || "");
+    if (location.hash.length > 1) u.searchParams.set("tab", location.hash.slice(1));
+    if (sessionStorage.getItem(SEEN)) u.searchParams.set("again", "1");
+    socket = new Native(u.href);
+    socket.addEventListener("message", function () { $("card").hidden = true; sessionStorage.setItem(SEEN, "1"); keyboard(); }, { once: true });
+    socket.addEventListener("close", function (e) { closed(e.code); });
+    return socket;
+  };
+  // The console names its tab in the address (/#streams), so a reload or a bookmark comes back to it.
+  var nativeOpen = window.open;
+  window.open = function (url, target) {
+    if (typeof url === "string" && url[0] === "#") { history.replaceState(null, "", url); return null; }
+    return nativeOpen.call(window, url, target);
+  };
+
+  function open() {
+    card("Connecting");
+    var at = new URL("terminal/ws", location.href);
+    at.protocol = at.protocol === "https:" ? "wss:" : "ws:";
+    at.hash = ""; at.search = "";
+    $("terminal").dataset.sessionWebsocketUrl = at.href;
+    $("terminal").dataset.fontSize = new URLSearchParams(location.search).get("fontsize") || (touch ? 13 : 15);
+    document.fonts.load('15px "Roboto Mono"').catch(function () {}).then(function () {
+      var s = document.createElement("script");
+      s.src = "terminal/static/js/textual.js";
+      s.onload = function () { window.onload(); };  // it starts from window.onload, which has already passed
+      s.onerror = waitForServer;
+      document.head.appendChild(s);
+    });
+  }
+
+  // -- focus and touch: swipes scroll, taps click, and the phone's keyboard opens only when asked for --
+  function send(keys) { if (socket && socket.readyState === 1) socket.send(JSON.stringify(["stdin", keys])); }
+  function textarea() { return $("terminal").querySelector("textarea"); }
+  function keyboard(on) {
+    var t = textarea();
+    if (!t) return;
+    if (!touch) return t.focus();
+    t.blur();
+    t.setAttribute("inputmode", on ? "text" : "none");
+    if (on) t.focus();
+  }
+  $("keys").addEventListener("click", function (e) {
+    var b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.send) send(b.dataset.send);
+    keyboard("type" in b.dataset && textarea().getAttribute("inputmode") !== "text");
+  });
+  $("terminal").addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === "Escape") setTimeout(keyboard, 0); }, true);
+
+  var y = null;
+  $("terminal").addEventListener("touchstart", function (e) { y = e.touches.length === 1 ? e.touches[0].clientY : null; }, { passive: true });
+  $("terminal").addEventListener("touchmove", function (e) {
+    if (y === null) return;
+    e.preventDefault();
+    var t = e.touches[0], step = 24, screen = $("terminal").querySelector(".xterm-screen");
+    while (screen && Math.abs(t.clientY - y) >= step) {
+      var down = t.clientY < y;
+      y += down ? -step : step;
+      screen.dispatchEvent(new WheelEvent("wheel", { deltaY: down ? 1 : -1, deltaMode: 1, clientX: t.clientX, clientY: t.clientY, bubbles: true, cancelable: true }));
+    }
+  }, { passive: false });
+
+  // A phone's keyboard shrinks what is visible without resizing the window.
+  if (window.visualViewport) visualViewport.addEventListener("resize", function () {
+    $("app").style.height = visualViewport.height + "px";
+    if (window.onresize) window.onresize();
+  });
+
+  begin();
+})();
+</script>
+</body>
+</html>

@@ -13,7 +13,7 @@ Dispatch's work is tracked in Relay's milestones for [phase 3](https://github.co
 | `rule` triggers with dedupe keys, open and close patterns | Built, tested, including over a real NATS |
 | SLAs and escalation sweep | Built, tested |
 | Outbox: events in the same transaction, published in order | Built, tested |
-| HTTP API, MCP server, CLI (`serve`, `mcp`, `demo`, `check`), console | Built; console is a read-only first cut |
+| HTTP API, MCP server, CLI (`serve`, `mcp`, `demo`, `check`), console | Built, tested; the console is a terminal one, also in the browser |
 | SQLite and Postgres storage | SQLite tested; Postgres written against the same SQL, not yet run in CI |
 | BPMN process type | Not started |
 | Running at the houses | Deploy files in `deploy/`, checked end to end against Relay's hub config; not yet started on the NUC |
@@ -29,8 +29,9 @@ Dispatch's work is tracked in Relay's milestones for [phase 3](https://github.co
 3. **A BPMN process type** ([relay#16](https://github.com/areed145/relay/issues/16)): person, agent and automated
    steps, exclusive gateways, timers, messages and called processes; drafts, checks and publishing. Port Fuzer's
    engine tests as the acceptance suite.
-4. **The console** ([relay#17](https://github.com/areed145/relay/issues/17)): claim, complete with a form, hand off,
-   and a case page with its history, in the house style.
+4. **The web page** ([relay#17](https://github.com/areed145/relay/issues/17)): what the
+   [terminal console](../reference/console.md) already does (claim, complete with a form, hand off, a case with its history), in
+   the house style.
 5. **Approvals as tasks** ([relay#23](https://github.com/areed145/relay/issues/23)): a pending Helm command becomes
    a task for the right role.
 6. **Fuzer onto Dispatch** ([relay#18](https://github.com/areed145/relay/issues/18), phase 4): Fuzer's Work pages
