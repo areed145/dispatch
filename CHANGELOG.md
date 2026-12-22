@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `quiet: true` on a page rule, for something to know and not to answer, such as a door that opened: one page without a
+  sound and without a case, to the first level only, and none when it is more than 10 minutes old (#47).
 - A site is set up over the API, without a restart (areed145/relay#115). `PUT /api/setups/{site}` takes its processes,
   triggers, roles, rotas and paging in the config file's own shape and replaces what it had; the same one again changes
   nothing, `dry_run` only checks, and `warnings` say what would reach nobody. A shift can name its own `timezone`, so

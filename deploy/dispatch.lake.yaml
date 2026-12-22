@@ -36,6 +36,29 @@ paging:
       title: "Not approved in time: {data[action]}"
       message: "For {title}"
       mark: "{data[action]} was not approved in time ({time})"
+    # Things to know that need no answer: one page each, without a sound. Both sides of a change are matched, so a
+    # sensor that drops out and comes back says nothing.
+    - name: door-opened
+      match: ha.*.state.changed
+      when: {data.component: [door, garage_door], data.old_state.state: ["off", closed], data.new_state.state: ["on", open]}
+      to: on-call
+      quiet: true
+      title: "{data[new_state][attributes][friendly_name]} opened"
+      message: "At {site}, {time}"
+    - name: door-closed
+      match: ha.*.state.changed
+      when: {data.component: [door, garage_door], data.old_state.state: ["on", open], data.new_state.state: ["off", closed]}
+      to: on-call
+      quiet: true
+      title: "{data[new_state][attributes][friendly_name]} closed"
+      message: "At {site}, {time}"
+    - name: cold-night
+      match: sigint.*.alert.opened
+      when: {data.record: cold-night}
+      to: on-call
+      quiet: true
+      title: "Cold outside at {site}"
+      message: "{data[summary]}"
 
 processes:
   # Release 1: an alarm is triaged by whoever is on call (paged through the notify bridge), then responded to by

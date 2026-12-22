@@ -28,6 +28,16 @@ every role: the people, why (`override`, `rota` or `role`), until when, and who 
 Dispatch looks up who holds the role as each page goes out, so a page at 05:59 and its next level at 06:04 reach two
 shifts. If nobody at all holds the roles left, it says so with `work.page.unrouted`.
 
+## Quiet pages
+
+Some things are worth knowing and need no answer, such as a door that opened. A rule with `quiet: true` sends one page
+for each, without a sound, to whoever is first on call. It opens no case, climbs no levels, and a tap opens Conn's home
+page. Old news isn't sent: after a restart or a lost link, whatever happened more than 10 minutes ago is dropped.
+
+Match both sides of a change (`data.old_state.state` and `data.new_state.state`), so a sensor that drops out and comes
+back, or only updates its battery, says nothing. A door left open is a different thing: that is Sigint's to judge, and
+a case.
+
 ## One page per case
 
 - **Knock-ons** that join a case don't page. They update the page its root sent, without a sound: *with 24 knock-on

@@ -142,6 +142,13 @@ paging:
       title: "Not approved in time: {data[action]}"
       message: "For {title}"
       mark: "{data[action]} was not approved in time ({time})"
+    - name: door-opened
+      match: ha.*.state.changed
+      when: {data.component: door, data.old_state.state: "off", data.new_state.state: "on"}
+      to: on-call
+      quiet: true
+      title: "{data[new_state][attributes][friendly_name]} opened"
+      message: "At {site}, {time}"
 ```
 
 | Key | Means |
@@ -157,5 +164,6 @@ paging:
 | `events[].ref` | What makes two messages the same page (default: the message's id) |
 | `events[].answered_by` | Events with the same `ref` that end it. They must be in `match`'s domain, so both are read in order |
 | `events[].to` | A role, paged through that queue's levels. Left out: whoever has the open step of the case with the event's correlation |
+| `events[].quiet` | `true` for something to know and not to answer: one page to the first level, without a sound, and no more levels. One about something more than 10 minutes ago isn't sent. Needs `to`; takes no `answered_by` or `mark` |
 | `events[].about` | `case` or `command`: what a tap opens |
 | `events[].title`, `message`, `mark` | Templates with `{site}`, `{kind}`, `{time}`, `{title}` (the case's) and `{data[...]}`. `mark` is put on the open step |
