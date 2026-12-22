@@ -41,13 +41,14 @@ agent) and may have an **assignee**.
 | `done` | Finished with a result |
 | `cancelled` | Its case closed before it was done |
 
-Claim, release, hand off (to exactly one of a person, a queue or an agent) and complete. A task with a **form** (a
+Claim, release, hand off (to exactly one of a person, a queue or an agent) and complete. A person has to accept what is
+handed to them; see [Handover](handover.md). A task with a **form** (a
 JSON Schema) accepts only a result that fits it.
 
 ## My work
 
 `GET /work?for=<person>` lists what waits on someone: tasks assigned to them, then unclaimed tasks in their roles'
-queues. Escalated tasks come first, then by priority, then by due time. Roles come from `roles` in the config until
+queues, and steps [offered](handover.md) to them. Escalated tasks come first, then by priority, then by due time. Roles come from `roles` in the config until
 the shared sign-in supplies them, and a role with a rota belongs to [whoever is on call](paging.md); `roles=` on the
 request overrides both.
 

@@ -23,6 +23,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Handovers (areed145/relay#50): a person offers their open cases, steps and waiting Helm commands with a written note,
+  and nothing moves until the next person accepts. `/handovers`, the `draft_handover` and `list_handovers` MCP tools,
+  `work.handover.*` events, and the `handover` and `helm` config sections.
 - Dispatch knows who is calling. `http.callers` gives each agent and service its own token, and `sign_in` accepts a
   person's OpenID Connect sign-in, such as Pocket ID's, with roles from their groups. A verified caller can't act as
   anyone else, `GET /work` and `GET /api/me` answer for whoever is asking, and only a person may triage or change the
@@ -55,6 +58,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A step handed to a person is offered to them, and stays with whoever has it until they accept by claiming it
+  (areed145/relay#51). Both see it in their work, and an unanswered offer escalates after `handover.accept_within`.
+  `POST /tasks/{id}/handoff` takes a `note`, and returns the task with its `offer`.
 - The scope page names Pocket ID as the shared sign-in at home, not Authentik or Keycloak (relay#35).
 - Older stores gain the `triage` and `accepted` columns on start.
 

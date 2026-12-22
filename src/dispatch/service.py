@@ -19,6 +19,9 @@ from relay import Envelope, new_id
 from .bus import Bus, Outbox, caused_by
 from .config import Config
 from .db import Database, dumps, iso, loads, now, parse_time
+from .errors import WorkError
+from .handover import Handovers, HandoverState
+from .helm import Helm
 from .lattice import Lattice
 from .models import ActorKind, Case, CaseState, Priority, Step, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
@@ -139,10 +142,6 @@ def _aware(t: datetime) -> datetime:
     return t
 
 
-class WorkError(ValueError):
-    """A request that can't be done as asked: a claimed task, a closed case, a form that doesn't fit."""
-
-
 def _case(r: dict[str, Any]) -> Case:
     return Case(
         id=r["id"],
@@ -194,6 +193,8 @@ class DispatchService:
         migrate(db)
         self.outbox = Outbox(db, bus, domain="work")
         self.lattice = Lattice(cfg.lattice)
+        self.helm = Helm(cfg.helm)
+        self.handovers = Handovers(self, cfg.handover)
         self.processes = Processes(cfg.processes)
         self.triggers: list[Trigger] = [build(t) for t in cfg.triggers]
         self.paging = Paging(self, cfg.paging) if cfg.paging else None
@@ -270,6 +271,7 @@ class DispatchService:
             await asyncio.sleep(every)
             try:
                 self.sweep()
+                await self.handovers.move_commands()
             except Exception:
                 log.exception("SLA sweep failed")
 
@@ -281,6 +283,7 @@ class DispatchService:
                 await t
         await self.outbox.stop()
         await self.lattice.close()
+        await self.helm.close()
         await self.bus.close()
 
     def info(self) -> dict[str, Any]:
@@ -304,12 +307,19 @@ class DispatchService:
         r = self.db.one("SELECT * FROM dispatch_tasks WHERE id = ?", (task_id,))
         if r is None:
             raise LookupError(f"no task {task_id!r}")
-        return _task(r)
+        return self._with_offers([_task(r)])[0]
+
+    def _with_offers(self, tasks: list[Task]) -> list[Task]:
+        """The same tasks, each saying who it is offered to while they haven't answered."""
+        offers = self.handovers.offers() if tasks else {}
+        for t in tasks:
+            t.offer = offers.get(t.id)
+        return tasks
 
     def case_detail(self, case_id: str) -> dict[str, Any]:
         c = self.case(case_id)
         rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (c.id,))
-        tasks = [_task(r) for r in rows]
+        tasks = self._with_offers([_task(r) for r in rows])
         return c.model_dump(mode="json") | {
             "tasks": [t.model_dump(mode="json") for t in tasks],
             "alerts": self.alerts_of(c),
@@ -382,6 +392,17 @@ class DispatchService:
         held = [r for r in (self.cfg.roles.get(person, []) if given is None else given) if r not in timed]
         return held + sorted(r for r in timed if person in holders(r, t, self.cfg.on_call, self.cfg.roles, overrides)[0])
 
+    def roles(self) -> list[str]:
+        """Every role someone can hold here."""
+        return sorted({*self.cfg.on_call.rotas, *(r for rs in self.cfg.roles.values() for r in rs)})
+
+    def rota_roles(self, person: str) -> list[str]:
+        """The roles someone holds at one time or another: in the config, on a rota, or put on for now."""
+        on = [r for r, shifts in self.cfg.on_call.rotas.items() if any(person in s.people for s in shifts)]
+        return list(
+            dict.fromkeys([*self.cfg.roles.get(person, []), *on, *(o.role for o in self.overrides() if o.person == person)])
+        )
+
     # -- on call ---------------------------------------------------------------------------------------------
     def overrides(self, at: datetime | None = None) -> list[Override]:
         """The overrides that haven't ended now (or by ``at``), soonest first."""
@@ -398,22 +419,20 @@ class DispatchService:
         roles = {*self.cfg.on_call.rotas, *(o.role for o in self.overrides(at)), *held}
         return [self.on_call(r, at) for r in sorted(roles)]
 
-    async def override(
-        self, role: str, person: str, by: str, *, ends: datetime, starts: datetime | None = None
-    ) -> Override:
+    async def override(self, role: str, person: str, by: str, *, ends: datetime, starts: datetime | None = None) -> Override:
         """Put someone on call for a role until ``ends``, in place of whoever its rota says. Pages and the role's
         queue go to them from ``starts`` (now, unless given)."""
-        known = {*self.cfg.on_call.rotas, *(r for rs in self.cfg.roles.values() for r in rs)}
-        if role not in known:
-            raise LookupError(f"no role {role!r} (have: {', '.join(sorted(known))})")
+        if role not in (known := self.roles()):
+            raise LookupError(f"no role {role!r} (have: {', '.join(known)})")
         if ActorKind.of(person) is not ActorKind.PERSON or ActorKind.of(by) is not ActorKind.PERSON:
             raise WorkError("who is on call is a person's to decide, and a person is who is on call")
         people = {*self.cfg.roles, *(p for shifts in self.cfg.on_call.rotas.values() for s in shifts for p in s.people)}
         if person not in people:  # a misspelled name would send every page to nobody
             raise LookupError(f"no person {person!r} in roles or a rota (have: {', '.join(sorted(people))})")
         t = now()
-        o = Override(id=f"override_{new_id()}", role=role, person=person, starts=_aware(starts) if starts else t,
-                     ends=_aware(ends), by=by)
+        o = Override(
+            id=f"override_{new_id()}", role=role, person=person, starts=_aware(starts) if starts else t, ends=_aware(ends), by=by
+        )
         if o.ends <= max(o.starts, t):
             raise WorkError("an override ends after it starts, and in the future")
         with self.db.transaction():
@@ -435,12 +454,14 @@ class DispatchService:
                 raise LookupError(f"no override {override_id!r}")
             o = Override.model_validate(r)
             self.db.execute("DELETE FROM dispatch_overrides WHERE id = ?", (override_id,))
-            self.outbox.record("rota.restored", o.role, {"override_id": o.id, "role": o.role, "person": o.person, "by": by},
-                               actor=by)
+            self.outbox.record(
+                "rota.restored", o.role, {"override_id": o.id, "role": o.role, "person": o.person, "by": by}, actor=by
+            )
         return o
 
     def work_for(self, person: str, roles: list[str] | None = None) -> list[Task]:
-        """What's waiting on someone: their own tasks, then unclaimed tasks in their roles' queues.
+        """What's waiting on someone: their own tasks, unclaimed tasks in their roles' queues, and steps handed to them
+        that they haven't accepted yet (``offer`` says by whom; claiming one accepts it).
 
         Escalated first, then by priority, then by due date. An agent is a person named ``agent:<name>``.
         """
@@ -452,7 +473,10 @@ class DispatchService:
             f"OR (assignee IS NULL AND state = 'ready' AND queue IN ({marks}))",
             (person, *queues),
         )
-        tasks = [_task(r) for r in rows]
+        tasks = self._with_offers([_task(r) for r in rows])
+        have = {t.id for t in tasks}
+        steps = [h.task_id for h in self.handovers.find(person, HandoverState.OFFERED, roles=[]) if h.person == person]
+        tasks += [t for i in steps if i and i not in have and (t := self.task(i)).open]
         far = datetime.max.replace(tzinfo=now().tzinfo)
         return sorted(tasks, key=lambda t: (not t.escalated, t.priority.rank, t.due or far, t.created))
 
@@ -646,9 +670,7 @@ class DispatchService:
 
     def _grouped_case(self, key: str) -> Case | None:
         """The open case the alert on ``key`` was grouped into."""
-        rows = self.db.query(
-            "SELECT case_id FROM dispatch_alerts WHERE key = ? AND joined = 'grouped' ORDER BY at DESC", (key,)
-        )
+        rows = self.db.query("SELECT case_id FROM dispatch_alerts WHERE key = ? AND joined = 'grouped' ORDER BY at DESC", (key,))
         return next((c for r in rows if (c := self.case(r["case_id"])).state is CaseState.OPEN), None)
 
     def _group(self, case: Case, key: str, member: str, priority: Priority, start: dict[str, Any], actor: str) -> None:
@@ -842,6 +864,9 @@ class DispatchService:
     async def claim(self, task_id: str, person: str) -> Task:
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
+            if offer := self.handovers.step_offered_to(task_id, person):
+                self.handovers.take(offer, person)  # it was handed to them: claiming it accepts it
+                return self.task(task_id)
             if task.state is TaskState.CLAIMED and task.assignee != person:
                 raise WorkError(f"task {task_id} is claimed by {task.assignee}")
             self.db.execute(
@@ -866,23 +891,39 @@ class DispatchService:
         self.page()
         return self.task(task_id)
 
+    def handed_off(self, task: Task, by: str, **data: Any) -> None:
+        """A task went to someone else: say so on its case, and stop paging about it."""
+        self._event("handed_off", task, self.case(task.case_id), by, **data)
+        self._answered(task, by)
+
     async def handoff(
-        self, task_id: str, by: str, *, person: str | None = None, queue: str | None = None, agent: str | None = None
+        self,
+        task_id: str,
+        by: str,
+        *,
+        person: str | None = None,
+        queue: str | None = None,
+        agent: str | None = None,
+        note: str = "",
     ) -> Task:
-        """Give a task to a person, a role's queue or an agent (exactly one)."""
+        """Give a task to a role's queue or an agent, at once, or offer it to a person (exactly one).
+
+        A person has to accept it: until they do, whoever has it keeps it, and ``offer`` says who it is offered to."""
         if sum(x is not None for x in (person, queue, agent)) != 1:
             raise WorkError("hand off to exactly one of person, queue or agent")
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
-            new_queue = queue or (f"agent:{agent}" if agent else task.queue)
-            self.db.execute(
-                "UPDATE dispatch_tasks SET state = 'ready', assignee = ?, queue = ?, updated = ? WHERE id = ?",
-                (person, new_queue, iso(now()), task_id),
-            )
-            self._event("handed_off", task, case, by, to_person=person, to_queue=new_queue)
-            self._answered(task, by)
-            if self.paging:
-                self.paging.waiting(self.task(task_id), case)
+            if person is not None:
+                self.handovers.offer_step(task, by, person, note)
+            else:
+                new_queue = queue or f"agent:{agent}"
+                self.db.execute(
+                    "UPDATE dispatch_tasks SET state = 'ready', assignee = NULL, queue = ?, updated = ? WHERE id = ?",
+                    (new_queue, iso(now()), task_id),
+                )
+                self.handed_off(task, by, to_person=None, to_queue=new_queue, **({"summary": note} if note else {}))
+                if self.paging:
+                    self.paging.waiting(self.task(task_id), case)
         self.page()
         return self.task(task_id)
 
@@ -1165,6 +1206,7 @@ class DispatchService:
                 if self.paging:
                     self.paging.overdue(late, case)
                 done.append(task.id)
-        if done:
+            late_offers = self.handovers.sweep(at)
+        if done or late_offers:
             self.page(at)
         return done

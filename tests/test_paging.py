@@ -266,6 +266,7 @@ async def test_an_expired_command_reaches_whoever_has_the_step_and_marks_it() ->
     await s.accept(case.id, "adam")
     step = s.case_detail(case.id)["tasks"][1]
     await s.handoff(step["id"], "adam", person="kate")
+    await s.claim(step["id"], "kate")
     await deliver(s, command("requested", case.correlation), command("expired", case.correlation, state="expired"))
     p = pages(s)[-1]
     assert p["to"] == ["kate"] and p["title"] == "Not approved in time: boiler.reset" and p["message"] == "Glide slope"

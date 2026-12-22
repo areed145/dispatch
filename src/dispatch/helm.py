@@ -1,0 +1,84 @@
+"""Commands that wait on someone, asked of Helm, and moved to whoever accepts their handover.
+
+Helm owns commands. Dispatch asks which ones wait on the person who is leaving, and asks Helm to give them to the person
+who accepted. Helm decides, and keeps who asked for each one: a handover never lets anyone approve their own command.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from pydantic import Field, field_validator
+
+from .settings import Model, env
+
+
+class HelmLink(Model):
+    """Where Helm is. Without a url, a handover holds no commands."""
+
+    url: str | None = None
+    token: str | None = Field(None, description="Dispatch's own token there, normally ${ENV_VAR}")
+    name: str = Field("service:dispatch", description="What Helm calls Dispatch: the name of its caller there")
+    timeout: float = 5.0
+
+    @field_validator("token")
+    @classmethod
+    def _token(cls, v: str | None) -> str | None:
+        return env(v) or None
+
+
+class HelmRefused(ValueError):
+    """Helm understood and won't: the command is over, or isn't that person's any more."""
+
+
+class HelmDown(RuntimeError):
+    """Helm didn't answer, or didn't let Dispatch in. Worth asking again."""
+
+
+# What Helm answers when it won't do it, whoever asks again. A 401 or a 5xx may be put right.
+REFUSALS = {400, 403, 404, 409, 422}
+
+
+class Helm:
+    def __init__(self, link: HelmLink, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self.link = link
+        self.transport = transport
+        self._http: httpx.AsyncClient | None = None
+
+    @property
+    def configured(self) -> bool:
+        return self.link.url is not None
+
+    async def _call(self, method: str, path: str, **kw: Any) -> Any:
+        if self._http is None:
+            headers = {"Authorization": f"Bearer {self.link.token}"} if self.link.token else {}
+            self._http = httpx.AsyncClient(
+                base_url=(self.link.url or "").rstrip("/"), headers=headers, timeout=self.link.timeout, transport=self.transport
+            )
+        try:
+            r = await self._http.request(method, path, **kw)
+            body = r.json()
+        except (httpx.HTTPError, ValueError) as e:
+            raise HelmDown(f"Helm did not answer ({type(e).__name__})") from e
+        if r.status_code in REFUSALS:
+            raise HelmRefused(str(body.get("detail") if isinstance(body, dict) else body))
+        if r.status_code >= 400:
+            raise HelmDown(f"Helm answered {r.status_code}")
+        return body
+
+    async def waiting_on(self, person: str) -> list[dict[str, Any]]:
+        """The commands still waiting for approval that are this person's to follow."""
+        if not self.configured:
+            return []
+        return list(await self._call("GET", "/commands", params={"state": "pending", "owner": person, "limit": 1000}))
+
+    async def reassign(self, command_id: str, *, to: str, owner: str, handover_id: str) -> None:
+        """Give a waiting command to ``to``, if it is still ``owner``'s."""
+        body = {"by": self.link.name, "to": to, "from": owner, "handover_id": handover_id}
+        await self._call("POST", f"/commands/{quote(command_id, safe='')}/reassign", json=body)
+
+    async def close(self) -> None:
+        if self._http is not None:
+            await self._http.aclose()

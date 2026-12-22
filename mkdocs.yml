@@ -100,6 +100,7 @@ nav:
       - Cases and tasks: explanation/cases.md
       - Processes: explanation/processes.md
       - Triggers: explanation/triggers.md
+      - Handover: explanation/handover.md
       - On call and paging: explanation/paging.md
   - Project:
       - project/index.md

@@ -287,6 +287,21 @@ class Paging:
             (iso(now() + self.batch), case.id),
         )
 
+    def tell(
+        self,
+        ref: str,
+        about: str,
+        title: str,
+        message: str,
+        *,
+        person: str | None,
+        queue: str | None,
+        data: dict[str, Any],
+    ) -> None:
+        """Something of Dispatch's own that a person, or whoever holds a role, has to hear about."""
+        data = data | {"site": self.svc.cfg.site}
+        self._add(ref, "event", case=None, person=person, queue=queue, about=about, title=title, message=message, data=data)
+
     # -- what ends one -----------------------------------------------------------------------------------------
     def answer(self, ref: str, by: str, state: str = "answered") -> None:
         """Someone took it: no more levels."""

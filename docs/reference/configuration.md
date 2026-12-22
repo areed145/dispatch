@@ -94,6 +94,17 @@ on_call:
 
 Everyone whose shift covers the moment is on. `dispatch check` prints who that is now.
 
+## Handover
+
+| Key | Means |
+|---|---|
+| `handover.accept_within` | How long an offered [handover](../explanation/handover.md) may wait before it is escalated (15m) |
+| `handover.escalate_to` | The role paged then, besides the person who offered it |
+| `helm.url` | Helm's address, so a handover holds the commands waiting on someone. Without it, it holds none |
+| `helm.token` | Dispatch's own token there, normally `${ENV_VAR}` |
+| `helm.name` | What Helm calls Dispatch (`service:dispatch`): the name of the caller that token belongs to |
+| `helm.timeout` | Seconds to wait for Helm (5) |
+
 ## Paging
 
 ```yaml

@@ -7,6 +7,8 @@ from typing import Any
 
 from pydantic import Field, field_validator
 
+from .handover import HandoverConfig
+from .helm import HelmLink
 from .lattice import LatticeLink
 from .oncall import OnCallConfig
 from .paging import PagingConfig
@@ -47,6 +49,10 @@ class Config(NodeConfig):
     default_queue: str = "default"
     sla: SlaConfig = Field(default_factory=SlaConfig)
     lattice: LatticeLink = Field(default_factory=LatticeLink)
+    # how long an offered handover may wait, and who hears when it waited too long
+    handover: HandoverConfig = Field(default_factory=HandoverConfig)
+    # where the commands that wait on someone are; without it a handover holds none
+    helm: HelmLink = Field(default_factory=HelmLink)
 
 
 def load_config(path: str | Path | None = None, **overrides: Any) -> Config:

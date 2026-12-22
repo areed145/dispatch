@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .handover import HandoverState
 from .models import ActorKind, CaseState, Priority
 from .service import DispatchService
 from .signin import Door, May
@@ -102,6 +103,18 @@ def build_server(svc: DispatchService) -> Any:
     def who_is_on_call(role: str | None = None) -> list[dict[str, Any]]:
         """Who holds each role now, or one role: the people, why, until when, and who is next."""
         return [o.model_dump(mode="json") for o in ([svc.on_call(role)] if role else svc.rota())]
+
+    @mcp.tool
+    async def draft_handover(person: str) -> dict[str, Any]:
+        """What a person would hand over now: their open cases, steps and waiting commands, a first note, and who is on
+        next. Changes nothing; offering and accepting a handover is for people."""
+        return await svc.handovers.draft(person)
+
+    @mcp.tool
+    def list_handovers(person: str | None = None, open_only: bool = True) -> list[dict[str, Any]]:
+        """Handovers with their notes, newest first: all, or those a person offered, was offered or accepted."""
+        state = HandoverState.OFFERED if open_only else None
+        return [h.model_dump(mode="json") for h in svc.handovers.find(person, state)]
 
     @mcp.tool
     def triage_queue() -> list[dict[str, Any]]:
