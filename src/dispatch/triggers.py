@@ -15,6 +15,7 @@ Every rule lives in configuration; nothing about Sigint, Lattice or Home Assista
         triage: true                          # the case starts in triage: accept, decline or merge
         feedback: data.alert_id               # the source's own id for what started it, sent back with the triage
         member: data.alert_id                 # names one alert across its open and close (default: feedback)
+        record: data.record                   # names the alarm, for a rule on who hears of it (dispatch.recipients)
         hold: 15m                             # how long a close that arrives before its open waits for it
         sla_from:                             # the alarm's own time to respond sets the steps' time limit
           field: data.respond_within_s        # seconds, on the event that opens the case
@@ -54,6 +55,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from relay import Envelope
 from relay.subjects import check_pattern
 
+from .db import now
 from .models import Priority
 from .plugins import load
 from .settings import parse_duration
@@ -129,6 +131,7 @@ class RuleConfig(BaseModel):
     feedback: str | None = None
     member: str | None = None
     hold: str = "15m"
+    record: str = "data.record"
     sla_from: SlaFrom | None = None
     group_by: str | None = None
     window: str = "4h"
@@ -248,7 +251,14 @@ class RuleTrigger:
 
         subject = str(env.subject)
         if matches(self.cfg.open, subject):
-            if not self.wanted(env):
+            told = svc.recipient_for(self.name, lookup(env, self.cfg.record))  # a person said who hears about this one
+            if told is None and not self.wanted(env):
+                return
+            if told is not None and (why := svc.unheard_rule(told.rule, at=now())):  # not any more, or not at this hour
+                log.warning("nobody hears of %r by its recipient rule, so it goes where %s says: %s", told.alarm, self.name, why)
+                told = None
+            if told is not None and told.rule.quiet:
+                svc.tell_quietly(told, self.title(env), env)
                 return
             data = env.data if isinstance(env.data, dict) else {"value": env.data}
             key = self.key(env, env.kind)
@@ -281,6 +291,7 @@ class RuleTrigger:
                 source=self.source(env),
                 group=group,
                 impact=impact,
+                to=told.rule.to if told else None,
             )
         elif self.cfg.close and matches(self.cfg.close, subject):
             key = self.key(env, self._open_kind())

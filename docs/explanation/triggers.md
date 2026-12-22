@@ -102,3 +102,37 @@ triage, on its own SLA by leaving it out of `steps`.
 | `lattice.*.review.added` | Settle a suggested match, closed when the review item is decided |
 | A Home Assistant event, such as a door open for two hours | Check the door |
 | A request from a person or an agent | Any process, through `POST /cases` or the MCP server |
+
+## Who hears about one alarm
+
+A trigger treats every alarm the same way: its process says whose queue a case goes to. A person who makes one alarm on a
+screen wants to say who hears about that one, without editing the site's setup. A recipient rule does that:
+
+```bash
+curl -X PUT http://dispatch:8093/api/recipients/front-door-open -H "Authorization: Bearer $DISPATCH_TOKEN" \
+  -H "Content-Type: application/json" -d '{"trigger": "sigint-alarms", "to": "owner"}'
+```
+
+The path names the alarm by its record in Sigint, which the trigger finds in `data.record` (set `record` on the trigger if
+yours is elsewhere).
+
+- **It belongs to a trigger, so there is one case.** The trigger still opens the case, joins a knock-on to its root and
+  clears it. A second trigger for the same alarm would open a second case.
+- **Only the first step that people do moves**, to the queue of the role in `to`. Whoever holds that role is paged, by its escalation if it
+  has one. The later steps go where the process says.
+- **`quiet: true` opens no case.** Whoever holds the role gets one page without a sound. Like every quiet page, it isn't sent
+  when it is more than 10 minutes old, such as after an outage.
+- **A rule wins over the trigger's `when`.** An alert the trigger leaves out is heard when it has a rule.
+- **A rule nobody would hear is refused**, such as one to a role that nobody holds. If a later setup takes the role away, the
+  setup's `warnings` and `/healthz` say so, and the alarm opens a case where the process says. The same goes for an hour
+  when nobody is on call for the role. As for every page, the config says who holds a role, not who signs in with it.
+- **A knock-on is told with its root.** An alarm that joins its root's case adds to that case, and its own rule isn't used
+  unless the root turns out to be a false alarm.
+- **A change names the version it changes** (`?version=2`), and is refused when someone changed it first.
+- **Rules are kept beside the setups.** Sending a site's setup again leaves them. So does taking the alarm away in Sigint:
+  take its rule away too, or the next alarm with that id goes to the same people.
+
+Give the trigger `key: [data.alert_id]`. With the default key, a second alarm about the same thing is counted on the case that
+is open, and its rule's role isn't told.
+
+A page rule of a setup or the config file that matches the same event still sends its own page.

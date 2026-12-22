@@ -7,6 +7,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `PUT /api/recipients/{alarm}` says who hears about one alarm, without sending the site's setup (areed145/relay#199). The
+  rule belongs to a trigger, so the alarm still opens one case; its first step goes to another role's queue, or with
+  `quiet` there is one page without a sound and no case. A change names the version it changes and is refused when someone
+  else changed it first. New events `work.recipient.changed` and `work.recipient.removed`.
 - `quiet: true` on a page rule, for something to know and not to answer, such as a door that opened: one page without a
   sound and without a case, to the first level only, and none when it is more than 10 minutes old (#47).
 - `0` in the terminal console goes to another piece's, in the same browser tab, once `OPS_OS_LINKS` says where the pieces are

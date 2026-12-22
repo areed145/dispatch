@@ -38,6 +38,7 @@ is stored once and causation can name it.
 | `work.handover.escalated` | Nobody answered it in time |
 | `work.rota.overridden`, `.restored` | Someone was put on call for a while, or taken off again |
 | `work.setup.changed`, `.removed` | What a [site adds](../how-to/set-up-a-site.md) to this node was changed or taken away: the `site`, who did it (`by`) and the names of its processes, triggers and the rest |
+| `work.recipient.changed`, `.removed` | A person said [who hears about one alarm](../explanation/triggers.md#who-hears-about-one-alarm), or took that back: the `alarm`, the rule's `trigger`, the role it goes `to`, whether it is `quiet`, and who did it (`by`) |
 
 Schemas for all of them are in `src/dispatch/kinds/work.yaml`; register them at the hub. Dispatch checks each event
 against that file, which ships with it, before sending.

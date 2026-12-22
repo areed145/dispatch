@@ -26,11 +26,12 @@ from .helm import Helm
 from .lattice import Lattice
 from .models import ActorKind, Case, CaseState, Priority, Step, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
-from .paging import Paging
+from .paging import NEWS, Level, PageRule, Paging
 from .processes import NextSteps, Processes
+from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
 from .settings import TOKEN, parse_duration
 from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warnings
-from .triggers import Group, Trigger, covering
+from .triggers import Group, RuleTrigger, Trigger, covering
 
 log = logging.getLogger("dispatch.service")
 
@@ -115,6 +116,8 @@ GROUP = "_group"
 IMPACT = "_impact"
 # The alarm's time to respond, when its trigger takes it: within_s, the time it is due by, and the steps it times.
 RESPOND = "_respond"
+# The role a recipient rule sends the first step to, whoever the process names.
+TO = "_to"
 
 # Columns added after the first release, for stores made before them.
 ADDED_COLUMNS = [
@@ -214,6 +217,7 @@ class DispatchService:
         self.helm = Helm(cfg.helm)
         self.handovers = Handovers(self, cfg.handover)
         self.setups = SetupStore(db)
+        self.recipients = RecipientStore(db)
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
         self._heard: dict[str, str] = {}  # the consumers running now, and the pattern each reads
@@ -379,7 +383,7 @@ class DispatchService:
             body = loads(dumps(setup.stored()))
             changed = body != next((r["body"] for r in rows if r["site"] == site), None)
             plan = Plan(site=site, changed=changed, names=setup.names())
-            plan.warnings = warnings(run, setup, lambda role: self._held(run.cfg, role))
+            plan.warnings = warnings(run, setup, lambda role: self._held(run.cfg, role)) + self._lost_rules(run)
             if dry_run:
                 return plan
             if changed:
@@ -407,6 +411,99 @@ class DispatchService:
             self.left_out = left
             await self._put_to_work(run)
             return gone
+
+    # -- who hears about one alarm ---------------------------------------------------------------------------
+    def recipient(self, alarm: str) -> StoredRecipient:
+        for r in self.recipients.all():
+            if r.alarm == alarm:
+                return r
+        raise LookupError(f"no recipient rule for {alarm!r}")
+
+    def recipient_for(self, trigger: str, alarm: Any) -> StoredRecipient | None:
+        """What a person said about an alarm that a trigger hears."""
+        return next((r for r in self.recipients.all() if (r.rule.trigger, r.alarm) == (trigger, alarm)), None)
+
+    def unheard_rule(self, rule: RecipientRule, run: Running | None = None, *, at: datetime | None = None) -> str | None:
+        """Why nobody would hear by a rule, or None when someone would: ever, or at the time ``at``. Pages go to who the
+        config says holds a role, so one that people hold only by signing in pages nobody."""
+        cfg, triggers = (run.cfg, run.triggers) if run else (self.cfg, self.triggers)
+        if not isinstance(next((t for t in triggers if t.name == rule.trigger), None), RuleTrigger):
+            return f"there is no trigger {rule.trigger!r} that opens cases by a rule"
+        if cfg.paging is None:
+            return "this node pages nobody: give its config file a paging section first" if rule.quiet else None
+        levels = cfg.paging.escalation.get(rule.to) or [Level(to=rule.to)]
+        if rule.quiet:
+            levels = levels[:1]  # it isn't an escalation: only the first is told
+            if parse_duration(levels[0].after) >= NEWS:
+                return f"{rule.to!r} is first paged after {levels[0].after}, and a quiet page isn't sent that late"
+        if not any(self.on_call(x.to, at).people if at else self._held(cfg, x.to) for x in levels):
+            return f"nobody {'now ' if at else ''}holds {' or '.join(dict.fromkeys(repr(x.to) for x in levels))}"
+        return None
+
+    def _lost_rules(self, run: Running | None = None) -> list[str]:
+        """The rules that reach nobody now, and why: their alarms go where the trigger's process says."""
+        whys = [(r.alarm, self.unheard_rule(r.rule, run)) for r in self.recipients.all()]
+        return [f"nobody hears of {alarm!r} by its recipient rule: {why}" for alarm, why in whys if why]
+
+    async def set_recipient(
+        self, alarm: str, rule: RecipientRule, by: str, *, version: int | None = None, dry_run: bool = False
+    ) -> RecipientPlan:
+        """Say who hears about an alarm: a new rule, or a change to ``version`` of it. The same one again changes nothing.
+        ``dry_run`` only checks it."""
+        if not TOKEN.match(alarm):
+            raise ValueError(f"alarm {alarm!r} must be lowercase letters, digits, '-' or '_'")
+        async with self._setting_up:
+            old = next((r for r in self.recipients.all() if r.alarm == alarm), None)
+            changed = old is None or old.rule != rule
+            if changed:
+                self._current(alarm, old, version)
+            if why := self.unheard_rule(rule):
+                raise ValueError(f"nobody would hear of it: {why}")
+            plan = RecipientPlan(alarm=alarm, changed=changed, version=old.version if old else None)
+            if not self._held(self.cfg, rule.to):
+                plan.warnings.append(f"no one here is known to hold {rule.to!r}, so who can take the case is up to who signs in")
+            if self.paging is None:
+                plan.warnings.append("this node pages nobody: the case waits in the queue")
+            if dry_run or not changed:
+                return plan
+            with self.db.transaction():
+                plan.version = self.recipients.put(alarm, rule, by)
+                self._recipient_event("changed", alarm, rule, by)
+            return plan
+
+    async def remove_recipient(self, alarm: str, by: str, *, version: int) -> StoredRecipient:
+        """Take ``version`` of a rule away: its trigger and process say who hears from then on."""
+        async with self._setting_up:
+            old = self.recipient(alarm)
+            self._current(alarm, old, version)
+            with self.db.transaction():
+                self.recipients.put(alarm, None, by)
+                self._recipient_event("removed", alarm, old.rule, by)
+            return old
+
+    def _recipient_event(self, what: str, alarm: str, rule: RecipientRule, by: str) -> None:
+        data = {"alarm": alarm, "by": by, "trigger": rule.trigger, "to": rule.to, "quiet": rule.quiet}
+        self.outbox.record(f"recipient.{what}", f"recipient:{alarm}", data, actor=by)
+
+    @staticmethod
+    def _current(alarm: str, old: StoredRecipient | None, version: int | None) -> None:
+        """Refuse a change to anything but the version that is there, so nobody's change is lost unseen."""
+        what = f"the recipient rule for {alarm!r}"
+        if old is None and version is not None:
+            raise WorkError(f"{what} isn't there any more")
+        if old is not None and version is None:
+            raise WorkError(f"{what} is already there: to change it, say which version (it is at {old.version})")
+        if old is not None and version != old.version:
+            raise WorkError(f"{what} was changed since: it is at version {old.version}, not {version}")
+
+    def tell_quietly(self, told: StoredRecipient, title: str, env: Envelope) -> None:
+        """One page without a sound about an alarm that opens no case."""
+        assert self.paging is not None
+        words = title.replace("{", "{{").replace("}", "}}")  # already filled in
+        page = PageRule(name=told.alarm, match=str(env.subject), to=told.rule.to, quiet=True, title=words)
+        with self.db.transaction():
+            self.paging.event(page, env, f"recipient:{told.alarm}")
+        self.page()
 
     async def _put_to_work(self, run: Running) -> None:
         self._use(run)
@@ -488,6 +585,7 @@ class DispatchService:
         wrong = [f"{n} event{'s' if n > 1 else ''} refused before reaching Relay; see the log, fix it and restart"] if n else []
         wrong += [f"{site}'s setup is left out: {why}" for site, why in self.left_out.items()]
         wrong += [f"can't listen to {why}" for why in self.unheard.values()]
+        wrong += self._lost_rules()
         out: dict[str, Any] = {"ok": not wrong, "site": self.cfg.site, "relay": self.bus.connected}
         if wrong:
             out["detail"] = "; ".join(wrong)
@@ -737,6 +835,7 @@ class DispatchService:
         respond_steps: list[str] | None = None,
         group: Group | None = None,
         impact: list[dict[str, Any]] | None = None,
+        to: str | None = None,
     ) -> Case:
         """Start a case. With a ``key`` that matches an open case, that case is returned and counted again instead.
 
@@ -747,7 +846,8 @@ class DispatchService:
         (every step when empty) are due that long after the case opens, instead of after their own SLA (relay#112).
 
         ``group`` lets a knock-on alert join the open case about its root instead of opening one (:meth:`joins`).
-        ``impact`` is what Lattice says is downstream of the entities, kept on the case and sent when it opens."""
+        ``impact`` is what Lattice says is downstream of the entities, kept on the case and sent when it opens.
+        ``to`` is the role whose queue the first step goes to, whoever the process names (:mod:`dispatch.recipients`)."""
         proc = self.processes.get(process)
         with self.db.transaction():
             if key and member is not None and not self.open_case_by_key(key) and (root := self.joins(key, group)):
@@ -765,6 +865,7 @@ class DispatchService:
                     "respond_within_s": respond_within.total_seconds() if respond_within is not None else None,
                     "respond_steps": respond_steps,
                     "group": group.model_dump(mode="json") if group else None,
+                    **({"to": to} if to else {}),
                 }
                 self._group(root, key, member, priority, start, actor)
                 return self.case(root.id)
@@ -819,6 +920,8 @@ class DispatchService:
                 case.data.setdefault("queue", queue)
             if assignee:
                 case.data.setdefault("assignee", assignee)
+            if to:
+                case.data[TO] = to
             self.db.execute(
                 "INSERT INTO dispatch_cases (id, process, title, state, priority, site, entities, data, key, correlation, "
                 "opened, triage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -962,6 +1065,10 @@ class DispatchService:
         t = now()
         assignee = step.person or (None if (step.role or step.agent) else case.data.get("assignee")) or None
         queue = step.role or (f"agent:{step.agent}" if step.agent else None) or case.data.get("queue") or self.cfg.default_queue
+        to = case.data.get(TO)
+        people = "SELECT id FROM dispatch_tasks WHERE case_id = ? AND COALESCE(queue, '') NOT LIKE 'agent:%'"
+        if to and not step.agent and not self.db.one(people, (case.id,)):  # the first step that is not an agent's
+            assignee, queue = None, to
         due = t + parse_duration(step.sla) if step.sla else None
         respond = case.data.get(RESPOND)
         if respond and (not respond.get("steps") or step.name in respond["steps"]):
