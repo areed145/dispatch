@@ -15,6 +15,7 @@ claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
 | `open_cases` | Open cases, optionally about one entity |
 | `claim_task` | Take a task |
 | `complete_task` | Finish a task with a result |
+| `hand_off_task` | Put a task in a queue or give it to an agent, whoever has it, such as when its assignee is away. Offering it to a person is for people, over HTTP |
 | `send_message` | Send a named message into a running case |
 | `who_is_on_call` | Who holds each role now, until when, and who is next. Overrides are a person's to make, over HTTP |
 | `draft_handover` | What a person would hand over now, and who is on next |

@@ -42,8 +42,10 @@ agent) and may have an **assignee**.
 | `cancelled` | Its case closed before it was done |
 
 Claim, release, hand off (to exactly one of a person, a queue or an agent) and complete. A person has to accept what is
-handed to them; see [Handover](handover.md). When the assignee is away, hand their step to a queue
-(`POST /tasks/{id}/handoff`), and it can be claimed from there. A task with a **form** (a JSON Schema) accepts only a result that fits it.
+handed to them; see [Handover](handover.md). When the assignee is away, hand their step to a queue, and it can be
+claimed from there: `o` on the case in the [console](../reference/console.md), `hand_off_task` over
+[MCP](../reference/mcp.md), or `POST /tasks/{id}/handoff`. A task with a **form** (a JSON Schema) accepts only a result
+that fits it.
 
 ## My work
 

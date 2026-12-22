@@ -56,6 +56,32 @@ def test_mcp_tools_list() -> None:
     assert {"start_case", "my_work", "complete_task", "triage_queue", "accept_case", "decline_case", "merge_case"} <= names
 
 
+def test_a_step_is_freed_over_mcp() -> None:
+    import asyncio
+
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+
+    from dispatch.mcp_server import build_server
+
+    async def go() -> None:
+        svc = DispatchService(config(), Database("memory"), MemoryBus())
+        await svc.connect()
+        case = await svc.start_case("task", "Read the meter", assignee="kim")
+        [task] = svc.case_detail(case.id)["tasks"]
+        async with Client(build_server(svc)) as c:
+            for to in ({}, {"queue": "ops", "agent": "seer"}):
+                with pytest.raises(ToolError, match="exactly one of queue or agent"):
+                    await c.call_tool("hand_off_task", {"task_id": task["id"], "by": "agent:seer"} | to)
+            await c.call_tool("hand_off_task", {"task_id": task["id"], "by": "agent:seer", "queue": "ops", "note": "Kim is away"})
+        freed = svc.task(task["id"])
+        assert (freed.state, freed.assignee, freed.queue) == ("ready", None, "ops")
+        assert svc.case_detail(case.id)["history"][-1]["actor"] == "agent:seer"
+        await svc.outbox.stop()
+
+    asyncio.run(go())
+
+
 def test_triage_over_http() -> None:
     with client() as c:
         svc: DispatchService = c.app.state.service  # type: ignore[attr-defined]

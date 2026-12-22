@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .errors import WorkError
 from .handover import HandoverState
 from .models import ActorKind, CaseState, Priority
 from .service import DispatchService
@@ -98,6 +99,17 @@ def build_server(svc: DispatchService) -> Any:
     async def complete_task(task_id: str, by: str, result: dict[str, Any] | None = None) -> dict[str, Any]:
         """Finish a task. result must fit the task's form; {"close": "<outcome>"} closes the case early."""
         return await svc.complete(task_id, me(by), result)
+
+    @mcp.tool
+    async def hand_off_task(
+        task_id: str, by: str, queue: str | None = None, agent: str | None = None, note: str = ""
+    ) -> dict[str, Any]:
+        """Put a task in a role's queue, or give it to an agent, whoever has it now: exactly one of the two. This frees
+        a step whose assignee is away, so that someone in the queue can claim it. note says what they should know.
+        Offering a task to a person is for people."""
+        if (queue is None) == (agent is None):
+            raise WorkError("hand off to exactly one of queue or agent")
+        return (await svc.handoff(task_id, me(by), queue=queue, agent=agent, note=note)).model_dump(mode="json")
 
     @mcp.tool
     def who_is_on_call(role: str | None = None) -> list[dict[str, Any]]:

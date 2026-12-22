@@ -28,6 +28,7 @@ its steps and who has them, its alerts, who was paged, and what happened.
 | `r`, `?`, `q` | Refresh, show the keys, quit |
 | `c`, `d`, `l`, `o` | On a task: claim it, complete it with what its form asks for, release it, or hand it to a person, `queue:NAME` or `agent:NAME` |
 | `a`, `x`, `m` | On a case in triage: accept it, decline it as a false alarm, or merge it into another |
+| `o` | On a case: hand off its open step, whoever has it. To `queue:NAME` or `agent:NAME` it goes at once, which frees a step whose assignee is away; only who has it can offer it to a person |
 | `p`, `e` | On a case: change its priority, or close it with an outcome |
 | `a`, `x`, `w` | On a handover: accept it, decline it, or withdraw your own |
 | `o` | On Handovers: offer everything you have to a person or `role:NAME`, with a note |

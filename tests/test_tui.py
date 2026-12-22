@@ -11,7 +11,7 @@ import httpx
 import pytest
 from textual import events
 from textual.pilot import Pilot
-from textual.widgets import DataTable, Static
+from textual.widgets import DataTable, Input, Static
 
 from dispatch import cli
 from dispatch.app import create_app
@@ -143,6 +143,52 @@ async def test_a_task_is_claimed_handed_off_and_done(console: Make, svc: Dispatc
         assert svc.task(fix["id"]).result == {"note": "new valve"}
 
 
+async def test_a_step_someone_else_has_is_freed_from_its_case(console: Make, svc: DispatchService) -> None:
+    case = await svc.start_case("task", "Read the meter", assignee="kate")
+    [task] = svc.case_detail(case.id)["tasks"]
+    app = console(tab="cases")
+    async with app.run_test(size=(120, 40), notifications=True) as p:
+        await settle(app, p)
+        assert app.rows["cases"][0]["id"] == case.id
+        await p.press("o")
+        await settle(app, p)
+        assert isinstance(app.screen, Ask) and "kate" in str(app.screen.query_one("#what", Static).render())
+        assert "queue:ops" in app.screen.query_one("#field-0", Input).placeholder  # a queue somebody looks at
+        await p.press(*"adam", "enter")  # only kate may offer it to a person
+        await settle(app, p)
+        assert "kate's to hand over" in list(app._notifications)[-1].message
+        await p.press("o")
+        await settle(app, p)
+        await p.press(*"queue:ops", "tab", *"kate is ill", "enter")
+        await settle(app, p)
+        freed = svc.task(task["id"])
+        assert (freed.state, freed.assignee, freed.queue) == ("ready", None, "ops")
+        assert [h["data"].get("summary") for h in svc.case_detail(case.id)["history"]][-1] == "kate is ill"
+        await svc.claim(freed.id, "adam")
+        await svc.complete(freed.id, "adam")
+        await p.press("o")
+        await settle(app, p)
+        assert not isinstance(app.screen, Ask) and "no open step" in list(app._notifications)[-1].message
+
+
+async def test_a_case_with_two_open_steps_asks_which(console: Make, svc: DispatchService,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    case = await svc.start_case("task", "Read the meters", assignee="kate")
+    [first] = svc.case_detail(case.id)["tasks"]
+    detail, second = svc.case_detail, svc.cases(limit=2)[1]
+    [other] = detail(second.id)["tasks"]
+    monkeypatch.setattr(svc, "case_detail", lambda i: detail(i) | {"tasks": [first, other]})
+    app = console(tab="cases")
+    async with app.run_test(size=(120, 40), notifications=True) as p:
+        await settle(app, p)
+        for typed in ("3", "2"):
+            await p.press("o")
+            await settle(app, p)
+            await p.press(typed, "tab", *"queue:eng", "enter")
+            await settle(app, p)
+        assert svc.task(first["id"]).assignee == "kate" and svc.task(other["id"]).queue == "eng"
+
+
 async def test_a_shift_is_offered_and_accepted(console: Make, svc: DispatchService) -> None:
     await svc.claim(svc.work_for("adam")[0].id, "adam")
     app = console(tab="handovers")
@@ -190,7 +236,7 @@ async def test_a_read_only_console_offers_no_actions(console: Make, svc: Dispatc
     async with app.run_test(size=(120, 40)) as p:
         await settle(app, p)
         assert app.rows["work"] and "read only" in shown(app, "#status")
-        for tab, keys in (("2", "cdlo"), ("3", "axm"), ("4", "axmpe"), ("5", "axwo")):
+        for tab, keys in (("2", "cdlo"), ("3", "axm"), ("4", "axmope"), ("5", "axwo")):
             await p.press(tab, *keys)
             assert not isinstance(app.screen, Ask), tab
 
