@@ -157,7 +157,8 @@ async def test_a_page_says_what_is_wrong_now(said: Any, expected: str) -> None:
     assert p["message"] == expected.format(t=s.paging._clock(e.time)) + ". Tap to respond."  # and no "Normal"
 
 
-@pytest.mark.parametrize("at", ["2026-12-22T11:05:00", "2026-12-22", "", "soon", 5, "0001-01-01T00:00:00Z"])
+@pytest.mark.parametrize("at", ["2026-12-22T11:05:00", "2026-12-22", "", "soon", 5, "0001-01-01T00:00:00+14:00",
+                                "9999-12-31T23:59:59-14:00"])
 async def test_an_odd_time_never_stops_a_page(at: Any) -> None:
     """The reading comes from another piece's payload, and a page that fails is tried again for ever, in silence."""
     s = await _svc()

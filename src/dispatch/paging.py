@@ -153,7 +153,9 @@ def _instant(v: Any) -> datetime | None:
         t = parse_time(v) if isinstance(v, str) else None
     except ValueError:
         return None
-    return t.replace(tzinfo=UTC) if t and t.tzinfo is None else t
+    if t is None or not 1970 <= t.year < 9999:  # a time at the edge of the calendar fits no time zone
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
 class Level(Model):
