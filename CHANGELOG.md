@@ -5,6 +5,19 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Added
+
+- A site is set up over the API, without a restart (areed145/relay#115). `PUT /api/setups/{site}` takes its processes,
+  triggers, roles, rotas and paging in the config file's own shape and replaces what it had; the same one again changes
+  nothing, `dry_run` only checks, and `warnings` say what would reach nobody. A shift can name its own `timezone`, so
+  two sites' rotas each go by their own clock. A caller needs `may: [setup]`, which is never given unless named. New
+  events `work.setup.changed` and `work.setup.removed`.
+
+### Changed
+
+- A trigger or page rule that can't subscribe no longer stops the others and the outbox. It turns `ok` false in
+  `/healthz`, says which subject it can't hear, and is tried again with each SLA sweep.
+
 ### Fixed
 
 - A page can't be lost silently to an old kinds folder (#24). Dispatch's own kinds ship in the package

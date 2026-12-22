@@ -84,6 +84,7 @@ nav:
   - How-to guides:
       - how-to/index.md
       - Run at home: how-to/run-at-home.md
+      - Set up a site: how-to/set-up-a-site.md
       - Start cases from events: how-to/start-cases-from-events.md
       - Add a process type: how-to/add-a-process-type.md
       - Connect an agent: how-to/connect-an-agent.md

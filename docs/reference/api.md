@@ -22,6 +22,9 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `GET /api/on-call/overrides` | Overrides that haven't ended |
 | `POST /api/on-call/overrides` | `{"role": ..., "person": ..., "by": ..., "ends": ..., "starts": ...}`: put someone on for a while, from now unless `starts` is given. Times carry their offset |
 | `DELETE /api/on-call/overrides/{id}?by=` | Take an override away |
+| `GET /api/setups`, `GET /api/setups/{site}` | What each site adds to this node: `site`, `at`, `by` and the `setup` as it was sent |
+| `PUT /api/setups/{site}?dry_run=&by=` | Set a site up, or change it, without a restart. See [Set up a site](../how-to/set-up-a-site.md). Answers `{"site", "changed", "names", "warnings"}`; `dry_run=true` only checks. 409 when a name is taken or open cases need what it drops, 422 when it doesn't load |
+| `DELETE /api/setups/{site}?by=` | Take everything a site added away. 409 while open cases run its processes |
 | `GET /queues` | Unclaimed tasks per queue |
 | `POST /tasks/{id}/claim` | `{"person": ...}` |
 | `POST /tasks/{id}/release` | `{"person": ...}` |

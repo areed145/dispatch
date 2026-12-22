@@ -23,7 +23,8 @@ from .handover import HandoverState, Note, Scope
 from .models import CaseState, Priority, Triage
 from .node import make_bus, mount_basics
 from .service import DispatchService
-from .signin import Door, Reader, Worker
+from .setups import Setup
+from .signin import Door, Installer, Reader, Worker
 
 T = TypeVar("T")
 
@@ -146,6 +147,33 @@ def create_app(
     @app.get("/api/processes")
     async def processes(who: Reader) -> list[dict[str, Any]]:
         return [p.describe() for p in svc.processes.all()]
+
+    @app.get("/api/setups", summary="What each site adds to this node")
+    async def setups(who: Reader) -> list[dict[str, Any]]:
+        return [s.model_dump(mode="json", exclude_unset=True) for s in svc.setups.all()]
+
+    @app.get("/api/setups/{site}", summary="What one site adds")
+    async def setup(who: Reader, site: str) -> dict[str, Any]:
+        async def go() -> dict[str, Any]:
+            return svc.setup(site).model_dump(mode="json", exclude_unset=True)
+
+        return await call(go)
+
+    @app.put("/api/setups/{site}", summary="Set a site up")
+    async def set_up(who: Installer, site: str, body: Setup, by: str | None = None, dry_run: bool = False) -> dict[str, Any]:
+        """The site's processes, triggers, roles, rotas and paging, in place of the ones it had, without a restart.
+        The same setup again changes nothing; ``dry_run`` only checks it. ``warnings`` say what would reach nobody.
+        409 when a name is already in the config file or another site's setup, or when open cases need what it drops."""
+        try:
+            plan = await call(lambda: svc.set_up(site, body, who.named(by, "by", "api"), dry_run=dry_run))
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        return plan.model_dump(mode="json")
+
+    @app.delete("/api/setups/{site}", summary="Take a site's setup away")
+    async def take_down(who: Installer, site: str, by: str | None = None) -> dict[str, Any]:
+        gone = await call(lambda: svc.take_down(site, who.named(by, "by", "api")))
+        return gone.model_dump(mode="json", exclude_unset=True)
 
     @app.post("/cases", status_code=201)
     async def start_case(who: Worker, body: CaseIn) -> dict[str, Any]:

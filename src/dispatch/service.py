@@ -25,10 +25,11 @@ from .helm import Helm
 from .lattice import Lattice
 from .models import ActorKind, Case, CaseState, Priority, Step, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
-from .paging import PageRule, Paging
+from .paging import Paging
 from .processes import NextSteps, Processes
-from .settings import parse_duration
-from .triggers import Group, Trigger, build, covering
+from .settings import TOKEN, parse_duration
+from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warnings
+from .triggers import Group, Trigger, covering
 
 log = logging.getLogger("dispatch.service")
 
@@ -136,6 +137,11 @@ def migrate(db: Database) -> None:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 
+def _mark(pattern: str) -> str:
+    """Part of a consumer's name: a durable keeps the pattern it was made with, so a changed one needs another name."""
+    return hashlib.sha256(pattern.encode()).hexdigest()[:8]
+
+
 def _aware(t: datetime) -> datetime:
     if t.tzinfo is None:
         raise WorkError("a time needs its offset, such as 2026-12-24T18:00:00-06:00")
@@ -186,7 +192,7 @@ def _task(r: dict[str, Any]) -> Task:
 
 class DispatchService:
     def __init__(self, cfg: Config, db: Database, bus: Bus) -> None:
-        self.cfg = cfg
+        self.file = self.cfg = cfg  # what the node's file says, and that with every site's setup added
         self.db = db
         self.bus = bus
         db.script(DDL)
@@ -195,9 +201,18 @@ class DispatchService:
         self.lattice = Lattice(cfg.lattice)
         self.helm = Helm(cfg.helm)
         self.handovers = Handovers(self, cfg.handover)
-        self.processes = Processes(cfg.processes)
-        self.triggers: list[Trigger] = [build(t) for t in cfg.triggers]
+        self.setups = SetupStore(db)
+        self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
+        self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
+        self._heard: set[str] = set()
+        self._setting_up, self._subscribing = asyncio.Lock(), asyncio.Lock()
+        self.processes: Processes
+        self.triggers: list[Trigger]
         self.paging = Paging(self, cfg.paging) if cfg.paging else None
+        sound, self.left_out = self._sound(self.setups.rows())
+        self._use(Running(merge(cfg, sound)))
+        for site, why in self.left_out.items():
+            log.error("%s's setup is left out: %s", site, why)
         self._tasks: list[asyncio.Task[None]] = []
         self._reading = asyncio.Event()  # set once every consumer is subscribed
         self._catching_up = False  # a started service pages nobody before that
@@ -218,24 +233,142 @@ class DispatchService:
         events are handled one at a time in the order Relay stored them: after a backlog a close can't overtake its
         open (relay#108). The name is stable, so a restart picks up where it left off."""
         await self.bus.start()
-        for t in self.triggers:
-            patterns = covering(t.patterns())
-            for i, pattern in enumerate(patterns):
-                await self.bus.consume(pattern, f"dispatch-{t.name}" + (f"-{i}" if i else ""), self._handler(t))
-        for rule in self.cfg.paging.events if self.cfg.paging else []:
-            for i, pattern in enumerate(covering(rule.patterns())):
-                # a durable keeps the pattern it was made with, so a rule that changes its events gets another name
-                mark = hashlib.sha256(pattern.encode()).hexdigest()[:8]
-                await self.bus.consume(pattern, f"dispatch-page-{rule.name}-{i}-{mark}", self._page_on(rule))
+        await self._subscribe()
         self.outbox.retry(self.paging.resend if self.paging else lambda kind, data: True)
         self.outbox.start()
         if self.paging:
             self.paging.resume()
         self._reading.set()
 
-    def _page_on(self, rule: PageRule) -> Any:
+    def _wanted(self) -> dict[str, tuple[str, Any]]:
+        """Every consumer the node should have now: its durable name, the pattern it reads and what handles it."""
+        out: dict[str, tuple[str, Any]] = {}
+        own = {t.get("name") for t in self.file.triggers}
+        for t in self.triggers:
+            for i, pattern in enumerate(covering(t.patterns())):
+                name = f"dispatch-{t.name}" + (f"-{i}" if i else "")
+                if t.name not in own:  # the file's keep the plain names they have always had
+                    name += f"-{_mark(pattern)}"
+                out[name] = (pattern, self._handler(t.name))
+        for rule in self.cfg.paging.events if self.cfg.paging else []:
+            for i, pattern in enumerate(covering(rule.patterns())):
+                out[f"dispatch-page-{rule.name}-{i}-{_mark(pattern)}"] = (pattern, self._page_on(rule.name))
+        return out
+
+    async def _subscribe(self) -> None:
+        """Bring the consumers in step with the triggers and page rules. One that can't subscribe doesn't stop the
+        others: it is kept in ``unheard``, turns the health check red, and is tried again with each sweep."""
+        async with self._subscribing:
+            wanted = self._wanted()
+            for name in self._heard - set(wanted):
+                self._heard.discard(name)
+                try:
+                    await self.bus.forget(name)
+                except Exception as e:
+                    log.warning("the consumer %s could not be removed: %s", name, e)
+            self.unheard = {}
+            for name, (pattern, handler) in wanted.items():
+                if name in self._heard:
+                    continue
+                try:
+                    await self.bus.consume(pattern, name, handler)
+                    self._heard.add(name)
+                except Exception as e:
+                    self.unheard[name] = f"{pattern}: {e or type(e).__name__}"
+                    log.error("can't listen to %s: %s", pattern, e or type(e).__name__)
+
+    # -- what each site adds ---------------------------------------------------------------------------------
+    def _sound(self, rows: list[dict[str, Any]]) -> tuple[dict[str, Setup], dict[str, str]]:
+        """The stored setups that fit the file and each other, and why each of the rest doesn't."""
+        out: dict[str, Setup] = {}
+        left: dict[str, str] = {}
+        for r in rows:
+            try:
+                setup = Setup.model_validate(r["body"])
+                Running(merge(self.file, out | {r["site"]: setup}))
+                out[r["site"]] = setup
+            except ValueError as e:
+                left[r["site"]] = str(e)
+        return out, left
+
+    def _use(self, run: Running) -> None:
+        self.cfg, self.processes, self.triggers = run.cfg, run.processes, run.triggers
+        if self.paging and run.cfg.paging:
+            self.paging.use(run.cfg.paging)
+
+    def _held(self, cfg: Config, role: str) -> bool:
+        return role in cfg.on_call.rotas or any(role in held for held in cfg.roles.values())
+
+    def _spare(self, run: Running) -> None:
+        """Refuse to take away a process that open cases are still running."""
+        have = {p.name for p in run.processes.all()}
+        rows = self.db.query("SELECT process, COUNT(*) AS n FROM dispatch_cases WHERE state = 'open' GROUP BY process")
+        for r in rows:
+            if r["process"] not in have and r["process"] in {p.name for p in self.processes.all()}:
+                raise WorkError(f"{r['n']} open case(s) are running process {r['process']!r}: close them, or keep it")
+
+    def setup(self, site: str) -> Stored:
+        for s in self.setups.all():
+            if s.site == site:
+                return s
+        raise LookupError(f"no setup for site {site!r}")
+
+    async def set_up(self, site: str, setup: Setup, by: str, *, dry_run: bool = False) -> Plan:
+        """Put a site's setup to work, in place of the one it had. The same one again changes nothing. ``dry_run``
+        checks it against everything else here and says what it would do."""
+        if not TOKEN.match(site):
+            raise ValueError(f"site {site!r} must be lowercase letters, digits, '-' or '_'")
+        async with self._setting_up:
+            rows = self.setups.rows()
+            sound, left = self._sound([r for r in rows if r["site"] != site])
+            order = [r["site"] for r in rows] + [site]
+            wanted = sound | {site: setup}
+            run = Running(merge(self.file, {s: wanted[s] for s in dict.fromkeys(order) if s in wanted}))
+            check(run, self.file)
+            self._spare(run)
+            body = loads(dumps(setup.stored()))
+            changed = body != next((r["body"] for r in rows if r["site"] == site), None)
+            plan = Plan(site=site, changed=changed, names=setup.names())
+            plan.warnings = warnings(run, setup, lambda role: self._held(run.cfg, role))
+            if dry_run:
+                return plan
+            if changed:
+                with self.db.transaction():
+                    self.setups.put(site, setup, by)
+                    self.outbox.record("setup.changed", f"setup:{site}", {"site": site, "by": by, **plan.names}, actor=by)
+            self.left_out = left
+            await self._put_to_work(run)
+            plan.warnings += [f"can't listen to {why}" for why in self.unheard.values()]
+            if not self._reading.is_set():
+                plan.warnings.append("not connected to Relay yet: its triggers start listening when it is")
+            return plan
+
+    async def take_down(self, site: str, by: str) -> Stored:
+        """Take away everything a site added. Refused while open cases run its processes, or another site needs them."""
+        async with self._setting_up:
+            gone = self.setup(site)
+            sound, left = self._sound([r for r in self.setups.rows() if r["site"] != site])
+            run = Running(merge(self.file, sound))
+            check(run, self.file)
+            self._spare(run)
+            with self.db.transaction():
+                self.setups.remove(site)
+                self.outbox.record("setup.removed", f"setup:{site}", {"site": site, "by": by, **gone.setup.names()}, actor=by)
+            self.left_out = left
+            await self._put_to_work(run)
+            return gone
+
+    async def _put_to_work(self, run: Running) -> None:
+        self._use(run)
+        if self._reading.is_set():  # else connect() subscribes what is there by then
+            await self._subscribe()
+
+    def _page_on(self, name: str) -> Any:
         async def on(env: Envelope) -> None:
-            assert self.paging
+            rules = self.cfg.paging.events if self.cfg.paging else []
+            rule = next((r for r in rules if r.name == name), None)
+            if self.paging is None or rule is None:
+                return
             with caused_by(env.id):
                 with self.db.transaction():
                     self.paging.event(rule, env)
@@ -259,8 +392,11 @@ class DispatchService:
             except Exception:
                 log.exception("paging failed")
 
-    def _handler(self, trigger: Trigger) -> Any:
+    def _handler(self, name: str) -> Any:
         async def on(env: Envelope) -> None:
+            trigger = next((t for t in self.triggers if t.name == name), None)  # as it is now: a setup may change it
+            if trigger is None:
+                return
             with caused_by(env.id):  # what the trigger writes names this message as its cause
                 await trigger.handle(env, self)
 
@@ -274,6 +410,8 @@ class DispatchService:
                 self.sweep()
             except Exception:
                 log.exception("SLA sweep failed")
+            if self.unheard and self._reading.is_set():
+                await self._subscribe()
             try:
                 await self.handovers.move_commands()
             except Exception:
@@ -291,11 +429,15 @@ class DispatchService:
         await self.bus.close()
 
     def health(self) -> dict[str, Any]:
-        """Whether Dispatch is doing its job: not when Relay's checks refused an event, which may have been a page."""
+        """Whether Dispatch is doing its job: not when Relay's checks refused an event, which may have been a page,
+        nor when part of what it was set up to do isn't running."""
         n = self.outbox.refused()
-        out: dict[str, Any] = {"ok": n == 0, "site": self.cfg.site, "relay": self.bus.connected}
-        if n:
-            out["detail"] = f"{n} event{'s' if n > 1 else ''} refused before reaching Relay; see the log, fix it and restart"
+        wrong = [f"{n} event{'s' if n > 1 else ''} refused before reaching Relay; see the log, fix it and restart"] if n else []
+        wrong += [f"{site}'s setup is left out: {why}" for site, why in self.left_out.items()]
+        wrong += [f"can't listen to {why}" for why in self.unheard.values()]
+        out: dict[str, Any] = {"ok": not wrong, "site": self.cfg.site, "relay": self.bus.connected}
+        if wrong:
+            out["detail"] = "; ".join(wrong)
         return out
 
     def info(self) -> dict[str, Any]:
@@ -307,6 +449,7 @@ class DispatchService:
             "refused_events": self.outbox.refused(),
             "processes": [p.name for p in self.processes.all()],
             "triggers": [t.name for t in self.triggers],
+            "setups": [r["site"] for r in self.setups.rows()],
         }
 
     # -- reads -----------------------------------------------------------------------------------------------

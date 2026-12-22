@@ -32,6 +32,14 @@ _CLOCK = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 LOOK_AHEAD = 8  # days searched for the next change; a longer rotation's own hand-on is added to them
 
 
+def known_zone(v: str) -> str:
+    try:
+        ZoneInfo(v)
+    except Exception as e:
+        raise ValueError(f"unknown timezone {v!r}") from e
+    return v
+
+
 class Shift(Model):
     """One line of a rota: who, between which times, on which days, and how often it passes to the next person.
 
@@ -44,6 +52,12 @@ class Shift(Model):
     days: list[str] = Field(default_factory=list)
     every: str | None = None
     since: datetime | None = None
+    timezone: str | None = Field(None, description="The clock it goes by; the rota's own when left out")
+
+    @field_validator("timezone")
+    @classmethod
+    def _zone(cls, v: str | None) -> str | None:
+        return known_zone(v) if v is not None else None
 
     @field_validator("starts", "ends", mode="before")
     @classmethod
@@ -87,27 +101,35 @@ class Shift(Model):
         start, end = self._span(since.date() - timedelta(days=1))
         return start if since < end else self._span(since.date())[0]
 
-    def on(self, local: datetime, tz: ZoneInfo) -> list[str]:
-        """Who this shift puts on at ``local`` (a naive time on the rota's clock)."""
+    def clock(self, tz: ZoneInfo) -> ZoneInfo:
+        """The clock it goes by: its own, else the rota's ``tz``."""
+        return ZoneInfo(self.timezone) if self.timezone else tz
+
+    def on(self, at: datetime, tz: ZoneInfo) -> list[str]:
+        """Who this shift puts on at ``at``."""
+        tz = self.clock(tz)
+        local = at.astimezone(tz).replace(tzinfo=None)
         for day in (local.date(), local.date() - timedelta(days=1)):
             start, end = self._span(day)
             if start <= local < end and (not self.days or DAYS[day.weekday()] in self.days):
                 if self.every is None:
                     return list(self.people)
                 # a timed shift belongs to one person to its end; an all-day one passes on at the rotation's own hour
-                at = local if self.all_day else start
-                turn = (at - self._since(tz)) // parse_duration(self.every)
+                counted = local if self.all_day else start
+                turn = (counted - self._since(tz)) // parse_duration(self.every)
                 return [self.people[turn % len(self.people)]]
         return []
 
-    def edges(self, local: datetime, tz: ZoneInfo) -> list[datetime]:
-        """Local times after ``local`` when who is on may change."""
+    def edges(self, at: datetime, tz: ZoneInfo) -> list[datetime]:
+        """Times after ``at`` when who is on may change."""
+        tz = self.clock(tz)
+        local = at.astimezone(tz).replace(tzinfo=None)
         out = [e for d in range(-1, LOOK_AHEAD) for e in self._span(local.date() + timedelta(days=d))]
         if self.every is not None:
             every, since = parse_duration(self.every), self._since(tz)
             turn = (local - since) // every
             out += [since + every * (turn + i) for i in range(1, len(self.people) + 1)]
-        return [e for e in out if e > local]
+        return [e.replace(tzinfo=tz).astimezone(UTC) for e in out if e > local]
 
 
 class OnCallConfig(Model):
@@ -117,11 +139,7 @@ class OnCallConfig(Model):
     @field_validator("timezone")
     @classmethod
     def _zone(cls, v: str) -> str:
-        try:
-            ZoneInfo(v)
-        except Exception as e:
-            raise ValueError(f"unknown timezone {v!r}") from e
-        return v
+        return known_zone(v)
 
     @property
     def tz(self) -> ZoneInfo:
@@ -155,8 +173,7 @@ def holders(
     """Who holds ``role`` at ``at``, and which of an override, the rota or the plain role says so."""
     if on := [o.person for o in overrides if o.role == role and o.starts <= at < o.ends]:
         return list(dict.fromkeys(on)), "override"
-    local = at.astimezone(cfg.tz).replace(tzinfo=None)
-    if people := [p for s in cfg.rotas.get(role, []) for p in s.on(local, cfg.tz)]:
+    if people := [p for s in cfg.rotas.get(role, []) for p in s.on(at, cfg.tz)]:
         return list(dict.fromkeys(people)), "rota"
     return [p for p, held in roles.items() if role in held], "role"
 
@@ -165,8 +182,7 @@ def on_call(role: str, at: datetime, cfg: OnCallConfig, roles: dict[str, list[st
     """:func:`holders`, with when it next changes and to whom."""
     people, source = holders(role, at, cfg, roles, overrides)
     out = OnCall(role=role, people=people, source=source)
-    local = at.astimezone(cfg.tz).replace(tzinfo=None)
-    edges = {e.replace(tzinfo=cfg.tz).astimezone(UTC) for s in cfg.rotas.get(role, []) for e in s.edges(local, cfg.tz)}
+    edges = {e for s in cfg.rotas.get(role, []) for e in s.edges(at, cfg.tz)}
     edges |= {t for o in overrides if o.role == role for t in (o.starts, o.ends)}
     for t in sorted(e for e in edges if e > at):
         after, _ = holders(role, t, cfg, roles, overrides)

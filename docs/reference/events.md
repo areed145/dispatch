@@ -36,6 +36,7 @@ is stored once and causation can name it.
 | `work.handover.lapsed` | The one step it offered ended or went elsewhere first |
 | `work.handover.escalated` | Nobody answered it in time |
 | `work.rota.overridden`, `.restored` | Someone was put on call for a while, or taken off again |
+| `work.setup.changed`, `.removed` | What a [site adds](../how-to/set-up-a-site.md) to this node was changed or taken away: the `site`, who did it (`by`) and the names of its processes, triggers and the rest |
 
 Schemas for all of them are in `src/dispatch/kinds/work.yaml`; register them at the hub. Dispatch checks each event
 against that file, which ships with it, before sending.

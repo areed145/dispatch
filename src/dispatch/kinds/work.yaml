@@ -96,3 +96,10 @@ kinds:
   - kind: work.handover.escalated
     description: Nobody accepted or declined it in time
     versions: {1: *handover}
+  - kind: work.setup.changed
+    description: What a site adds to Dispatch (its processes, triggers, people, rotas and paging) was sent or changed, by name
+    versions:
+      1: &setup {type: object, required: [site, by], properties: {site: {type: string}, by: {type: string}, processes: {type: array, items: {type: string}}, triggers: {type: array, items: {type: string}}, people: {type: array, items: {type: string}}, rotas: {type: array, items: {type: string}}, escalation: {type: array, items: {type: string}}, page_rules: {type: array, items: {type: string}}}}
+  - kind: work.setup.removed
+    description: What a site added to Dispatch was taken away
+    versions: {1: *setup}
