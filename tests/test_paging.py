@@ -93,7 +93,7 @@ async def deliver(s: DispatchService, *envs: Envelope) -> None:
 
 def pages(s: DispatchService) -> list[dict[str, Any]]:
     """Every page Dispatch has asked for, each checked against its registered schema."""
-    rows = s.db.query("SELECT kind, data FROM dispatch_events WHERE kind LIKE 'work.page.%' ORDER BY seq")
+    rows = s.db.query("SELECT kind, data FROM dispatch_events WHERE kind LIKE ? ORDER BY seq", ("work.page.%",))
     out = []
     for r in rows:
         data = json.loads(r["data"])
@@ -339,7 +339,7 @@ async def test_an_expired_command_reaches_whoever_has_the_step_and_marks_it() ->
 async def test_a_page_nobody_can_get_is_said_out_loud() -> None:
     s = await _svc(roles={"adam": ["eng"]}, on_call={})
     await deliver(s, alert("opened", "a-1"))
-    rows = s.db.query("SELECT kind FROM dispatch_events WHERE kind LIKE 'work.page.%'")
+    rows = s.db.query("SELECT kind FROM dispatch_events WHERE kind LIKE ?", ("work.page.%",))
     assert [r["kind"] for r in rows] == ["work.page.unrouted"]
 
 
@@ -358,7 +358,7 @@ async def test_without_a_paging_section_nothing_pages() -> None:
     await s.connect()
     await deliver(s, alert("opened", "a-1", monitor="m"))
     s.sweep(after(days=1))
-    assert s.db.query("SELECT kind FROM dispatch_events WHERE kind LIKE 'work.page.%'") == []
+    assert s.db.query("SELECT kind FROM dispatch_events WHERE kind LIKE ?", ("work.page.%",)) == []
 
 
 @pytest.mark.parametrize("bad", [{"escalation": {"q": []}}, {"templates": {"nwe": {}}}, {"cleared": "maybe"}, {"batch": "soon"}])
