@@ -87,14 +87,15 @@ class ProcessChange(Model):
         return plain(self.steps)
 
 
-def misfits(steps: list[Step], site: StepsProcess, had: set[str]) -> list[str]:
+def misfits(steps: list[Step], site: StepsProcess, had: list[dict[str, Any]]) -> list[str]:
     """What is wrong with a step that isn't the site's own, so that it isn't even kept: a new name that others can't use, or a
-    form that no result fits. ``had`` are the names already in a change."""
-    out, own, names = [], plain(site.steps), {s.name for s in site.steps} | had
+    form that no result fits. ``had`` are the steps already in a change."""
+    out, own = [], plain(site.steps) + had
+    names, forms = {s["name"] for s in own}, [s["form"] for s in own if s.get("form")]
     for s in steps:
         if s.name not in names and not TOKEN.match(s.name):
             out.append(f"the name of step {s.name!r} must be lowercase letters, digits, '-' or '_'")
-        if s.form is None or plain([s])[0] in own:
+        if s.form is None or s.form in forms:
             continue
         try:
             Draft202012Validator.check_schema(s.form)
@@ -213,29 +214,32 @@ def lands(steps: list[Step], i: int, starts: list[dict[str, Any]], here: Here) -
     return list(dict.fromkeys(t["queue"] or here.default_queue for t in starts if not (i and t["triage"])))
 
 
-def problems(steps: list[Step], site: StepsProcess, starts: list[dict[str, Any]], here: Here) -> list[str]:
-    """Why these steps can't be put to work: a case would wait for no one, or an alarm would lose what it counts on."""
-    out: list[str] = []
+def problems(steps: list[Step], site: StepsProcess, starts: list[dict[str, Any]], here: Here) -> list[tuple[str, str]]:
+    """Why these steps can't be put to work, each with its step's name: a case would wait for no one, or an alarm would lose
+    what it counts on."""
+    out: list[tuple[str, str]] = []
     known, names = {s.name for s in site.steps}, {s.name for s in steps}
     for i, s in enumerate(steps):
         said = s.title or s.name
         if s.sla is not None and not parse_duration(s.sla):
-            out.append(f"{said!r} has no time at all: give it some, or no time limit")
+            out.append((s.name, f"{said!r} has no time at all: give it some, or no time limit"))
         if s.role and not here.held(s.role):
-            out.append(f"nobody holds {s.role!r}, so {said!r} would wait for no one")
+            out.append((s.name, f"nobody holds {s.role!r}, so {said!r} would wait for no one"))
         for queue in lands(steps, i, starts, here):
             if not here.nobody_named and not here.known(queue) and (queue == here.default_queue or not here.signed_in):
-                out.append(f"{said!r} names no one, and nobody holds {queue!r}, where it would wait: say who does it")
+                out.append((s.name, f"{said!r} names no one, and nobody holds {queue!r}, where it would wait: say who does it"))
         if s.escalate_to and not here.held(s.escalate_to):
-            out.append(f"nobody holds {s.escalate_to!r}, who gets {said!r} when time runs out")
+            out.append((s.name, f"nobody holds {s.escalate_to!r}, who gets {said!r} when time runs out"))
         if s.person and (why := here.stranger(s.person)):
-            out.append(f"{said!r} would wait for no one: {why}")
+            out.append((s.name, f"{said!r} would wait for no one: {why}"))
     for t in starts:
         if t["triage"] and steps[0].agent:
-            out.append(f"{t['trigger']} opens its cases for a person to accept, so the first step can't be an agent's")
+            out.append(
+                (steps[0].name, f"{t['trigger']} opens its cases for a person to accept, so the first step can't be an agent's")
+            )
         for name in t["timed"] or []:
             if name in known and name not in names:
-                out.append(f"{t['trigger']} gives step {name!r} the alarm's own time to respond, so it has to stay")
+                out.append((name, f"{t['trigger']} gives step {name!r} the alarm's own time to respond, so it has to stay"))
     return list(dict.fromkeys(out))
 
 

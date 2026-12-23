@@ -396,3 +396,34 @@ async def test_taking_down_a_setup_that_was_left_out_leaves_the_change() -> None
     assert "hewie" in svc.left_out
     await svc.take_down("hewie", "adam")
     assert svc.process("house")["changed"] and [s["name"] for s in svc.process("house")["steps"]] == ["look", "check"]
+
+
+async def test_a_form_the_site_wrote_goes_along_when_someone_else_does_the_step() -> None:
+    form = {"$defs": {"n": {"type": "string"}}, "properties": {"note": {"$ref": "#/$defs/n"}}}
+    steps = [TRIAGE, RESPOND | {"form": form}]
+    svc = await node(processes={"alarm": {"close_on": ["cleared"], "steps": steps}})
+    assert (
+        await svc.change_process("alarm", change(TRIAGE, RESPOND | {"form": form, "role": "owner"}), "adam", version=0)
+    ).changed
+
+
+async def test_a_new_step_isnt_excused_by_the_sites_of_the_same_title() -> None:
+    look = {"name": "look", "title": "Look", "role": "gone"}
+    svc = await node(processes={"alarm": {"steps": [TRIAGE, look]}})
+    plan = await svc.change_process("alarm", change(TRIAGE, look, look | {"name": "again"}), "adam", version=0, dry_run=True)
+    assert plan.problems == ["nobody holds 'gone', so 'Look' would wait for no one"]
+
+
+async def test_a_left_out_setup_takes_its_own_changes_with_it() -> None:
+    db = Database("memory")
+    look = {"name": "look", "role": "on-call"}
+    clash = [ALARMS | {"name": "bell", "process": "house"}]
+    svc = await node(db)
+    await svc.set_up(
+        "hewie", setup(processes={"house": {"steps": [look]}}, triggers=clash, roles={}, on_call={}, paging={}), "adam"
+    )
+    await svc.change_process("house", change(look, CHECK), "adam", version=0)
+    svc = await node(db, triggers=[ALARMS, ALARMS | {"name": "bell"}])
+    assert "hewie" in svc.left_out
+    await svc.take_down("hewie", "adam")
+    assert not svc.changes.live()

@@ -447,7 +447,7 @@ class DispatchService:
         async with self._setting_up:
             rows = self.setups.rows()
             sound, left = self._sound([r for r in rows if r["site"] != site])
-            had = next((Setup.model_validate(r["body"]) for r in rows if r["site"] == site and site not in self.left_out), None)
+            had: dict[str, Any] = next((r["body"] for r in rows if r["site"] == site), {})
             order = [r["site"] for r in rows] + [site]
             wanted = sound | {site: setup}
             run = self._running({s: wanted[s] for s in dict.fromkeys(order) if s in wanted})
@@ -458,19 +458,17 @@ class DispatchService:
             plan = Plan(site=site, changed=changed, names=setup.names())
             plan.warnings = warnings(run, setup, lambda role: self._held(run.cfg, role)) + self._lost_rules(run)
             plan.warnings += self._changed_steps(run, setup) + self._lost_steps(run)
-            lost = set(had.processes) - set(setup.processes) if had else set()
             plan.warnings += [
-                f"the steps that {k.by} gave process {name!r} on a screen go with it"
-                for name, c in self.changes.all().items()
-                if name in lost and (k := c.live or c.draft)
+                f"the steps that {k.by} gave process {c.process!r} on a screen go with it"
+                for c in self._lost_changes(had, run)
+                if (k := c.live or c.draft)
             ]
             if dry_run:
                 return plan
             if changed:
                 with self.db.transaction():
                     self._keep_steps()
-                    if had:
-                        self._forget_changes(had, setup)
+                    self._forget_changes(had, run)
                     self.setups.put(site, setup, by)
                     self.outbox.record("setup.changed", f"setup:{site}", {"site": site, "by": by, **plan.names}, actor=by)
             self.left_out = left
@@ -491,8 +489,7 @@ class DispatchService:
             self._spare(run)
             with self.db.transaction():
                 self._keep_steps()
-                if site not in self.left_out:  # then its processes are someone else's here
-                    self._forget_changes(gone.setup)
+                self._forget_changes(gone.setup.stored(), run)
                 self.setups.remove(site)
                 self.outbox.record("setup.removed", f"setup:{site}", {"site": site, "by": by, **gone.setup.names()}, actor=by)
             self.left_out = left
@@ -608,17 +605,12 @@ class DispatchService:
             paged=set(cfg.paging.escalation) if cfg.paging else None,
         )
 
-    def _problems(self, run: Running, name: str, steps: list[Step]) -> list[str]:
-        """What a change brings that would strand a case. What the site's own steps already do isn't the change's."""
+    def _judged(self, run: Running, name: str, steps: list[Step]) -> tuple[list[str], list[str]]:
+        """The problems and warnings of a change. What the site's own steps already do wrong is a warning."""
         site, starts, here = run.sites[name], started_by(name, run.triggers), self._here(run.cfg)
-        own = problems(site.steps, site, starts, here)
-        return [why for why in problems(steps, site, starts, here) if why not in own]
-
-    def _change_warnings(self, run: Running, name: str, steps: list[Step]) -> list[str]:
-        site, starts, here = run.sites[name], started_by(name, run.triggers), self._here(run.cfg)
-        own = problems(site.steps, site, starts, here)
-        already = [f"{why} (so it is in the site's setup too)" for why in problems(steps, site, starts, here) if why in own]
-        return already + change_warnings(steps, starts, here)
+        own, found = problems(site.steps, site, starts, here), problems(steps, site, starts, here)
+        already = [f"{why} (so it is in the site's setup too)" for step, why in found if (step, why) in own]
+        return [why for step, why in found if (step, why) not in own], already + change_warnings(steps, starts, here)
 
     def _lost_steps(self, run: Running | None = None) -> list[str]:
         """What has gone wrong since with the steps people turned on: a later setup took a role away, say."""
@@ -628,15 +620,19 @@ class DispatchService:
         for name in self.changes.live():
             live = run.processes.get(name) if name in run.sites and name not in run.set_aside else None
             if isinstance(live, StepsProcess):
-                out += [f"process {name!r}, as changed on a screen: {why}" for why in self._problems(run, name, live.steps)]
+                found = problems(live.steps, run.sites[name], started_by(name, run.triggers), self._here(run.cfg))
+                out += [f"process {name!r}, as changed on a screen: {why}" for _, why in found]
         return out
 
-    def _forget_changes(self, gone: Setup, now: Setup | None = None) -> None:
+    def _lost_changes(self, had: dict[str, Any], run: Running) -> list[StoredChange]:
+        """The changes to processes that a site's setup had and nothing here has any more."""
+        gone = set(had.get("processes", {})) - set(run.sites)
+        return [c for name, c in self.changes.all().items() if name in gone and (c.live or c.draft)]
+
+    def _forget_changes(self, had: dict[str, Any], run: Running) -> None:
         """Drop the changes to processes that a site no longer has, so another's of the same name starts from its own steps."""
-        for name in gone.processes:
-            c = self.changes.get(name)
-            if (now is None or name not in now.processes) and (c.live or c.draft):
-                self.changes.put(c.model_copy(update={"live": None, "draft": None}))
+        for c in self._lost_changes(had, run):
+            self.changes.put(c.model_copy(update={"live": None, "draft": None}))
 
     def _changed_steps(self, run: Running, setup: Setup) -> list[str]:
         """The processes in a setup that people changed on a screen, where it brings other steps than they started from."""
@@ -660,8 +656,7 @@ class DispatchService:
             draft = c.draft.model_dump(mode="json", exclude={"base"}) | {"site_moved_on": c.draft.base != base, "warnings": []}
             try:
                 steps = ProcessChange.model_validate({"steps": c.draft.steps}).steps
-                draft["warnings"] = self._change_warnings(self.run, name, steps)
-                draft["problems"] = self._problems(self.run, name, steps)
+                draft["problems"], draft["warnings"] = self._judged(self.run, name, steps)
             except ValueError as e:  # kept by another release, say
                 draft["problems"] = [f"it doesn't load, so drop it: {e}"]
             out["draft"] = draft
@@ -687,11 +682,10 @@ class DispatchService:
             site, old = self._to_change(name, version)
             steps, base = change.plain(), plain(site.steps)
             before = old.draft or old.live
-            if wrong := misfits(change.steps, site, {s["name"] for k in (old.draft, old.live) if k for s in k.steps}):
+            if wrong := misfits(change.steps, site, [s for k in (old.draft, old.live) if k for s in k.steps]):
                 raise ValueError("; ".join(wrong))
             plan = ChangePlan(process=name, changed=False, version=old.version)
-            plan.problems = self._problems(self.run, name, change.steps)
-            plan.warnings = self._change_warnings(self.run, name, change.steps)
+            plan.problems, plan.warnings = self._judged(self.run, name, change.steps)
             if change.stage is ChangeStage.DRAFT:
                 # what the site said when the change began, so that it moved on since still shows
                 new = old.model_copy(update={"draft": keep(steps, before.base if before else base, by)})
