@@ -108,7 +108,10 @@ async def test_a_case_from_an_older_release_keeps_the_steps_it_is_following() ->
         ([TRIAGE, CHECK | {"escalate_to": "opps"}, RESPOND], "nobody holds 'opps', who gets 'Check the house'"),
         ([TRIAGE, {"name": "check", "person": "adma"}, RESPOND], "no person 'adma'"),
         ([TRIAGE, CHECK | {"sla": "0m"}, RESPOND], "no time at all"),
-        ([{"name": "look", "agent": "seer"}, TRIAGE, RESPOND], "the first step can't be an agent's"),
+        ([TRIAGE, {"name": "brief", "agent": "seer"}, RESPOND], "if seer never does 'brief', no person gets it"),
+        ([TRIAGE, {"name": "brief", "agent": "seer", "sla": "5m"}, RESPOND], "a time limit and someone to go to"),
+        ([TRIAGE, {"name": "brief", "agent": "seer", "escalate_to": "ops"}, RESPOND], "a time limit and someone to go to"),
+        ([BRIEF, TRIAGE, RESPOND], "the first step can't be an agent's"),
         ([{"name": "look"}, TRIAGE, RESPOND], "names no one, and nobody holds 'default'"),
         ([TRIAGE, CHECK], "gives step 'respond' the alarm's own time"),
     ],
@@ -258,9 +261,17 @@ async def test_a_step_that_pages_no_person_says_so() -> None:
     steps = [TRIAGE, {"name": "brief", "agent": "seer"}, {"name": "check", "person": "sam"}]
     said = (await svc.change_process("alarm", change(*steps, stage="draft"), "adam", version=0)).warnings
     assert said == [
-        "if seer never does 'brief', no person gets it: give it a time limit and someone to go to",
         "sam isn't paged for 'check': it only shows in their work",
     ]
+
+
+async def test_a_person_gets_an_agents_step_when_it_is_late() -> None:
+    svc = await node()
+    plan = await svc.change_process("alarm", change(TRIAGE, BRIEF, RESPOND), "adam", version=0)
+    assert plan.changed and not plan.problems
+    timed = ALARMS | {"sla_from": {"field": "data.respond_within_s", "steps": ["brief"]}}  # the alarm's own time will do
+    svc = await node(triggers=[timed])
+    assert not (await svc.change_process("alarm", change(TRIAGE, BRIEF | {"sla": None}, RESPOND), "adam", version=0)).problems
 
 
 async def test_with_sign_in_a_role_nobody_is_known_to_hold_is_a_warning() -> None:

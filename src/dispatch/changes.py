@@ -214,6 +214,11 @@ def lands(steps: list[Step], i: int, starts: list[dict[str, Any]], here: Here) -
     return list(dict.fromkeys(t["queue"] or here.default_queue for t in starts if not (i and t["triage"])))
 
 
+def has_alarms_time(s: Step, starts: list[dict[str, Any]]) -> bool:
+    """Whether something that starts the process gives the step its time."""
+    return any(t["timed"] is not None and (not t["timed"] or s.name in t["timed"]) for t in starts)
+
+
 def problems(steps: list[Step], site: StepsProcess, starts: list[dict[str, Any]], here: Here) -> list[tuple[str, str]]:
     """Why these steps can't be put to work, each with its step's name: a case would wait for no one, or an alarm would lose
     what it counts on."""
@@ -230,6 +235,9 @@ def problems(steps: list[Step], site: StepsProcess, starts: list[dict[str, Any]]
                 out.append((s.name, f"{said!r} names no one, and nobody holds {queue!r}, where it would wait: say who does it"))
         if s.escalate_to and not here.held(s.escalate_to):
             out.append((s.name, f"nobody holds {s.escalate_to!r}, who gets {said!r} when time runs out"))
+        if s.agent and not (s.escalate_to and (s.sla or has_alarms_time(s, starts))):
+            why = f"if {s.agent} never does {said!r}, no person gets it"
+            out.append((s.name, f"{why}: give it a time limit and someone to go to"))
         if s.person and (why := here.stranger(s.person)):
             out.append((s.name, f"{said!r} would wait for no one: {why}"))
     for t in starts:
@@ -248,11 +256,9 @@ def warnings(steps: list[Step], starts: list[dict[str, Any]], here: Here) -> lis
     out: list[str] = []
     for i, s in enumerate(steps):
         said = s.title or s.name
-        timed = any(t["timed"] is not None and (not t["timed"] or s.name in t["timed"]) for t in starts)
+        timed = has_alarms_time(s, starts)
         if s.escalate_to and not s.sla and not timed:
             out.append(f"{said!r} has no time limit, so it never goes to {s.escalate_to!r}")
-        if s.agent and not (s.escalate_to and (s.sla or timed)):
-            out.append(f"if {s.agent} never does {said!r}, no person gets it: give it a time limit and someone to go to")
         queues = [s.role] if s.role else lands(steps, i, starts, here)
         for role in [*queues, *([s.escalate_to] if s.escalate_to else [])]:
             if here.signed_in and not here.known(role):
