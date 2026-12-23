@@ -15,6 +15,7 @@ Changes are kept beside the setups, so sending a site's setup again leaves them,
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -76,19 +77,34 @@ class ProcessChange(Model):
                 raise ValueError(f"step {s.name!r} goes to one of a role, a person or an agent, not to more")
             if s.sla is not None and parse_duration(s.sla) > LONGEST:
                 raise ValueError(f"step {s.name!r} has more than a year")
-            if s.form is not None:
-                try:
-                    Draft202012Validator.check_schema(s.form)
-                except SchemaError as e:
-                    raise ValueError(f"the form of {s.name!r} isn't a JSON Schema: {e.message}") from e
-                if s.form.get("type", "object") != "object":
-                    raise ValueError(f"the form of {s.name!r} must be of type object, or no result ever fits it")
-                if '"$ref"' in dumps(s.form):
-                    raise ValueError(f"the form of {s.name!r} refers to another schema with $ref: write it out")
+            try:
+                json.dumps(s.model_dump(mode="python"), ensure_ascii=False, allow_nan=False).encode()
+            except ValueError as e:  # half an emoji, or a number JSON has no word for
+                raise ValueError(f"step {s.name!a} can't be kept: {e.__class__.__name__}") from e
         return steps
 
     def plain(self) -> list[dict[str, Any]]:
         return plain(self.steps)
+
+
+def misfits(steps: list[Step], site: StepsProcess, had: set[str]) -> list[str]:
+    """What is wrong with a step that isn't the site's own, so that it isn't even kept: a new name that others can't use, or a
+    form that no result fits. ``had`` are the names already in a change."""
+    out, own, names = [], plain(site.steps), {s.name for s in site.steps} | had
+    for s in steps:
+        if s.name not in names and not TOKEN.match(s.name):
+            out.append(f"the name of step {s.name!r} must be lowercase letters, digits, '-' or '_'")
+        if s.form is None or plain([s])[0] in own:
+            continue
+        try:
+            Draft202012Validator.check_schema(s.form)
+        except SchemaError as e:
+            out.append(f"the form of {s.name!r} isn't a JSON Schema: {e.message}")
+        if s.form.get("type", "object") != "object":
+            out.append(f"the form of {s.name!r} must be of type object, or no result ever fits it")
+        if '"$ref"' in dumps(s.form):
+            out.append(f"the form of {s.name!r} refers to another schema with $ref: write it out")
+    return out
 
 
 def plain(steps: list[Step]) -> list[dict[str, Any]]:
@@ -203,8 +219,6 @@ def problems(steps: list[Step], site: StepsProcess, starts: list[dict[str, Any]]
     known, names = {s.name for s in site.steps}, {s.name for s in steps}
     for i, s in enumerate(steps):
         said = s.title or s.name
-        if s.name not in known and not TOKEN.match(s.name):
-            out.append(f"the name of step {s.name!r} must be lowercase letters, digits, '-' or '_'")
         if s.sla is not None and not parse_duration(s.sla):
             out.append(f"{said!r} has no time at all: give it some, or no time limit")
         if s.role and not here.held(s.role):
@@ -241,7 +255,9 @@ def warnings(steps: list[Step], starts: list[dict[str, Any]], here: Here) -> lis
                 out.append(f"no one here is known to hold {role!r}, so who gets {said!r} is up to who signs in")
         if here.paged is None:
             continue
-        out += [f"work waiting for {q!r} pages nobody: it has no escalation" for q in queues if q not in here.paged]
+        out += [
+            f"work waiting for {q!r} pages nobody until it is late: it has no escalation" for q in queues if q not in here.paged
+        ]
         if s.person:
-            out.append(f"{s.person} isn't paged for {said!r}: a step for one person only shows in their work")
+            out.append(f"{s.person} isn't paged for {said!r} until it is late: it only shows in their work")
     return list(dict.fromkeys(out))

@@ -25,6 +25,7 @@ from .changes import (
     ProcessChange,
     StoredChange,
     keep,
+    misfits,
     plain,
     problems,
     started_by,
@@ -457,6 +458,12 @@ class DispatchService:
             plan = Plan(site=site, changed=changed, names=setup.names())
             plan.warnings = warnings(run, setup, lambda role: self._held(run.cfg, role)) + self._lost_rules(run)
             plan.warnings += self._changed_steps(run, setup) + self._lost_steps(run)
+            lost = set(had.processes) - set(setup.processes) if had else set()
+            plan.warnings += [
+                f"the steps that {k.by} gave process {name!r} on a screen go with it"
+                for name, c in self.changes.all().items()
+                if name in lost and (k := c.live or c.draft)
+            ]
             if dry_run:
                 return plan
             if changed:
@@ -484,7 +491,8 @@ class DispatchService:
             self._spare(run)
             with self.db.transaction():
                 self._keep_steps()
-                self._forget_changes(gone.setup)
+                if site not in self.left_out:  # then its processes are someone else's here
+                    self._forget_changes(gone.setup)
                 self.setups.remove(site)
                 self.outbox.record("setup.removed", f"setup:{site}", {"site": site, "by": by, **gone.setup.names()}, actor=by)
             self.left_out = left
@@ -601,10 +609,16 @@ class DispatchService:
         )
 
     def _problems(self, run: Running, name: str, steps: list[Step]) -> list[str]:
-        return problems(steps, run.sites[name], started_by(name, run.triggers), self._here(run.cfg))
+        """What a change brings that would strand a case. What the site's own steps already do isn't the change's."""
+        site, starts, here = run.sites[name], started_by(name, run.triggers), self._here(run.cfg)
+        own = problems(site.steps, site, starts, here)
+        return [why for why in problems(steps, site, starts, here) if why not in own]
 
     def _change_warnings(self, run: Running, name: str, steps: list[Step]) -> list[str]:
-        return change_warnings(steps, started_by(name, run.triggers), self._here(run.cfg))
+        site, starts, here = run.sites[name], started_by(name, run.triggers), self._here(run.cfg)
+        own = problems(site.steps, site, starts, here)
+        already = [f"{why} (so it is in the site's setup too)" for why in problems(steps, site, starts, here) if why in own]
+        return already + change_warnings(steps, starts, here)
 
     def _lost_steps(self, run: Running | None = None) -> list[str]:
         """What has gone wrong since with the steps people turned on: a later setup took a role away, say."""
@@ -672,11 +686,15 @@ class DispatchService:
         async with self._setting_up:
             site, old = self._to_change(name, version)
             steps, base = change.plain(), plain(site.steps)
+            before = old.draft or old.live
+            if wrong := misfits(change.steps, site, {s["name"] for k in (old.draft, old.live) if k for s in k.steps}):
+                raise ValueError("; ".join(wrong))
             plan = ChangePlan(process=name, changed=False, version=old.version)
             plan.problems = self._problems(self.run, name, change.steps)
             plan.warnings = self._change_warnings(self.run, name, change.steps)
             if change.stage is ChangeStage.DRAFT:
-                new = old.model_copy(update={"draft": keep(steps, base, by)})
+                # what the site said when the change began, so that it moved on since still shows
+                new = old.model_copy(update={"draft": keep(steps, before.base if before else base, by)})
                 plan.changed = old.draft is None or old.draft.steps != steps
             else:
                 live = keep(steps, base, by) if steps != base else None
@@ -684,6 +702,8 @@ class DispatchService:
                     live = old.live
                 new = old.model_copy(update={"live": live, "draft": None})
                 plan.changed = new != old
+                if live and before and before.base != base:
+                    plan.warnings.append("the site's setup has brought other steps since this was begun, and these go before them")
             if dry_run:
                 return plan
             if plan.problems and change.stage is ChangeStage.ON:

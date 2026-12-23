@@ -108,7 +108,6 @@ async def test_a_case_from_an_older_release_keeps_the_steps_it_is_following() ->
         ([TRIAGE, CHECK | {"escalate_to": "opps"}, RESPOND], "nobody holds 'opps', who gets 'Check the house'"),
         ([TRIAGE, {"name": "check", "person": "adma"}, RESPOND], "no person 'adma'"),
         ([TRIAGE, CHECK | {"sla": "0m"}, RESPOND], "no time at all"),
-        ([TRIAGE, CHECK | {"name": "Check it"}, RESPOND], "must be lowercase"),
         ([{"name": "look", "agent": "seer"}, TRIAGE, RESPOND], "the first step can't be an agent's"),
         ([{"name": "look"}, TRIAGE, RESPOND], "names no one, and nobody holds 'default'"),
         ([TRIAGE, CHECK], "gives step 'respond' the alarm's own time"),
@@ -132,7 +131,7 @@ async def test_what_works_and_may_not_be_meant_is_a_warning() -> None:
     plan = await svc.change_process("alarm", change(TRIAGE, odd, RESPOND), "adam", version=0)
     assert plan.warnings == [
         "'check' has no time limit, so it never goes to 'owner'",
-        "work waiting for 'ops' pages nobody: it has no escalation",
+        "work waiting for 'ops' pages nobody until it is late: it has no escalation",
     ]
 
 
@@ -145,14 +144,13 @@ async def test_what_works_and_may_not_be_meant_is_a_warning() -> None:
         [TRIAGE | {"sla": "soon"}],
         [TRIAGE | {"sla": "99999999999999w"}],
         [TRIAGE | {"sla": "9999w"}],
-        [TRIAGE | {"form": {"type": "nonsense"}}],
         [TRIAGE | {"title": "x" * 201}],
         [TRIAGE | {"title": "a\x00b"}],
+        [TRIAGE | {"title": "Check \ud83d"}],
+        [TRIAGE | {"form": {"properties": {"x": {"maximum": float("nan")}}}}],
         [TRIAGE, {"name": ""}],
         [TRIAGE | {"role": "agent:seer"}],
         [TRIAGE, {"name": "brief", "agent": "agent:seer"}],
-        [TRIAGE | {"form": {"type": "string"}}],
-        [TRIAGE | {"form": {"properties": {"x": {"$ref": "#/nowhere"}}}}],
         [{"name": f"s{i}"} for i in range(31)],
     ],
 )
@@ -261,7 +259,7 @@ async def test_a_step_that_pages_no_person_says_so() -> None:
     said = (await svc.change_process("alarm", change(*steps, stage="draft"), "adam", version=0)).warnings
     assert said == [
         "if seer never does 'brief', no person gets it: give it a time limit and someone to go to",
-        "sam isn't paged for 'check': a step for one person only shows in their work",
+        "sam isn't paged for 'check' until it is late: it only shows in their work",
     ]
 
 
@@ -343,3 +341,58 @@ async def test_the_same_steps_again_after_the_site_moved_on_settle_it() -> None:
     await svc.set_up("hewie", hewie(), "adam")  # the process is gone, and what was changed about it goes with it
     await svc.set_up("other", hewie(look), "adam")
     assert svc.process("house")["changed"] is None and svc.process("house")["version"] == 3
+
+
+@pytest.mark.parametrize(
+    ("step", "why"),
+    [
+        ({"name": "Check it"}, "must be lowercase"),
+        ({"name": "check", "form": {"type": "nonsense"}}, "isn't a JSON Schema"),
+        ({"name": "check", "form": {"type": "string"}}, "no result ever fits"),
+        ({"name": "check", "form": {"properties": {"x": {"$ref": "#/nowhere"}}}}, "write it out"),
+    ],
+)
+async def test_a_new_step_that_cant_be_worked_is_not_even_a_draft(step: dict[str, Any], why: str) -> None:
+    svc = await node()
+    with pytest.raises(ValueError, match=why):
+        await svc.change_process("alarm", change(TRIAGE, step, RESPOND, stage="draft"), "adam", version=0)
+
+
+async def test_what_is_wrong_with_the_sites_own_steps_doesnt_stop_a_change() -> None:
+    form = {"$defs": {"n": {"type": "string"}}, "properties": {"note": {"$ref": "#/$defs/n"}}}
+    own = [{"name": "Look at it", "role": "on-call", "sla": "1h", "escalate_to": "gone", "form": form}]
+    house: dict[str, Any] = {"triggers": [], "roles": {}, "on_call": {}, "paging": {}}
+    svc = await node()
+    await svc.set_up("hewie", setup(processes={"house": {"steps": own}}, **house), "adam")
+    plan = await svc.change_process("house", change(*own, CHECK), "adam", version=0)
+    assert plan.changed and "nobody holds 'gone'" in plan.warnings[0]
+    await svc.set_up("hewie", setup(processes={"house": {"steps": [{"name": "look", "role": "on-call"}]}}, **house), "adam")
+    assert "Look at it" not in svc.health().get("detail", "") or "lowercase" not in svc.health()["detail"]
+
+
+async def test_a_draft_still_shows_that_the_site_moved_on_after_another_edit() -> None:
+    house: dict[str, Any] = {"triggers": [], "roles": {}, "on_call": {}, "paging": {}}
+    look = {"name": "look", "role": "on-call"}
+    svc = await node()
+    await svc.set_up("hewie", setup(processes={"house": {"steps": [look]}}, **house), "adam")
+    await svc.change_process("house", change(look, CHECK, stage="draft"), "adam", version=0)
+    await svc.set_up("hewie", setup(processes={"house": {"steps": [look, {"name": "safety", "role": "ops"}]}}, **house), "adam")
+    later = [look, CHECK | {"sla": "4h"}]
+    await svc.change_process("house", change(*later, stage="draft"), "adam", version=1)
+    assert svc.process("house")["draft"]["site_moved_on"]
+    plan = await svc.change_process("house", change(*later), "adam", version=2)
+    assert "brought other steps since" in plan.warnings[-1] and not svc.process("house")["changed"]["site_moved_on"]
+    plan = await svc.set_up("hewie", setup(processes={}, **house), "adam", dry_run=True)
+    assert "the steps that adam gave process 'house' on a screen go with it" in plan.warnings
+
+
+async def test_taking_down_a_setup_that_was_left_out_leaves_the_change() -> None:
+    db = Database("memory")
+    svc = await node(db)
+    look = {"name": "look", "role": "on-call"}
+    await svc.set_up("hewie", setup(processes={"house": {"steps": [look]}}, triggers=[], roles={}, on_call={}, paging={}), "adam")
+    await svc.change_process("house", change(look, CHECK), "adam", version=0)
+    svc = await node(db, processes=NODE["processes"] | {"house": {"steps": [look]}})  # the node's file has it now
+    assert "hewie" in svc.left_out
+    await svc.take_down("hewie", "adam")
+    assert svc.process("house")["changed"] and [s["name"] for s in svc.process("house")["steps"]] == ["look", "check"]

@@ -53,7 +53,7 @@ curl -X PUT "http://dispatch:8093/api/processes/alarm?version=0&by=adam" -H "Aut
 - **What closes the case from outside stays the site's.** `close_on` isn't part of a change.
 - **A change goes before the setup's steps,** and is kept when the setup is sent again. If the setup now brings other steps
   than the change began from, the answer says so, and so does `site_moved_on`; turning the same steps on again settles it. `DELETE` goes back to the site's. A setup that no
-  longer has the process takes the change with it.
+  longer has the process takes the change with it, and says so.
 - **If a later setup takes away a role that a change needs,** `/healthz` says `"ok": false` and which. It does
   too when a change doesn't load, such as one kept by a newer release, and new cases follow the site's steps meanwhile.
 - **Only a person changes a process.** An agent is refused. With sign-in it takes a role under `sign_in.setup`.

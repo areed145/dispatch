@@ -185,7 +185,7 @@ def create_app(
     async def processes(who: Reader) -> list[dict[str, Any]]:
         return [svc.process(p.name) for p in svc.processes.all()]
 
-    @app.get("/api/processes/{name}", summary="One process, with the version to send back when changing it")
+    @app.get("/api/processes/{name:path}", summary="One process, with the version to send back when changing it")
     async def process(who: Reader, name: str) -> dict[str, Any]:
         """The steps new cases follow. ``changed`` says who changed them on a screen, with the site's own; ``draft`` has steps
         nobody follows yet, and the ``problems`` that keep them from being turned on."""
@@ -195,7 +195,7 @@ def create_app(
 
         return await call(go)
 
-    @app.put("/api/processes/{name}", summary="Change a process's steps, as a draft or for the next case")
+    @app.put("/api/processes/{name:path}", summary="Change a process's steps, as a draft or for the next case")
     async def change_process(
         who: Installer, name: str, body: ProcessChange, version: int, by: str | None = None, dry_run: bool = False
     ) -> dict[str, Any]:
@@ -208,7 +208,7 @@ def create_app(
             raise HTTPException(422, str(e)) from e
         return plan.model_dump(mode="json")
 
-    @app.delete("/api/processes/{name}", summary="Put a process back to how its site has it")
+    @app.delete("/api/processes/{name:path}", summary="Put a process back to how its site has it")
     async def restore_process(
         who: Installer, name: str, version: int, by: str | None = None, draft: bool = False
     ) -> dict[str, Any]:
