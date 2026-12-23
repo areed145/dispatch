@@ -260,6 +260,8 @@ def may_change(who: Actor, draft: bool) -> None:
     """Changing how a case is worked takes ``setup``. An agent that may work can keep a draft, for a person to turn on."""
     if May.SETUP in who.may or (draft and who.name and ActorKind.of(who.name) is ActorKind.AGENT):
         return
+    if who.name and ActorKind.of(who.name) is ActorKind.AGENT:
+        raise HTTPException(403, f"{who.name} is an agent, so it may keep a draft and a person turns it on")
     raise HTTPException(403, NO_SETUP.format(who.name))
 
 
