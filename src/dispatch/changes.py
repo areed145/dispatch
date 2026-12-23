@@ -236,8 +236,8 @@ def problems(steps: list[Step], site: StepsProcess, starts: list[dict[str, Any]]
         if s.escalate_to and not here.held(s.escalate_to):
             out.append((s.name, f"nobody holds {s.escalate_to!r}, who gets {said!r} when time runs out"))
         if s.agent and not (s.escalate_to and (s.sla or has_alarms_time(s, starts))):
-            why = f"if {s.agent} never does {said!r}, no person gets it"
-            out.append((s.name, f"{why}: give it a time limit and someone to go to"))
+            stuck = f"if {s.agent} never does {said!r}, no person gets it"
+            out.append((s.name, f"{stuck}: give it a time limit and someone to go to"))
         if s.person and (why := here.stranger(s.person)):
             out.append((s.name, f"{said!r} would wait for no one: {why}"))
     for t in starts:

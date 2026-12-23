@@ -19,6 +19,7 @@ from dispatch.service import DispatchService
 from .test_recipients import ALARMS, NODE, node, went_off
 from .test_setups import setup
 
+BRIEF = {"name": "brief", "agent": "seer", "sla": "5m", "escalate_to": "ops"}
 TRIAGE: dict[str, Any] = {"name": "triage", "role": "on-call"}
 RESPOND: dict[str, Any] = {"name": "respond", "role": "ops"}
 CHECK: dict[str, Any] = {"name": "check", "title": "Check the house", "role": "ops", "sla": "2h", "escalate_to": "owner"}
