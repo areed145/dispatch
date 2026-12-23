@@ -19,6 +19,7 @@ from dispatch.service import DispatchService
 from .test_recipients import ALARMS, NODE, node, went_off
 from .test_setups import setup
 
+BRIEF = {"name": "brief", "agent": "seer", "sla": "5m", "escalate_to": "ops"}
 TRIAGE: dict[str, Any] = {"name": "triage", "role": "on-call"}
 RESPOND: dict[str, Any] = {"name": "respond", "role": "ops"}
 CHECK: dict[str, Any] = {"name": "check", "title": "Check the house", "role": "ops", "sla": "2h", "escalate_to": "owner"}
@@ -108,7 +109,10 @@ async def test_a_case_from_an_older_release_keeps_the_steps_it_is_following() ->
         ([TRIAGE, CHECK | {"escalate_to": "opps"}, RESPOND], "nobody holds 'opps', who gets 'Check the house'"),
         ([TRIAGE, {"name": "check", "person": "adma"}, RESPOND], "no person 'adma'"),
         ([TRIAGE, CHECK | {"sla": "0m"}, RESPOND], "no time at all"),
-        ([{"name": "look", "agent": "seer"}, TRIAGE, RESPOND], "the first step can't be an agent's"),
+        ([TRIAGE, {"name": "brief", "agent": "seer"}, RESPOND], "if seer never does 'brief', no person gets it"),
+        ([TRIAGE, {"name": "brief", "agent": "seer", "sla": "5m"}, RESPOND], "a time limit and someone to go to"),
+        ([TRIAGE, {"name": "brief", "agent": "seer", "escalate_to": "ops"}, RESPOND], "a time limit and someone to go to"),
+        ([BRIEF, TRIAGE, RESPOND], "the first step can't be an agent's"),
         ([{"name": "look"}, TRIAGE, RESPOND], "names no one, and nobody holds 'default'"),
         ([TRIAGE, CHECK], "gives step 'respond' the alarm's own time"),
     ],
@@ -258,9 +262,38 @@ async def test_a_step_that_pages_no_person_says_so() -> None:
     steps = [TRIAGE, {"name": "brief", "agent": "seer"}, {"name": "check", "person": "sam"}]
     said = (await svc.change_process("alarm", change(*steps, stage="draft"), "adam", version=0)).warnings
     assert said == [
-        "if seer never does 'brief', no person gets it: give it a time limit and someone to go to",
         "sam isn't paged for 'check': it only shows in their work",
     ]
+
+
+async def test_a_person_gets_an_agents_step_when_it_is_late() -> None:
+    svc = await node()
+    plan = await svc.change_process("alarm", change(TRIAGE, BRIEF, RESPOND), "adam", version=0)
+    assert plan.changed and not plan.problems
+    timed = ALARMS | {"sla_from": {"field": "data.respond_within_s", "steps": ["brief"]}}  # an alarm may not say its time
+    svc = await node(triggers=[timed])
+    with pytest.raises(ValueError, match="no person gets it"):
+        await svc.change_process("alarm", change(TRIAGE, BRIEF | {"sla": None}, RESPOND), "adam", version=0)
+
+
+async def test_what_a_site_leaves_to_an_agent_is_put_right_with_the_next_change() -> None:
+    alone = {"name": "brief", "agent": "seer", "sla": "5m"}
+    svc = await node(processes={"alarm": {"steps": [TRIAGE, alone, RESPOND]}})
+    assert not svc._lost_steps()  # the site's own steps go on working
+    for steps in ([TRIAGE, alone, CHECK, RESPOND], [TRIAGE, alone, RESPOND | {"title": "Go"}], [TRIAGE, BRIEF | {"sla": None}]):
+        with pytest.raises(ValueError, match="no person gets it"):
+            await svc.change_process("alarm", change(*steps), "adam", version=0)
+    as_it_was = await svc.change_process("alarm", change(TRIAGE, alone, RESPOND), "adam", version=0)
+    assert not as_it_was.problems
+    assert (await svc.change_process("alarm", change(TRIAGE, BRIEF, CHECK, RESPOND), "adam", version=0)).changed
+
+
+async def test_a_change_that_already_runs_doesnt_make_the_node_unwell(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = await node()
+    with monkeypatch.context() as m:
+        m.setattr("dispatch.service.left_to_agents", lambda steps: [])  # turned on before this was asked
+        await svc.change_process("alarm", change(TRIAGE, BRIEF | {"sla": None}, RESPOND), "adam", version=0)
+    assert not svc._lost_steps()
 
 
 async def test_with_sign_in_a_role_nobody_is_known_to_hold_is_a_warning() -> None:

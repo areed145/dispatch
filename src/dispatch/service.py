@@ -25,6 +25,7 @@ from .changes import (
     ProcessChange,
     StoredChange,
     keep,
+    left_to_agents,
     misfits,
     plain,
     problems,
@@ -619,6 +620,12 @@ class DispatchService:
         already = [f"{why} (so it is in the site's setup too)" for _, why in excused]
         return [why for step, why in found if (step, why) not in excused], already + change_warnings(steps, starts, here)
 
+    def _judged_change(self, name: str, steps: list[Step]) -> tuple[list[str], list[str]]:
+        """The same for steps a person is about to turn on, who can put right what the site left to an agent alone. Going back to
+        the site's own steps is always possible."""
+        found, said = self._judged(self.run, name, steps)
+        return found + (left_to_agents(steps) if plain(steps) != plain(self.run.sites[name].steps) else []), said
+
     def _lost_steps(self, run: Running | None = None) -> list[str]:
         """What has gone wrong since with the steps people turned on: a later setup took a role away, say. For
         a setup's answer (``run``) that includes what the site's own steps have wrong too; for the health check it doesn't."""
@@ -665,7 +672,7 @@ class DispatchService:
             draft = c.draft.model_dump(mode="json", exclude={"base"}) | {"site_moved_on": c.draft.base != base, "warnings": []}
             try:
                 steps = ProcessChange.model_validate({"steps": c.draft.steps}).steps
-                draft["problems"], draft["warnings"] = self._judged(self.run, name, steps)
+                draft["problems"], draft["warnings"] = self._judged_change(name, steps)
             except ValueError as e:  # kept by another release, say
                 draft["problems"] = [f"it doesn't load, so drop it: {e}"]
             out["draft"] = draft
@@ -694,7 +701,7 @@ class DispatchService:
             if wrong := misfits(change.steps, site, [s for k in (old.draft, old.live) if k for s in k.steps]):
                 raise ValueError("; ".join(wrong))
             plan = ChangePlan(process=name, changed=False, version=old.version)
-            plan.problems, plan.warnings = self._judged(self.run, name, change.steps)
+            plan.problems, plan.warnings = self._judged_change(name, change.steps)
             if change.stage is ChangeStage.DRAFT:
                 # what the site said when the change began, so that it moved on since still shows
                 new = old.model_copy(update={"draft": keep(steps, before.base if before else base, by)})

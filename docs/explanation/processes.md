@@ -45,11 +45,13 @@ curl -X PUT "http://dispatch:8093/api/processes/alarm?version=0&by=adam" -H "Aut
   (`close_on`) is always what the process says now. A case of a plug-in's process type follows its process by name.
 - **Steps that would strand a case can't be turned on:** a role nobody holds, a person nobody knows, no one named where
   nobody will have accepted the case and nobody holds the queue, no time at all, an agent first where a person accepts the
-  case, or a step missing that a trigger gives the alarm's own time to respond.
-- **What works and may not be meant is a warning:** someone to go to and no time limit, a queue that pages nobody, a step
-  for one person (who isn't paged), or an agent's step that no person gets if the agent never does it. With sign-in, so is a
-  role nobody here is known to hold, because people's own groups give them roles Dispatch can't list. A node that names no
+  case, an agent's step without a time limit of its own and someone it goes to then, or a step missing
+  that a trigger gives the alarm's own time to respond.
+- **What works and may not be meant is a warning:** someone to go to and no time limit, a queue that pages nobody,
+  or a step for one person (who isn't paged). With sign-in, so is a role nobody here is known to hold, because people's own groups give them roles Dispatch can't list. A node that names no
   people at all can't say who is missing.
+- **An agent's step in the site's own setup goes on working without them.** Whoever next changes the process on a screen has to
+  give them, or go back to the site's steps.
 - **What closes the case from outside stays the site's.** `close_on` isn't part of a change.
 - **A change goes before the setup's steps,** and is kept when the setup is sent again. If the setup now brings other steps
   than the change began from, the answer says so, and so does `site_moved_on`; turning the same steps on again settles it. `DELETE` goes back to the site's. A setup that no

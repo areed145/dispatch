@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A step given to an agent can't be turned on from a screen without a time limit of its own and someone it goes to when that
+  runs out, so that a person gets it. It was a warning (areed145/relay#226). A step like that in a site's own setup, or in a
+  change that already runs, goes on working, and has to be given both when the process is next changed on a screen.
 - A case keeps the steps it opened with. A setup or a config file with other steps for a process reached the cases that were
   already open (areed145/relay#224).
 - An agent can't change who hears about an alarm or what a site adds, by its own token or as a name it gives. A request that
