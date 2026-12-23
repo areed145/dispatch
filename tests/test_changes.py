@@ -270,9 +270,30 @@ async def test_a_person_gets_an_agents_step_when_it_is_late() -> None:
     svc = await node()
     plan = await svc.change_process("alarm", change(TRIAGE, BRIEF, RESPOND), "adam", version=0)
     assert plan.changed and not plan.problems
-    timed = ALARMS | {"sla_from": {"field": "data.respond_within_s", "steps": ["brief"]}}  # the alarm's own time will do
+    timed = ALARMS | {"sla_from": {"field": "data.respond_within_s", "steps": ["brief"]}}  # an alarm may not say its time
     svc = await node(triggers=[timed])
-    assert not (await svc.change_process("alarm", change(TRIAGE, BRIEF | {"sla": None}, RESPOND), "adam", version=0)).problems
+    with pytest.raises(ValueError, match="no person gets it"):
+        await svc.change_process("alarm", change(TRIAGE, BRIEF | {"sla": None}, RESPOND), "adam", version=0)
+
+
+async def test_what_a_site_leaves_to_an_agent_is_put_right_with_the_next_change() -> None:
+    alone = {"name": "brief", "agent": "seer", "sla": "5m"}
+    svc = await node(processes={"alarm": {"steps": [TRIAGE, alone, RESPOND]}})
+    assert not svc._lost_steps()  # the site's own steps go on working
+    for steps in ([TRIAGE, alone, CHECK, RESPOND], [TRIAGE, alone, RESPOND | {"title": "Go"}], [TRIAGE, BRIEF | {"sla": None}]):
+        with pytest.raises(ValueError, match="no person gets it"):
+            await svc.change_process("alarm", change(*steps), "adam", version=0)
+    as_it_was = await svc.change_process("alarm", change(TRIAGE, alone, RESPOND), "adam", version=0)
+    assert not as_it_was.problems
+    assert (await svc.change_process("alarm", change(TRIAGE, BRIEF, CHECK, RESPOND), "adam", version=0)).changed
+
+
+async def test_a_change_that_already_runs_doesnt_make_the_node_unwell(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = await node()
+    with monkeypatch.context() as m:
+        m.setattr("dispatch.service.left_to_agents", lambda steps: [])  # turned on before this was asked
+        await svc.change_process("alarm", change(TRIAGE, BRIEF | {"sla": None}, RESPOND), "adam", version=0)
+    assert not svc._lost_steps()
 
 
 async def test_with_sign_in_a_role_nobody_is_known_to_hold_is_a_warning() -> None:

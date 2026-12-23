@@ -214,9 +214,14 @@ def lands(steps: list[Step], i: int, starts: list[dict[str, Any]], here: Here) -
     return list(dict.fromkeys(t["queue"] or here.default_queue for t in starts if not (i and t["triage"])))
 
 
-def has_alarms_time(s: Step, starts: list[dict[str, Any]]) -> bool:
-    """Whether something that starts the process gives the step its time."""
-    return any(t["timed"] is not None and (not t["timed"] or s.name in t["timed"]) for t in starts)
+def left_to_agents(steps: list[Step]) -> list[str]:
+    """The agents' steps that no person would get if the agent never did them. An alarm's own time to respond doesn't count: an
+    alarm needn't have one. Asked when a person changes a process, not of steps that already run."""
+    return [
+        f"if {s.agent} never does {s.title or s.name!r}, no person gets it: give it a time limit and someone to go to"
+        for s in steps
+        if s.agent and not (s.escalate_to and s.sla)
+    ]
 
 
 def problems(steps: list[Step], site: StepsProcess, starts: list[dict[str, Any]], here: Here) -> list[tuple[str, str]]:
@@ -235,9 +240,6 @@ def problems(steps: list[Step], site: StepsProcess, starts: list[dict[str, Any]]
                 out.append((s.name, f"{said!r} names no one, and nobody holds {queue!r}, where it would wait: say who does it"))
         if s.escalate_to and not here.held(s.escalate_to):
             out.append((s.name, f"nobody holds {s.escalate_to!r}, who gets {said!r} when time runs out"))
-        if s.agent and not (s.escalate_to and (s.sla or has_alarms_time(s, starts))):
-            stuck = f"if {s.agent} never does {said!r}, no person gets it"
-            out.append((s.name, f"{stuck}: give it a time limit and someone to go to"))
         if s.person and (why := here.stranger(s.person)):
             out.append((s.name, f"{said!r} would wait for no one: {why}"))
     for t in starts:
@@ -256,7 +258,7 @@ def warnings(steps: list[Step], starts: list[dict[str, Any]], here: Here) -> lis
     out: list[str] = []
     for i, s in enumerate(steps):
         said = s.title or s.name
-        timed = has_alarms_time(s, starts)
+        timed = any(t["timed"] is not None and (not t["timed"] or s.name in t["timed"]) for t in starts)
         if s.escalate_to and not s.sla and not timed:
             out.append(f"{said!r} has no time limit, so it never goes to {s.escalate_to!r}")
         queues = [s.role] if s.role else lands(steps, i, starts, here)
