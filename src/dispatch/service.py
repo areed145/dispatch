@@ -21,6 +21,7 @@ from .changes import (
     ChangePlan,
     ChangeStage,
     ChangeStore,
+    Here,
     ProcessChange,
     StoredChange,
     keep,
@@ -382,7 +383,7 @@ class DispatchService:
         return Running(merge(self.file, setups), self.changes.live())
 
     def _keep_steps(self) -> None:
-        """Give the open cases of an older release the steps they are following, so a change leaves them alone too."""
+        """Give the open cases that an older release opened the steps they are following, before those change."""
         for r in self.db.query("SELECT DISTINCT process FROM dispatch_cases WHERE state = 'open' AND steps IS NULL"):
             try:
                 kept = follows(self.processes.get(r["process"]))
@@ -395,12 +396,24 @@ class DispatchService:
                 )
 
     def process_of(self, case: Case) -> Process:
-        """The process a case follows: the steps it opened with, whatever became of them since."""
+        """The process a case follows: the steps it opened with, whatever became of them since. What closes it from outside is
+        the process's own, as its trigger sends what the process says now."""
         row = self.db.one("SELECT steps FROM dispatch_cases WHERE id = ?", (case.id,))
-        if row and row["steps"]:
-            kept = loads(row["steps"])
-            return StepsProcess(case.process, kept["steps"], kept["close_on"])
-        return self.processes.get(case.process)
+        if row is None or not row["steps"]:
+            return self.processes.get(case.process)
+        kept = loads(row["steps"])
+        try:
+            live = self.processes.get(case.process)
+        except LookupError:
+            live = None
+        close_on = live.close_on if isinstance(live, StepsProcess) else kept["close_on"]
+        try:
+            return StepsProcess(case.process, kept["steps"], close_on)
+        except ValueError as e:  # kept by another release, say
+            if live is None:
+                raise
+            log.error("the steps that case %s opened with don't load, so it follows its process as it is now: %s", case.id, e)
+            return live
 
     def _use(self, run: Running) -> None:
         self.run, self.cfg, self.processes, self.triggers = run, run.cfg, run.processes, run.triggers
@@ -433,6 +446,7 @@ class DispatchService:
         async with self._setting_up:
             rows = self.setups.rows()
             sound, left = self._sound([r for r in rows if r["site"] != site])
+            had = next((Setup.model_validate(r["body"]) for r in rows if r["site"] == site and site not in self.left_out), None)
             order = [r["site"] for r in rows] + [site]
             wanted = sound | {site: setup}
             run = self._running({s: wanted[s] for s in dict.fromkeys(order) if s in wanted})
@@ -447,6 +461,9 @@ class DispatchService:
                 return plan
             if changed:
                 with self.db.transaction():
+                    self._keep_steps()
+                    if had:
+                        self._forget_changes(had, setup)
                     self.setups.put(site, setup, by)
                     self.outbox.record("setup.changed", f"setup:{site}", {"site": site, "by": by, **plan.names}, actor=by)
             self.left_out = left
@@ -466,6 +483,8 @@ class DispatchService:
             check(run, self.file)
             self._spare(run)
             with self.db.transaction():
+                self._keep_steps()
+                self._forget_changes(gone.setup)
                 self.setups.remove(site)
                 self.outbox.record("setup.removed", f"setup:{site}", {"site": site, "by": by, **gone.setup.names()}, actor=by)
             self.left_out = left
@@ -570,26 +589,40 @@ class DispatchService:
             return old
 
     # -- the steps a person gave a process ---------------------------------------------------------------------
-    def _problems(self, run: Running, name: str, steps: list[Step]) -> list[str]:
-        def held(role: str) -> bool:
-            return run.cfg.sign_in is not None or self._held(run.cfg, role)  # then people's own groups give them roles
+    def _here(self, cfg: Config) -> Here:
+        given = {r for held in cfg.sign_in.roles.values() for r in held} if cfg.sign_in else set()
+        return Here(
+            known=lambda role: self._held(cfg, role) or role in given,
+            signed_in=cfg.sign_in is not None,
+            nobody_named=not cfg.on_call.rotas and not any(cfg.roles.values()),
+            stranger=lambda person: stranger(cfg, person),
+            default_queue=cfg.default_queue,
+            paged=set(cfg.paging.escalation) if cfg.paging else None,
+        )
 
-        return problems(steps, run.sites[name], started_by(name, run.triggers), held, lambda p: stranger(run.cfg, p))
+    def _problems(self, run: Running, name: str, steps: list[Step]) -> list[str]:
+        return problems(steps, run.sites[name], started_by(name, run.triggers), self._here(run.cfg))
 
     def _change_warnings(self, run: Running, name: str, steps: list[Step]) -> list[str]:
-        paged = set(run.cfg.paging.escalation) if run.cfg.paging else None
-        return change_warnings(steps, started_by(name, run.triggers), paged)
+        return change_warnings(steps, started_by(name, run.triggers), self._here(run.cfg))
 
     def _lost_steps(self, run: Running | None = None) -> list[str]:
         """What has gone wrong since with the steps people turned on: a later setup took a role away, say."""
         run = run or self.run
-        out = []
+        said = "has its site's steps, because the ones a person gave it don't load"
+        out = [f"process {name!r} {said}: {why}" for name, why in run.set_aside.items()]
         for name in self.changes.live():
-            if name in run.sites:
-                live = run.processes.get(name)
-                assert isinstance(live, StepsProcess)
+            live = run.processes.get(name) if name in run.sites and name not in run.set_aside else None
+            if isinstance(live, StepsProcess):
                 out += [f"process {name!r}, as changed on a screen: {why}" for why in self._problems(run, name, live.steps)]
         return out
+
+    def _forget_changes(self, gone: Setup, now: Setup | None = None) -> None:
+        """Drop the changes to processes that a site no longer has, so another's of the same name starts from its own steps."""
+        for name in gone.processes:
+            c = self.changes.get(name)
+            if (now is None or name not in now.processes) and (c.live or c.draft):
+                self.changes.put(c.model_copy(update={"live": None, "draft": None}))
 
     def _changed_steps(self, run: Running, setup: Setup) -> list[str]:
         """The processes in a setup that people changed on a screen, where it brings other steps than they started from."""
@@ -610,12 +643,14 @@ class DispatchService:
         if c.live:
             out["changed"] = {"at": c.live.at, "by": c.live.by, "site_steps": base, "site_moved_on": c.live.base != base}
         if c.draft:
-            steps = [Step.model_validate(s) for s in c.draft.steps]
-            out["draft"] = c.draft.model_dump(mode="json", exclude={"base"}) | {
-                "site_moved_on": c.draft.base != base,
-                "problems": self._problems(self.run, name, steps),
-                "warnings": self._change_warnings(self.run, name, steps),
-            }
+            draft = c.draft.model_dump(mode="json", exclude={"base"}) | {"site_moved_on": c.draft.base != base, "warnings": []}
+            try:
+                steps = ProcessChange.model_validate({"steps": c.draft.steps}).steps
+                draft["warnings"] = self._change_warnings(self.run, name, steps)
+                draft["problems"] = self._problems(self.run, name, steps)
+            except ValueError as e:  # kept by another release, say
+                draft["problems"] = [f"it doesn't load, so drop it: {e}"]
+            out["draft"] = draft
         return out
 
     def _to_change(self, name: str, version: int) -> tuple[StepsProcess, StoredChange]:
@@ -644,10 +679,11 @@ class DispatchService:
                 new = old.model_copy(update={"draft": keep(steps, base, by)})
                 plan.changed = old.draft is None or old.draft.steps != steps
             else:
-                running = old.live.steps if old.live else base
-                live = old.live if steps == running and steps != base else None if steps == base else keep(steps, base, by)
+                live = keep(steps, base, by) if steps != base else None
+                if live and old.live and (old.live.steps, old.live.base) == (steps, base):
+                    live = old.live
                 new = old.model_copy(update={"live": live, "draft": None})
-                plan.changed = steps != running or old.draft is not None
+                plan.changed = new != old
             if dry_run:
                 return plan
             if plan.problems and change.stage is ChangeStage.ON:
@@ -670,6 +706,7 @@ class DispatchService:
     def _change(self, old: StoredChange, new: StoredChange, by: str) -> int:
         """Keep it and put it to work; its new version. The next case follows it, so its triggers and pages stay as they are."""
         with self.db.transaction():
+            self._keep_steps()
             version = self.changes.put(new).version
             if new.live != old.live:
                 run = Running(self.cfg, self.changes.live())

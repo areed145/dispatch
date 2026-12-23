@@ -108,6 +108,7 @@ class Running:
         """``changes`` are the steps people gave a process on a screen (:mod:`dispatch.changes`), by its name."""
         self.cfg = cfg
         self.sites: dict[str, StepsProcess] = {}  # the processes a person may change, as the node's file or its site has them
+        self.set_aside: dict[str, str] = {}  # a process whose changed steps don't load, and why
         try:
             self.processes = Processes(cfg.processes)
             self.triggers: list[Trigger] = [build(t) for t in cfg.triggers]
@@ -117,8 +118,11 @@ class Running:
             if type(p := self.processes.get(name)) is StepsProcess:
                 self.sites[name] = p
         for name, steps in (changes or {}).items():
-            if site := self.sites.get(name):  # one whose process was taken away waits for it to come back
-                self.processes.replace(StepsProcess(name, steps, site.close_on, site.description))
+            if site := self.sites.get(name):
+                try:
+                    self.processes.replace(StepsProcess(name, steps, site.close_on, site.description))
+                except ValueError as e:  # kept by another release, say: the site's own steps are better than not starting
+                    self.set_aside[name] = str(e)
 
 
 def merge(file: Config, setups: dict[str, Setup]) -> Config:

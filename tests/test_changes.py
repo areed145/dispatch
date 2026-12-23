@@ -110,6 +110,7 @@ async def test_a_case_from_an_older_release_keeps_the_steps_it_is_following() ->
         ([TRIAGE, CHECK | {"sla": "0m"}, RESPOND], "no time at all"),
         ([TRIAGE, CHECK | {"name": "Check it"}, RESPOND], "must be lowercase"),
         ([{"name": "look", "agent": "seer"}, TRIAGE, RESPOND], "the first step can't be an agent's"),
+        ([{"name": "look"}, TRIAGE, RESPOND], "names no one, and nobody holds 'default'"),
         ([TRIAGE, CHECK], "gives step 'respond' the alarm's own time"),
     ],
 )
@@ -146,6 +147,12 @@ async def test_what_works_and_may_not_be_meant_is_a_warning() -> None:
         [TRIAGE | {"sla": "9999w"}],
         [TRIAGE | {"form": {"type": "nonsense"}}],
         [TRIAGE | {"title": "x" * 201}],
+        [TRIAGE | {"title": "a\x00b"}],
+        [TRIAGE, {"name": ""}],
+        [TRIAGE | {"role": "agent:seer"}],
+        [TRIAGE, {"name": "brief", "agent": "agent:seer"}],
+        [TRIAGE | {"form": {"type": "string"}}],
+        [TRIAGE | {"form": {"properties": {"x": {"$ref": "#/nowhere"}}}}],
         [{"name": f"s{i}"} for i in range(31)],
     ],
 )
@@ -224,7 +231,7 @@ def test_over_http() -> None:
         assert c.get("/api/processes/nope").status_code == 404
         got = c.get("/api/processes/alarm").json()
         assert got["can_change"] and got["version"] == 0
-        assert got["started_by"] == [{"trigger": "sigint-alarms", "triage": True, "timed": None}]
+        assert got["started_by"] == [{"trigger": "sigint-alarms", "queue": None, "triage": True, "timed": None}]
         assert c.put("/api/processes/alarm", json=body).status_code == 422, "it says which version it changes"
         lost = {"steps": [TRIAGE | {"role": "nobody"}], "stage": "on"}
         assert "nobody holds" in c.put("/api/processes/alarm?version=0", json=lost).json()["detail"]
@@ -236,3 +243,103 @@ def test_over_http() -> None:
             "process": "alarm", "changed": True, "version": 2, "problems": [], "warnings": [],
         }  # fmt: skip
         assert not c.get("/api/processes/task").json()["can_change"]
+
+
+async def test_a_step_for_no_one_goes_to_whoever_accepted_or_is_refused() -> None:
+    accepted = await node()
+    assert not (await accepted.change_process("alarm", change(TRIAGE, {"name": "check"}), "adam", version=0)).problems
+    opened = await node(triggers=[ALARMS | {"triage": False}])  # nobody accepts it, so there is no one to go to
+    with pytest.raises(ValueError, match="'check' names no one"):
+        await opened.change_process("alarm", change(TRIAGE, {"name": "check"}), "adam", version=0)
+    queued = await node(triggers=[ALARMS | {"triage": False, "queue": "ops"}])
+    assert not (await queued.change_process("alarm", change(TRIAGE, {"name": "check"}), "adam", version=0)).problems
+
+
+async def test_a_step_that_pages_no_person_says_so() -> None:
+    svc = await node()
+    steps = [TRIAGE, {"name": "brief", "agent": "seer"}, {"name": "check", "person": "sam"}]
+    said = (await svc.change_process("alarm", change(*steps, stage="draft"), "adam", version=0)).warnings
+    assert said == [
+        "if seer never does 'brief', no person gets it: give it a time limit and someone to go to",
+        "sam isn't paged for 'check': a step for one person only shows in their work",
+    ]
+
+
+async def test_with_sign_in_a_role_nobody_is_known_to_hold_is_a_warning() -> None:
+    sign_in = {"issuer": "https://id.example", "audience": ["dispatch"], "roles": {"plant-ops": ["ops"]}}
+    svc = await node(sign_in=sign_in)
+    plan = await svc.change_process("alarm", change(TRIAGE | {"role": "opps"}, RESPOND), "adam", version=0, dry_run=True)
+    assert (
+        not plan.problems and "no one here is known to hold 'opps', so who gets 'triage' is up to who signs in" in plan.warnings
+    )
+    plan = await svc.change_process("alarm", change({"name": "look"}), "adam", version=0, dry_run=True)
+    assert "names no one" in plan.problems[0]
+
+
+async def test_a_node_that_names_nobody_cant_say_who_is_missing() -> None:
+    svc = await node(roles={}, paging=None)
+    assert not (await svc.change_process("alarm", change(TRIAGE, CHECK, RESPOND), "adam", version=0)).problems
+
+
+@pytest.mark.parametrize("close", [{"close_on": ["cleared", "ended"]}, {"close_on": ["ended"], "message": "ended"}])
+async def test_an_open_case_closes_the_way_its_process_does_now(close: dict[str, Any]) -> None:
+    house = {"close_on": [], "steps": [TRIAGE]}
+    trigger = ALARMS | {"name": "house", "process": "house", "open": "sigint.*.alert.opened"}
+    svc = await node(triggers=[], processes={})
+    await svc.set_up("hewie", setup(processes={"house": house}, triggers=[trigger], paging={}), "adam")
+    case = await alarm(svc, "a-1")
+    trigger |= {"message": close["message"]} if "message" in close else {}
+    await svc.set_up(
+        "hewie", setup(processes={"house": house | {"close_on": close["close_on"]}}, triggers=[trigger], paging={}), "adam"
+    )
+    bus: Any = svc.bus
+    await bus.deliver(went_off("a-1", kind="closed"))
+    assert svc.case(case).state == "closed"
+
+
+async def test_what_another_release_kept_stops_nothing() -> None:
+    db = Database("memory")
+    svc = await node(db)
+    await svc.change_process("alarm", change(TRIAGE, CHECK), "adam", version=0)
+    await svc.change_process("alarm", change(TRIAGE, stage="draft"), "adam", version=1)
+    case = await alarm(svc, "a-1")
+    for table, column in (
+        ("dispatch_process_changes", "live"),
+        ("dispatch_process_changes", "draft"),
+        ("dispatch_cases", "steps"),
+    ):
+        db.execute(f'UPDATE {table} SET {column} = REPLACE({column}, \'"name"\', \'"later": 1, "name"\')')
+    svc = await node(db)
+    assert "don't load" in svc.health()["detail"]
+    shown = svc.process("alarm")
+    assert [s["name"] for s in shown["steps"]] == ["triage", "respond"] and "drop it" in shown["draft"]["problems"][0]
+    assert await walk(svc, case) == ["triage", "respond"]
+    await svc.restore_process("alarm", "adam", version=2)
+    assert svc.health()["ok"]
+
+
+async def test_a_case_without_kept_steps_gets_them_before_a_change() -> None:
+    svc = await node()
+    old = await alarm(svc, "a-1")
+    svc.db.execute("UPDATE dispatch_cases SET steps = NULL")  # an older Dispatch still running beside this one opened it
+    await svc.change_process("alarm", change(TRIAGE, CHECK, RESPOND), "adam", version=0)
+    assert await walk(svc, old) == ["triage", "respond"]
+
+
+async def test_the_same_steps_again_after_the_site_moved_on_settle_it() -> None:
+    svc = await node()
+    look = {"name": "look", "role": "on-call"}
+
+    def hewie(*steps: dict[str, Any]) -> Any:
+        return setup(processes={"house": {"steps": list(steps)}} if steps else {}, triggers=[], roles={}, on_call={}, paging={})
+
+    await svc.set_up("hewie", hewie(look), "adam")
+    await svc.change_process("house", change(look, CHECK), "adam", version=0)
+    await svc.set_up("hewie", hewie(look | {"sla": "1h"}), "adam")
+    assert svc.process("house")["changed"]["site_moved_on"]
+    assert (await svc.change_process("house", change(look, CHECK), "adam", version=1)).changed
+    assert not svc.process("house")["changed"]["site_moved_on"]
+
+    await svc.set_up("hewie", hewie(), "adam")  # the process is gone, and what was changed about it goes with it
+    await svc.set_up("other", hewie(look), "adam")
+    assert svc.process("house")["changed"] is None and svc.process("house")["version"] == 3
