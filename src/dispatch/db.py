@@ -62,6 +62,8 @@ class Database:
         self.tx = 0  # counts outer transactions, so the outbox knows which events were written in one step
 
     def _sql(self, sql: str) -> str:
+        if "%" in sql:  # Postgres's driver reads it as a parameter, so a pattern goes in as one
+            raise ValueError("write a pattern with % as a parameter, not in the SQL")
         return sql.replace("?", "%s") if self.dialect == "postgres" else sql
 
     def script(self, ddl: str) -> None:

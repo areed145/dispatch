@@ -54,6 +54,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- On Postgres, an alarm with a recipient rule opened no case, so nobody was paged (#63). SQLite, which the lake runs, was fine. A
+  pattern written into the SQL is now refused on both, so a test finds the next one.
 - A step still open when its case closes, or is cancelled, declined or merged, gets an event of its own,
   `work.task.cancelled`, with who had it and why it ended (areed145/relay#211). Its last event said it was still waiting,
   so a skipped step couldn't be told from an open one. The console's history names the step. Steps cancelled by an older
