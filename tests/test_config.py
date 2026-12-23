@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from dispatch.config import load_config
+from dispatch.db import Database
 
 
 def test_an_empty_token_variable_is_the_same_as_an_unset_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -30,3 +31,10 @@ def test_a_file_that_asks_for_no_token_still_runs_open(tmp_path: Path, monkeypat
     assert not load_config(f).http.token
     monkeypatch.delenv("DISPATCH_TOKEN")
     assert not load_config(f).http.token
+
+
+def test_a_pattern_in_the_sql_is_refused_on_sqlite_as_postgres_would() -> None:
+    db = Database("memory")
+    with pytest.raises(ValueError, match="as a parameter"):
+        db.query("SELECT 1 AS n WHERE 'a' LIKE 'a%'")
+    assert db.query("SELECT 1 AS n WHERE 'a' LIKE ?", ("a%",)) == [{"n": 1}]

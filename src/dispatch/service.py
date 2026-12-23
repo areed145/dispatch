@@ -1327,8 +1327,8 @@ class DispatchService:
         assignee = step.person or (None if (step.role or step.agent) else case.data.get("assignee")) or None
         queue = step.role or (f"agent:{step.agent}" if step.agent else None) or case.data.get("queue") or self.cfg.default_queue
         to = case.data.get(TO)
-        people = "SELECT id FROM dispatch_tasks WHERE case_id = ? AND COALESCE(queue, '') NOT LIKE 'agent:%'"
-        if to and not step.agent and not self.db.one(people, (case.id,)):  # the first step that is not an agent's
+        people = "SELECT id FROM dispatch_tasks WHERE case_id = ? AND COALESCE(queue, '') NOT LIKE ?"
+        if to and not step.agent and not self.db.one(people, (case.id, "agent:%")):  # the first step that is not an agent's
             assignee, queue = None, to
         due = t + parse_duration(step.sla) if step.sla else None
         respond = case.data.get(RESPOND)
