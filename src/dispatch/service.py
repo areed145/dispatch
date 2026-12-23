@@ -606,22 +606,31 @@ class DispatchService:
         )
 
     def _judged(self, run: Running, name: str, steps: list[Step]) -> tuple[list[str], list[str]]:
-        """The problems and warnings of a change. What the site's own steps already do wrong is a warning."""
+        """The problems and warnings of a change. What the site's own steps already do wrong is a warning, while everyone who had
+        the case before that step still does."""
         site, starts, here = run.sites[name], started_by(name, run.triggers), self._here(run.cfg)
         own, found = problems(site.steps, site, starts, here), problems(steps, site, starts, here)
-        already = [f"{why} (so it is in the site's setup too)" for step, why in found if (step, why) in own]
-        return [why for step, why in found if (step, why) not in own], already + change_warnings(steps, starts, here)
+        was, now = [s.name for s in site.steps], [s.name for s in steps]
+        excused = [
+            (step, why)
+            for step, why in found
+            if (step, why) in own and (step not in now or set(was[: was.index(step)]) <= set(now[: now.index(step)]))
+        ]
+        already = [f"{why} (so it is in the site's setup too)" for _, why in excused]
+        return [why for step, why in found if (step, why) not in excused], already + change_warnings(steps, starts, here)
 
     def _lost_steps(self, run: Running | None = None) -> list[str]:
-        """What has gone wrong since with the steps people turned on: a later setup took a role away, say."""
-        run = run or self.run
+        """What has gone wrong since with the steps people turned on: a later setup took a role away, say. For
+        a setup's answer (``run``) that includes what the site's own steps have wrong too; for the health check it doesn't."""
+        check, run = run is None, run or self.run
         said = "has its site's steps, because the ones a person gave it don't load"
         out = [f"process {name!r} {said}: {why}" for name, why in run.set_aside.items()]
         for name in self.changes.live():
             live = run.processes.get(name) if name in run.sites and name not in run.set_aside else None
             if isinstance(live, StepsProcess):
-                found = problems(live.steps, run.sites[name], started_by(name, run.triggers), self._here(run.cfg))
-                out += [f"process {name!r}, as changed on a screen: {why}" for _, why in found]
+                found = [w for _, w in problems(live.steps, run.sites[name], started_by(name, run.triggers), self._here(run.cfg))]
+                whys = self._judged(run, name, live.steps)[0] if check else found
+                out += [f"process {name!r}, as changed on a screen: {why}" for why in whys]
         return out
 
     def _lost_changes(self, had: dict[str, Any], run: Running) -> list[StoredChange]:

@@ -427,3 +427,13 @@ async def test_a_left_out_setup_takes_its_own_changes_with_it() -> None:
     assert "hewie" in svc.left_out
     await svc.take_down("hewie", "adam")
     assert not svc.changes.live()
+
+
+async def test_a_step_the_site_strands_cant_come_first() -> None:
+    look = {"name": "look", "role": "gone"}
+    svc = await node(processes={"alarm": {"steps": [TRIAGE, look]}})
+    for steps in ([look], [look, TRIAGE]):
+        plan = await svc.change_process("alarm", change(*steps), "adam", version=0, dry_run=True)
+        assert plan.problems == ["nobody holds 'gone', so 'look' would wait for no one"]
+    assert (await svc.change_process("alarm", change(TRIAGE, CHECK, look), "adam", version=0)).changed
+    assert svc.health()["ok"], "it was so before the change"
