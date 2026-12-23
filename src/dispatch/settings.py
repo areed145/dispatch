@@ -26,7 +26,10 @@ def parse_duration(text: str | int | float) -> timedelta:
     m = _DURATION.match(text.strip())
     if not m:
         raise ValueError(f"duration {text!r} must look like 30s, 15m, 12h, 7d or 2w")
-    return timedelta(**{_UNITS[m.group(2)]: int(m.group(1))})
+    try:
+        return timedelta(**{_UNITS[m.group(2)]: int(m.group(1))})
+    except OverflowError as e:
+        raise ValueError(f"duration {text!r} is too long") from e
 
 
 def env(value: str | None) -> str | None:

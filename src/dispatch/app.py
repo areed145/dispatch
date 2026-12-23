@@ -20,6 +20,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .changes import ProcessChange
 from .config import Config
 from .db import Database
 from .errors import WorkError
@@ -182,7 +183,38 @@ def create_app(
 
     @app.get("/api/processes")
     async def processes(who: Reader) -> list[dict[str, Any]]:
-        return [p.describe() for p in svc.processes.all()]
+        return [svc.process(p.name) for p in svc.processes.all()]
+
+    @app.get("/api/processes/{name:path}", summary="One process, with the version to send back when changing it")
+    async def process(who: Reader, name: str) -> dict[str, Any]:
+        """The steps new cases follow. ``changed`` says who changed them on a screen, with the site's own; ``draft`` has steps
+        nobody follows yet, and the ``problems`` that keep them from being turned on."""
+
+        async def go() -> dict[str, Any]:
+            return svc.process(name)
+
+        return await call(go)
+
+    @app.put("/api/processes/{name:path}", summary="Change a process's steps, as a draft or for the next case")
+    async def change_process(
+        who: Installer, name: str, body: ProcessChange, version: int, by: str | None = None, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """All of its steps, in place of the ones it has. Open cases keep theirs. ``dry_run`` says what is wrong with them and
+        saves nothing. 409 when someone changed it since, 422 when a case would wait for no one."""
+        try:
+            named = who.named(by, "by", "api")
+            plan = await call(lambda: svc.change_process(name, body, named, version=version, dry_run=dry_run))
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        return plan.model_dump(mode="json")
+
+    @app.delete("/api/processes/{name:path}", summary="Put a process back to how its site has it")
+    async def restore_process(
+        who: Installer, name: str, version: int, by: str | None = None, draft: bool = False
+    ) -> dict[str, Any]:
+        """For the next case, and without its draft. ``draft`` drops only the draft."""
+        plan = await call(lambda: svc.restore_process(name, who.named(by, "by", "api"), version=version, draft=draft))
+        return plan.model_dump(mode="json")
 
     @app.get("/api/setups", summary="What each site adds to this node")
     async def setups(who: Reader) -> list[dict[str, Any]]:

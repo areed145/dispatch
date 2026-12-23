@@ -8,7 +8,7 @@ claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
 
 | Tool | Does |
 |---|---|
-| `list_processes` | Every process, with steps, SLAs and forms |
+| `list_processes` | Every process, with steps, SLAs and forms, and any draft of its steps |
 | `start_case` | Start a case |
 | `my_work` | What's waiting on a person or `agent:<name>` |
 | `get_case` | A case with its tasks and history |
