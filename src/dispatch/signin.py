@@ -253,6 +253,16 @@ class Door:
         raise HTTPException(401, "a valid bearer token is required")
 
 
+NO_SETUP = "{} may not change a site's setup: that takes a caller with may: [setup], or a role in sign_in.setup"
+
+
+def may_change(who: Actor, draft: bool) -> None:
+    """Changing how a case is worked takes ``setup``. An agent that may work can keep a draft, for a person to turn on."""
+    if May.SETUP in who.may or (draft and who.name and ActorKind.of(who.name) is ActorKind.AGENT):
+        return
+    raise HTTPException(403, NO_SETUP.format(who.name))
+
+
 def _needs(may: May | None = None) -> Callable[[Request], Awaitable[Actor]]:
     async def actor(request: Request) -> Actor:
         door: Door = request.app.state.door
@@ -261,8 +271,7 @@ def _needs(may: May | None = None) -> Callable[[Request], Awaitable[Actor]]:
             if who.name is None:
                 raise HTTPException(403, "the shared token may only read once sign-in is on: sign in, or use your own token")
             if may is May.SETUP:
-                raise HTTPException(403, f"{who.name} may not change a site's setup: "
-                                         "that takes a caller with may: [setup], or a role in sign_in.setup")
+                raise HTTPException(403, NO_SETUP.format(who.name))
             raise HTTPException(403, f"{who.name} may only read")
         return who
 

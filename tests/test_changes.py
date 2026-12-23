@@ -172,6 +172,8 @@ async def test_a_change_names_the_version_it_changes_and_is_a_persons() -> None:
         await svc.restore_process("alarm", "sam", version=0)
     with pytest.raises(WorkError, match="a person's to decide"):
         await svc.change_process("alarm", change(TRIAGE), "agent:seer", version=1)
+    with pytest.raises(WorkError, match="agent"):
+        await svc.change_process("alarm", change(TRIAGE), "agent:seer", version=1, dry_run=True)
     with pytest.raises(WorkError, match="built in"):
         await svc.change_process("task", change(TRIAGE), "adam", version=0)
     with pytest.raises(LookupError):
@@ -179,6 +181,23 @@ async def test_a_change_names_the_version_it_changes_and_is_a_persons() -> None:
     assert not (await svc.change_process("alarm", change(TRIAGE, stage="draft"), "adam", version=1)).changed
     dropped = await svc.restore_process("alarm", "adam", version=1, draft=True)
     assert dropped.changed and dropped.version == 2 and svc.process("alarm")["draft"] is None
+
+
+async def test_an_agent_keeps_a_draft_and_nothing_more() -> None:
+    svc = await node()
+    await svc.change_process("alarm", change(TRIAGE, CHECK, RESPOND, stage="draft"), "agent:seer", version=0)
+    got = svc.process("alarm")
+    assert got["draft"]["by"] == "agent:seer" and got["changed"] is None
+    await svc.change_process("alarm", change(TRIAGE, CHECK, stage="draft"), "agent:seer", version=1)  # its own again
+    for draft in (True, False):
+        with pytest.raises(WorkError, match="agent"):
+            await svc.restore_process("alarm", "agent:seer", version=2, draft=draft)
+    await svc.change_process("alarm", change(TRIAGE, RESPOND, CHECK, stage="draft"), "adam", version=2)
+    with pytest.raises(WorkError, match="the draft adam made"):
+        await svc.change_process("alarm", change(TRIAGE, CHECK, stage="draft"), "agent:seer", version=3)
+    await svc.change_process("alarm", change(TRIAGE, RESPOND, CHECK), "adam", version=3)
+    await svc.change_process("alarm", change(TRIAGE, CHECK, stage="draft"), "agent:seer", version=4)
+    assert [s["name"] for s in svc.process("alarm")["steps"]] == ["triage", "respond", "check"], "what is on goes on"
 
 
 async def test_dropping_a_draft_leaves_what_is_on() -> None:

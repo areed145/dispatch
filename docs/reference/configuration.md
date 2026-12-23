@@ -66,7 +66,7 @@ too, and a caller whose variable is unset can't get in.
 |---|---|
 | `name` | Who it is, and by its prefix what: `agent:seer`, `service:conn`, or a person's plain name |
 | `token` | Its token |
-| `may` | `[work]`, the default, lets it change cases and tasks; `[]` only lets it read. Triage and the rota are a person's either way. `setup` lets it change [what a site adds](../how-to/set-up-a-site.md) and [who hears about one alarm](../explanation/triggers.md#who-hears-about-one-alarm), is never given unless named, and an agent can't have it |
+| `may` | `[work]`, the default, lets it change cases and tasks; `[]` only lets it read. Triage and the rota are a person's either way. `setup` lets it change [what a site adds](../how-to/set-up-a-site.md) and [who hears about one alarm](../explanation/triggers.md#who-hears-about-one-alarm), is never given unless named, and an agent can't have it. An agent that may `work` can keep a [draft of a process](../explanation/processes.md#changing-one-on-a-screen) for a person to turn on |
 
 `sign_in` accepts tokens that an OpenID Connect provider issued to a person:
 
