@@ -255,9 +255,8 @@ def warnings(steps: list[Step], starts: list[dict[str, Any]], here: Here) -> lis
                 out.append(f"no one here is known to hold {role!r}, so who gets {said!r} is up to who signs in")
         if here.paged is None:
             continue
-        out += [
-            f"work waiting for {q!r} pages nobody until it is late: it has no escalation" for q in queues if q not in here.paged
-        ]
+        until = " until it is late" if s.sla or timed else ""
+        out += [f"work waiting for {q!r} pages nobody{until}: it has no escalation" for q in queues if q not in here.paged]
         if s.person:
-            out.append(f"{s.person} isn't paged for {said!r} until it is late: it only shows in their work")
+            out.append(f"{s.person} isn't paged for {said!r}{until}: it only shows in their work")
     return list(dict.fromkeys(out))

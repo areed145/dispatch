@@ -703,7 +703,7 @@ class DispatchService:
                 new = old.model_copy(update={"live": live, "draft": None})
                 plan.changed = new != old
                 if live and before and before.base != base:
-                    plan.warnings.append("the site's setup has brought other steps since this was begun, and these go before them")
+                    plan.warnings.append("the site's setup has brought other steps since this began, and these go before them")
             if dry_run:
                 return plan
             if plan.problems and change.stage is ChangeStage.ON:

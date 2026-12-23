@@ -131,7 +131,7 @@ async def test_what_works_and_may_not_be_meant_is_a_warning() -> None:
     plan = await svc.change_process("alarm", change(TRIAGE, odd, RESPOND), "adam", version=0)
     assert plan.warnings == [
         "'check' has no time limit, so it never goes to 'owner'",
-        "work waiting for 'ops' pages nobody until it is late: it has no escalation",
+        "work waiting for 'ops' pages nobody: it has no escalation",
     ]
 
 
@@ -259,7 +259,7 @@ async def test_a_step_that_pages_no_person_says_so() -> None:
     said = (await svc.change_process("alarm", change(*steps, stage="draft"), "adam", version=0)).warnings
     assert said == [
         "if seer never does 'brief', no person gets it: give it a time limit and someone to go to",
-        "sam isn't paged for 'check' until it is late: it only shows in their work",
+        "sam isn't paged for 'check': it only shows in their work",
     ]
 
 
@@ -367,7 +367,7 @@ async def test_what_is_wrong_with_the_sites_own_steps_doesnt_stop_a_change() -> 
     plan = await svc.change_process("house", change(*own, CHECK), "adam", version=0)
     assert plan.changed and "nobody holds 'gone'" in plan.warnings[0]
     await svc.set_up("hewie", setup(processes={"house": {"steps": [{"name": "look", "role": "on-call"}]}}, **house), "adam")
-    assert "Look at it" not in svc.health().get("detail", "") or "lowercase" not in svc.health()["detail"]
+    assert "lowercase" not in svc.health().get("detail", "")
 
 
 async def test_a_draft_still_shows_that_the_site_moved_on_after_another_edit() -> None:
