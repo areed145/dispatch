@@ -312,3 +312,22 @@ def test_a_role_lets_a_person_change_who_hears(client: Client) -> None:
 def test_an_agent_cant_be_given_setup() -> None:
     with pytest.raises(ValidationError, match="is an agent"):
         config(http={"callers": [{"name": "agent:seer", "token": "t", "may": ["work", "setup"]}]})
+
+
+def test_an_agents_token_keeps_a_draft_of_a_process_and_nothing_more(client: Client) -> None:
+    boss = {"name": "service:setup", "token": "setup-t", "may": ["work", "setup"]}
+    c = client(callers=[*CALLERS, {"name": "agent:reader", "token": "reader-t", "may": []}, boss])
+    of = {"processes": {"watch": {"steps": [{"name": "look", "role": "ops", "sla": "2h"}]}}}
+    assert c.put("/api/setups/lake", json=of, headers={"Authorization": "Bearer setup-t"}).status_code == 200
+    url, steps = "/api/processes/watch?version=0", [{"name": "look", "role": "ops", "sla": "1h"}]
+
+    def put(token: str, stage: str, more: str = "") -> int:
+        return c.put(url + more, json={"steps": steps, "stage": stage}, headers={"Authorization": f"Bearer {token}"}).status_code
+
+    assert put("seer-t", "on") == put("seer-t", "on", "&dry_run=true") == 403
+    assert put("reader-t", "draft") == put("conn-t", "draft") == put(signed(), "draft") == 403, "only an agent needs no setup"
+    assert put("seer-t", "draft", "&by=adam") == 403
+    assert put("seer-t", "draft") == 200
+    kept = c.get("/api/processes/watch", headers={"Authorization": "Bearer seer-t"}).json()
+    assert kept["draft"]["by"] == "agent:seer" and kept["changed"] is None
+    assert c.delete(url, headers={"Authorization": "Bearer seer-t"}).status_code == 403

@@ -20,7 +20,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .changes import ProcessChange
+from .changes import ChangeStage, ProcessChange
 from .config import Config
 from .db import Database
 from .errors import WorkError
@@ -30,7 +30,7 @@ from .node import make_bus, mount_basics
 from .recipients import RecipientRule
 from .service import DispatchService
 from .setups import Setup
-from .signin import Door, Installer, Reader, Worker
+from .signin import Door, Installer, Reader, Worker, may_change
 
 T = TypeVar("T")
 log = logging.getLogger("dispatch")
@@ -197,10 +197,11 @@ def create_app(
 
     @app.put("/api/processes/{name:path}", summary="Change a process's steps, as a draft or for the next case")
     async def change_process(
-        who: Installer, name: str, body: ProcessChange, version: int, by: str | None = None, dry_run: bool = False
+        who: Worker, name: str, body: ProcessChange, version: int, by: str | None = None, dry_run: bool = False
     ) -> dict[str, Any]:
         """All of its steps, in place of the ones it has. Open cases keep theirs. ``dry_run`` says what is wrong with them and
-        saves nothing. 409 when someone changed it since, 422 when a case would wait for no one."""
+        saves nothing. An agent may only draft. 409 when someone changed it since, 422 when a case would wait for no one."""
+        may_change(who, draft=body.stage is ChangeStage.DRAFT)
         try:
             named = who.named(by, "by", "api")
             plan = await call(lambda: svc.change_process(name, body, named, version=version, dry_run=dry_run))

@@ -692,10 +692,14 @@ class DispatchService:
         self, name: str, change: ProcessChange, by: str, *, version: int, dry_run: bool = False
     ) -> ChangePlan:
         """Keep a draft of a process's steps, or turn steps on: the next case follows them, and open ones keep theirs.
-        Steps that would leave a case waiting for no one stay a draft. ``dry_run`` only says what is wrong with them."""
-        self._not_an_agent(by, "how a case is worked")
+        Steps that would leave a case waiting for no one stay a draft. ``dry_run`` only says what is wrong with them.
+        An agent may only keep a draft, and not in place of one a person made."""
+        if change.stage is not ChangeStage.DRAFT:
+            self._not_an_agent(by, "how a case is worked")
         async with self._setting_up:
             site, old = self._to_change(name, version)
+            if old.draft and ActorKind.of(old.draft.by) is not ActorKind.AGENT:
+                self._not_an_agent(by, f"what becomes of the draft {old.draft.by} made")
             steps, base = change.plain(), plain(site.steps)
             before = old.draft or old.live
             if wrong := misfits(change.steps, site, [s for k in (old.draft, old.live) if k for s in k.steps]):

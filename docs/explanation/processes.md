@@ -58,7 +58,10 @@ curl -X PUT "http://dispatch:8093/api/processes/alarm?version=0&by=adam" -H "Aut
   longer has the process takes the change with it, and says so.
 - **If a later setup takes away a role that a change needs,** `/healthz` says `"ok": false` and which. It does
   too when a change doesn't load, such as one kept by a newer release, and new cases follow the site's steps meanwhile.
-- **Only a person changes a process.** An agent is refused. With sign-in it takes a role under `sign_in.setup`.
+- **Only a person changes a process.** With sign-in it takes a role under `sign_in.setup`. An agent, such as Seer, may keep a
+  draft for a person to check. It is refused when it tries to turn one on, to go back to the site's steps, or to replace or drop
+  a draft a person made or edited. Whoever may ask that agent can so have it write a draft, without `sign_in.setup`; turning it
+  on still takes that role.
 
 A process that is built in, or of a plug-in's type, can't be changed this way, and a new one still comes with a setup.
 
