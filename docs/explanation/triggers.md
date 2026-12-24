@@ -137,7 +137,9 @@ yours is elsewhere).
 - **A rule wins over the trigger's `when`.** An alert the trigger leaves out is heard when it has a rule.
 - **A rule nobody would hear is refused**, such as one to a role that nobody holds. If a later setup takes the role away, the
   setup's `warnings` and `/healthz` say so, and the alarm opens a case where the process says. The same goes for an hour
-  when nobody is on call for the role. As for every page, the config says who holds a role, not who signs in with it.
+  when nobody is on call for the role. Dispatch looks again when the step opens, which can be after an agent's brief or once a
+  knock-on's root turns out to be a false alarm, and lets the process decide when nobody would hear by then.
+  As for every page, the config says who holds a role, not who signs in with it.
 - **A knock-on is told with its root.** An alarm that joins its root's case adds to that case, and its own rule isn't used
   unless the root turns out to be a false alarm.
 - **A change names the version it changes** (`?version=2`), and is refused when someone changed it first.

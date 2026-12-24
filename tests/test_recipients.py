@@ -221,6 +221,67 @@ async def test_an_agents_step_stays_the_agents() -> None:
     assert [t["queue"] for t in svc.case_detail(case.id)["tasks"]] == ["agent:seer", "owner", "ops"]
 
 
+OWNER: dict[str, Any] = {"roles": {"sam": ["owner"]}, "paging": {}, "processes": {}, "triggers": []}
+
+
+async def owned(**kw: Any) -> DispatchService:
+    """A node whose owner comes from a site's setup, with a rule that sends the front door to them."""
+    svc = await node(roles={"adam": ["on-call", "ops"]}, **kw)
+    await svc.set_up("hewie", setup(**OWNER), "service:onboard")
+    await svc.set_recipient("front-door", rule(), "adam")
+    return svc
+
+
+async def test_a_role_taken_away_during_the_brief_leaves_the_step_to_the_process() -> None:
+    steps = [{"name": "brief", "agent": "seer"}, {"name": "triage", "role": "on-call"}, {"name": "respond", "role": "ops"}]
+    svc = await owned(processes={"alarm": {"steps": steps}}, triggers=[ALARMS | {"triage": False}])
+    await deliver(svc, went_off("a-1"))
+    [case] = svc.cases()
+    await svc.set_up("hewie", setup(**OWNER | {"roles": {}}), "service:onboard")
+    [brief] = svc.work_for("agent:seer")
+    await svc.complete(brief.id, "agent:seer")
+    assert [t["queue"] for t in svc.case_detail(case.id)["tasks"]] == ["agent:seer", "on-call"]
+    assert [(p["case_id"], p["to"]) for p in await pages(svc)] == [(case.id, ["adam"])]
+
+
+async def test_a_role_taken_away_while_a_knock_on_was_joined_leaves_its_case_to_the_process() -> None:
+    svc = await owned()
+    await deliver(svc, went_off("a-1", record="power"), went_off("a-2", root_entity="ent_F"))
+    [root] = svc.cases()
+    await svc.set_up("hewie", setup(**OWNER | {"roles": {}}), "service:onboard")
+    await svc.decline(root.id, "adam")
+    [case] = [c for c in svc.cases() if c.state is CaseState.OPEN]
+    assert [t["queue"] for t in svc.case_detail(case.id)["tasks"]] == ["on-call"]
+    assert [p["to"] for p in await pages(svc) if p["case_id"] == case.id] == [["adam"]]
+
+
+@pytest.mark.parametrize("brief", [{"role": "agent:seer"}, {}])
+async def test_a_step_in_an_agents_queue_stays_the_agents(brief: dict[str, str]) -> None:
+    steps = [{"name": "brief"} | brief, {"name": "triage", "role": "on-call"}]
+    svc = await node(processes={"alarm": {"steps": steps}}, triggers=[ALARMS | {"triage": False, "queue": "agent:seer"}])
+    await svc.set_recipient("front-door", rule(), "adam")
+    await deliver(svc, went_off("a-1"))
+    [task] = svc.work_for("agent:seer")
+    await svc.complete(task.id, "agent:seer")
+    assert [t["queue"] for t in svc.case_detail(task.case_id)["tasks"]] == ["agent:seer", "owner"]
+
+
+async def test_an_events_own_queue_never_stops_its_alarm() -> None:
+    svc = await node(processes={"alarm": {"steps": [{"name": "triage"}]}})
+    await svc.set_recipient("front-door", rule(), "adam")
+    await deliver(svc, went_off("a-1", queue=3))  # the event's data is the case's
+    assert [t.queue for t in svc.work_for("sam")] == ["owner"]
+
+
+async def test_the_warning_speaks_of_signing_in_only_where_people_do() -> None:
+    svc = await node(paging=None)
+    [held, _] = (await svc.set_recipient("front-door", rule(to="ownr"), "adam")).warnings
+    assert "'ownr'" in held and "sign" not in held
+    svc = await node(paging=None, sign_in={"issuer": "https://id.example", "audience": ["conn"]})
+    [held, _] = (await svc.set_recipient("front-door", rule(to="ownr"), "adam")).warnings
+    assert "who signs in" in held
+
+
 async def test_a_quiet_rule_opens_a_case_once_the_node_pages_nobody() -> None:
     db = Database("memory")
     await (await node(db)).set_recipient("front-door", rule(quiet=True), "adam")
