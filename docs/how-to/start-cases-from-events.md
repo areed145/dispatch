@@ -70,7 +70,22 @@ while there is still room, with `relay.<hub>.space.low`, and says `relay.<hub>.s
     priority: high
 ```
 
-Dispatch needs a `relay-bus` that knows these two kinds (areed145/relay#235): an older one sends them to dead letters.
+A piece of Ops OS that stops, such as Sigint, is said the same way, with `relay.<hub>.piece.stopped` and `relay.<hub>.piece.back`.
+When Dispatch itself or NATS stops there is no case, and Relay pages people itself:
+
+```yaml
+  - name: stopped-pieces
+    open: "relay.*.piece.stopped"
+    close: "relay.*.piece.back"
+    process: triage
+    key: [data.site, data.piece]
+    hold: 1s                         # Relay says these in order: a "back" without a case isn't one for the next stop
+    title: "{data[summary]}"         # Sigint stopped: no alarm can go off until it is back
+    priority: high
+```
+
+Dispatch needs a `relay-bus` that knows these four kinds (areed145/relay#235, areed145/relay#37): an older one sends them to
+dead letters.
 
 These events are stored only at a hub, so these triggers belong to the Dispatch that runs there.
 

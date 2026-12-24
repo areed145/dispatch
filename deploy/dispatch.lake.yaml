@@ -132,5 +132,6 @@ triggers:
     process: alarm
     triage: true
     key: [data.site, data.piece]
+    hold: 1s                        # Relay says these in order, so a "back" without a case is not one for the next stop
     title: "{data[summary]}"
     priority: high
