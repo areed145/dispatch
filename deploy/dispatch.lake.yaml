@@ -78,7 +78,8 @@ processes:
       - {name: respond, title: Do what the alarm's response says, sla: 2h}
   # What to do about each alarm that is common here, agreed ahead of time. The description is its aim: what to go by when the
   # steps don't fit. A person can change the steps in Conn, under How cases are worked. The first step is where the case is
-  # accepted, and the later ones go to whoever accepted it.
+  # accepted, and the later ones go to whoever accepted it. Each ends by waiting for the alarm to clear: a case whose last
+  # step is done closes, though the alarm goes on.
   kitchen-cold:
     description: Keep the pipes from freezing
     close_on: [cleared]
@@ -111,6 +112,7 @@ processes:
         sla: 10m
       - {name: ask, title: "Ask whoever is there, or a neighbor, to shut the door", sla: 30m}
       - {name: go, title: "If nobody can, decide whether to drive out", sla: 1h}
+      - {name: watch, title: Keep checking until the door is shut, sla: 4h}
   sensor-silent:
     description: "The cold-kitchen alarm works again: it can't go off without this sensor"
     close_on: [cleared]
@@ -122,6 +124,7 @@ processes:
       - {name: stand-in, title: "Until it's fixed, look at another room's temperature each day when it's cold out", sla: 1d}
       - name: battery
         title: "At the next visit, replace the sensor's CR2477 battery. If it stays silent, pair it with the thermostat again"
+      - {name: watch, title: Keep checking until the kitchen has a temperature again, sla: 1d}
   house-quiet:
     description: "Get that house's alarms back: none can reach you while it is quiet"
     close_on: [cleared]
@@ -130,7 +133,9 @@ processes:
       - name: online
         title: "In the eero app, check that the house is online. If it isn't, it's the internet or the power there"
         sla: 30m
-      - {name: server, title: "If it's online, open Home Assistant there. If that doesn't answer, restart the server", sla: 2h}
+      - name: server
+        title: "If it's online, open Home Assistant there. If it answers, restart Relay there. If not, restart the server"
+        sla: 2h
       - {name: watch, title: "Until it's back, check on that house yourself", sla: 12h}
   triage:
     description: Look at an alert, then either close it or hand it to engineering with a note

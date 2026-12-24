@@ -67,10 +67,27 @@ async def test_a_knock_on_starts_its_own_steps_once_its_root_was_a_false_alarm()
     assert [c.process for c in svc.cases() if c.id != first.id] == ["cold"]
 
 
+async def test_a_root_can_be_declined_after_its_knock_ons_process_was_taken_away() -> None:
+    theirs = {k: v for k, v in OWN["processes"].items() if k == "cold"}
+    plain: dict[str, Any] = {"triggers": [], "paging": {}, "on_call": {}, "roles": {}}
+    trigger = ALARMS | {"name": "theirs", "open": "sigint.*.alert.opened", "when": {"data.class": "alarm"}}
+    svc = await node(triggers=[])
+    given = {"processes": theirs, "triggers": [trigger | {"processes": {"kitchen-cold": "cold"}}]}
+    await svc.set_up("lake", setup(**plain | given), "adam")
+    root = went_off("a-1", record="power-out")
+    root.entities[:] = ["ent_MAINS"]
+    await deliver(svc, root, went_off("a-2", record="kitchen-cold", root_entity="ent_MAINS"))
+    [first] = svc.cases()
+    await svc.set_up("lake", setup(**plain | {"processes": {}, "triggers": [trigger]}), "adam")
+    await svc.decline(first.id, "adam")
+    assert [c.process for c in svc.cases() if c.id != first.id] == ["alarm"]
+
+
 async def test_a_process_that_is_not_here_never_loses_the_alarm() -> None:
     svc = await node(triggers=[ALARMS | {"processes": {"kitchen-cold": "gone"}}])
     await deliver(svc, went_off("a-1", record="kitchen-cold"), went_off("a-2", record=["odd"]))  # type: ignore[arg-type]
     assert [c.process for c in svc.cases()] == ["alarm", "alarm"]
+    assert "'gone'" in svc.health()["detail"] and not svc.health()["ok"], "nobody should find out when the alarm goes off"
     theirs = ALARMS | {"name": "theirs", "open": "sigint.hewie.alert.opened", "processes": {"kitchen-cold": "gone"}}
     with pytest.raises(WorkError, match="starts process 'gone', which isn't here"):
         await svc.set_up("hewie", setup(processes={}, triggers=[theirs], paging={}, on_call={}, roles={}), "adam")
@@ -105,5 +122,6 @@ async def test_the_lake_has_steps_for_each_alarm_that_a_person_can_follow() -> N
     for name in names:
         process = svc.processes.get(name)
         assert isinstance(process, StepsProcess) and process.close_on == ["cleared"] and process.description
+        assert process.steps[-1].name == "watch", "the case closes after its last step, so that waits for the alarm to clear"
         found, _ = svc._judged_change(name, process.steps)
         assert not found and all(len(s.title) <= 200 for s in process.steps)

@@ -1051,6 +1051,13 @@ class DispatchService:
         wrong += self._lost_rules()
         wrong += self._lost_words()
         wrong += self._lost_steps()
+        wrong += [
+            f"{t.name} works {alarm!r} by process {p!r}, which isn't here, so it starts {t.cfg.process!r}"
+            for t in self.triggers
+            if isinstance(t, RuleTrigger)
+            for alarm, p in t.cfg.processes.items()
+            if p not in self.processes
+        ]
         out: dict[str, Any] = {"ok": not wrong, "site": self.cfg.site, "relay": self.bus.connected}
         if wrong:
             out["detail"] = "; ".join(wrong)
@@ -1092,15 +1099,10 @@ class DispatchService:
         c = self.case(case_id)
         rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (c.id,))
         tasks = self._with_offers([_task(r) for r in rows])
-        about, steps = "", []
-        try:  # the words are the process's as it is now, the steps the ones the case opened with
-            steps = self.process_of(c).describe().get("steps", [])
-            about = self.processes.get(c.process).description
-        except LookupError as e:
-            log.warning("case %s: %s", c.id, e)
+        kept = self.db.one("SELECT steps FROM dispatch_cases WHERE id = ?", (c.id,))
         return c.model_dump(mode="json") | {
-            "about": about,
-            "steps": steps,
+            "about": self.processes.get(c.process).description if c.process in self.processes else "",
+            "steps": loads(kept["steps"])["steps"] if kept and kept["steps"] else [],  # those it opened with
             "tasks": [t.model_dump(mode="json") for t in tasks],
             "alerts": self.alerts_of(c),
             "impact": c.data.get(IMPACT) or [],
@@ -1946,6 +1948,7 @@ class DispatchService:
                 within = s.pop("respond_within_s")
                 s["priority"] = Priority(s["priority"])
                 s["group"] = Group.model_validate(s["group"]) if s["group"] else None
+                s["process"] = self._still_here(s["process"], case)
                 await self.start_case(
                     **s,
                     key=r["key"],
@@ -1954,6 +1957,12 @@ class DispatchService:
                     actor=by,
                 )
         return self.case_detail(case_id)
+
+    def _still_here(self, process: str, root: Case) -> str:
+        """The process a knock-on would have started, or the nearest one left if that was taken away since."""
+        trigger = next((t for t in self.triggers if t.name == (root.data.get(GROUP) or {}).get("trigger")), None)
+        usual = trigger.cfg.process if isinstance(trigger, RuleTrigger) else root.process
+        return next((p for p in (process, usual, root.process) if p in self.processes), "queue_item")
 
     async def merge(self, case_id: str, into: str, by: str) -> dict[str, Any]:
         """The same problem as an open case: this one closes into it, and the source learns it was consequential."""
