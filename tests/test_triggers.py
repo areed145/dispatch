@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from relay import Envelope, Source
 
 from dispatch.bus import MemoryBus
@@ -405,4 +407,64 @@ async def test_a_site_running_out_of_room_opens_a_case_that_closes_when_it_has_r
     assert s.case(low.id).state is CaseState.OPEN
     await bus.deliver(say("relay.space.ok", "hewie"))
     assert s.case(low.id).state is CaseState.CLOSED
+    await s.outbox.stop()
+
+
+async def watching_pieces() -> DispatchService:
+    """With the lake's own trigger for a stopped piece."""
+    from pathlib import Path
+
+    import pytest
+    import yaml
+    from relay import Kind
+
+    try:
+        Kind.parse("relay.piece.stopped")
+    except ValueError:
+        pytest.skip("the installed relay-bus doesn't watch the pieces yet")
+    lake = yaml.safe_load((Path(__file__).parents[1] / "deploy" / "dispatch.lake.yaml").read_text())
+    rules = [t for t in lake["triggers"] if t["name"] == "stopped-pieces"]
+    s = DispatchService(config(processes=lake["processes"], triggers=rules), Database("memory"), MemoryBus("dispatch", "lake"))
+    await s.connect()
+    return s
+
+
+async def test_a_stopped_piece_opens_a_case_that_closes_when_it_is_back() -> None:
+    """The lake's own trigger, with two pieces stopped at once: two cases, each closed by its own event (relay#37)."""
+    s = await watching_pieces()
+    bus: MemoryBus = s.bus  # type: ignore[assignment]
+
+    def say(event: str, piece: str) -> Envelope:
+        data = {"site": "lake", "piece": piece, "summary": f"{piece} stopped: no alarm can go off until it is back"}
+        return Envelope(source=Source(service="relay", site="lake"), kind=f"relay.piece.{event}", data=data)
+
+    await bus.deliver(say("stopped", "Sigint"))
+    await bus.deliver(say("stopped", "Conn"))
+    [case] = [c for c in s.cases() if "Sigint" in c.title]
+    assert case.title == "Sigint stopped: no alarm can go off until it is back"
+    assert case.priority is Priority.HIGH and case.triage == "pending" and len(s.cases()) == 2
+    await bus.deliver(say("back", "Conn"))
+    assert s.case(case.id).state is CaseState.OPEN
+    await bus.deliver(say("back", "Sigint"))
+    assert s.case(case.id).state is CaseState.CLOSED
+    await s.outbox.stop()
+
+
+async def test_a_piece_that_stops_again_soon_opens_a_case_that_stays_open() -> None:
+    """A ``back`` that finds no open case, because a person declined it, must not close the case for the next stop."""
+    s = await watching_pieces()
+    bus: MemoryBus = s.bus  # type: ignore[assignment]
+
+    def say(event: str) -> Envelope:
+        data = {"site": "lake", "piece": "sigint", "summary": "Sigint stopped"}
+        return Envelope(source=Source(service="relay", site="lake"), kind=f"relay.piece.{event}", data=data)
+
+    await bus.deliver(say("stopped"))
+    [first] = s.cases()
+    await s.decline(first.id, "adam", "updating")
+    await bus.deliver(say("back"))
+    await asyncio.sleep(1.1)  # Relay takes minutes to call it stopped again
+    await bus.deliver(say("stopped"))
+    [second] = [c for c in s.cases() if c.id != first.id]
+    assert second.state is CaseState.OPEN
     await s.outbox.stop()
