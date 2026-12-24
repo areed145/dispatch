@@ -636,13 +636,13 @@ class DispatchService:
             new = PageRule.model_validate(rule.model_dump() | said)
         except ValidationError as e:
             return rule, e.errors()[0]["msg"].removeprefix("Value error, ")
-        if at:  # who has it now: a quiet page goes to the next level that someone holds
-            why = self._unheard_role(cfg, new.to, False, at) if "to" in said and new.to else None
-        else:
-            why = self._unheard_role(cfg, new.to, new.quiet) if {"to", "quiet"} & set(said) and new.to else None
+        why = self._unheard_role(cfg, new.to, new.quiet) if {"to", "quiet"} & set(said) and new.to else None
+        if why is None and at and "to" in said and new.to:  # who has it now: a quiet page goes to the next level someone holds
+            why = self._unheard_role(cfg, new.to, False, at)
         if why is None:
             return new, None
-        back = {"to": rule.to, "quiet": new.quiet and rule.to is not None}
+        hushed = new.quiet and rule.to is not None and self._unheard_role(cfg, rule.to, True) is None
+        back = {"to": rule.to, "quiet": hushed or rule.quiet}
         return new.model_copy(update=back), f"it goes where the site sends it: {why}"
 
     def standing_rules(self) -> list[StandingRule]:
@@ -667,7 +667,9 @@ class DispatchService:
     ) -> StandingRule:
         theirs = kept is not None and kept.site == site
         change = kept.change if kept and theirs else None
-        unread = "what a person changed about it was kept by another release and isn't used" if kept and kept.unread else None
+        unread = None
+        if kept and theirs and kept.unread:
+            unread = "what a person changed about it was kept by another release and isn't used"
         now_ = {"on": change.on if change else True}
         row: dict[str, Any]
         if kind == "page":
@@ -691,6 +693,7 @@ class DispatchService:
             if isinstance(t, RuleTrigger):
                 row |= {"match": [t.cfg.open], "when": [t.cfg.when], "title": t.cfg.title, "process": t.cfg.process}
         row |= {"id": rule_id(kind, name), "kind": kind, "name": name, "site": site, "own": own, "can": can, "change": change}
+        row["unread"] = unread is not None
         row |= {"version": kept.version if kept else 0, "at": kept.at if kept else None, "by": kept.by if kept else None}
         return StandingRule.model_validate(row)
 
@@ -712,7 +715,7 @@ class DispatchService:
                 for r in self._page_rules(old.name):
                     if why := self._reworded(r, new, self.cfg)[1]:
                         raise ValueError(f"the change can't be used: {why}")
-            changed = new != old.change
+            changed = new != old.change or old.unread
             if changed:
                 self._rule_current(old, version)
             kept = KeptChange(rule=rule, version=old.version, at=old.at or "", by=old.by or "", change=new, site=old.site)

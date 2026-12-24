@@ -124,6 +124,7 @@ class StandingRule(BaseModel):
     own: dict[str, Any] = Field(description="What it says without the change")
     can: list[str] = Field(description="What a change may say about it")
     change: RuleChange | None
+    unread: bool = Field(False, description="A change is kept that this release can't read, so it isn't used")
     version: int = Field(description="The version to send back with a change; 0 when nobody ever changed it")
     at: str | None
     by: str | None

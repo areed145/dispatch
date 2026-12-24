@@ -242,6 +242,8 @@ async def test_a_change_another_release_kept_is_left_alone_and_said() -> None:
     assert row.on and "another release" in str(row.note) and row.version == 1
     await deliver(svc, door("a-1"))
     assert len(await told(svc)) == 1
+    back = await svc.restore_rule("page:door-opened", "adam", version=1)
+    assert back.changed and back.rule.note is None and not svc._lost_words()
 
 
 async def test_a_setup_that_takes_a_changes_role_away_says_so() -> None:
@@ -250,3 +252,16 @@ async def test_a_setup_that_takes_a_changes_role_away_says_so() -> None:
     await svc.change_rule("page:door-opened", change(to="porch"), "adam", version=0)
     plan = await svc.set_up("hewie", setup(roles={}, on_call={}, paging={}), "adam", dry_run=True)
     assert "nobody holds 'porch'" in str(plan.warnings)
+
+
+async def test_a_quiet_page_isnt_sent_to_a_role_that_is_paged_too_late(tmp_path: Path) -> None:
+    loud = {k: v for k, v in DOOR.items() if k != "quiet"}
+    url = f"sqlite:///{tmp_path}/d.db"
+    svc = await node(Database(url), loud)
+    await svc.change_rule("page:door-opened", change(to="owner", quiet=True), "adam", version=0)
+    await svc.stop()
+    levels = {"on-call": [{"to": "on-call"}], "owner": [{"to": "owner", "after": "15m"}]}
+    svc = await node(Database(url), paging={"batch": "0s", "escalation": levels, "events": [loud]})
+    await deliver(svc, door("a-1"))
+    assert await told(svc) == [("Front door opened", ["adam"], True)]
+    await svc.stop()
