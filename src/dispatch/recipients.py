@@ -14,7 +14,9 @@ field names the alarm. An alarm with a rule is heard even when the trigger's own
 person said who should hear it.
 
 A rule is checked when it is saved, but a later setup can take its role away, and a rota can have hours that nobody covers.
-An alarm is never lost to that: it opens a case where the process says. The health check names a rule that reaches nobody.
+An alarm is never lost to that: it opens a case where the process says. The role is looked up again when the step opens,
+which can be later than the alarm: after an agent's brief, or once a knock-on's root is declined. The health check
+names a rule that reaches nobody.
 
 Rules are kept beside the setups, so sending a site's setup again leaves them.
 """

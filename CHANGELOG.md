@@ -63,6 +63,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A case's step no longer opens for a role that nobody holds any more because of a recipient rule. The rule's role is looked up
+  again when the step opens, such as after an agent's brief, and the process decides when nobody would hear. A step in an
+  agent's queue by its `role` or its trigger's `queue` stays the agent's (#56).
 - On Postgres, an alarm with a recipient rule opened no case, so nobody was paged (#63). SQLite, which the lake runs, was fine. A
   pattern written into the SQL is now refused on both, so a test finds the next one.
 - A step still open when its case closes, or is cancelled, declined or merged, gets an event of its own,

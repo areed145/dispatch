@@ -588,7 +588,9 @@ class DispatchService:
                 raise ValueError(f"nobody would hear of it: {why}")
             plan = RecipientPlan(alarm=alarm, changed=changed, version=old.version if old else None)
             if not self._held(self.cfg, rule.to):
-                plan.warnings.append(f"no one here is known to hold {rule.to!r}, so who can take the case is up to who signs in")
+                signs_in = "is known to hold {!r}, so who can take the case is up to who signs in"
+                plain_names = "holds {!r}, so the case waits in a queue that is nobody's"
+                plan.warnings.append("no one here " + (signs_in if self.cfg.sign_in else plain_names).format(rule.to))
             if self.paging is None:
                 plan.warnings.append("this node pages nobody: the case waits in the queue")
             if dry_run or not changed:
@@ -1525,8 +1527,12 @@ class DispatchService:
         queue = step.role or (f"agent:{step.agent}" if step.agent else None) or case.data.get("queue") or self.cfg.default_queue
         to = case.data.get(TO)
         people = "SELECT id FROM dispatch_tasks WHERE case_id = ? AND COALESCE(queue, '') NOT LIKE ?"
-        if to and not step.agent and not self.db.one(people, (case.id, "agent:%")):  # the first step that is not an agent's
-            assignee, queue = None, to
+        # the first step that is not an agent's
+        if to and not queue.startswith("agent:") and not self.db.one(people, (case.id, "agent:%")):
+            if why := self._unheard_role(self.cfg, to, False, t):  # someone held it when the alarm arrived
+                log.warning("step %s of case %s goes where its process says, not to %r: %s", step.name, case.id, to, why)
+            else:
+                assignee, queue = None, to
         due = t + parse_duration(step.sla) if step.sla else None
         respond = case.data.get(RESPOND)
         if respond and (not respond.get("steps") or step.name in respond["steps"]):
