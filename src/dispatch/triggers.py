@@ -304,7 +304,7 @@ class RuleTrigger:
                 self.cfg.message,
                 data,
                 actor=f"trigger:{self.name}",
-                hold=parse_duration(self.cfg.hold),
+                hold=None if svc.is_off("trigger", self.name) else parse_duration(self.cfg.hold),  # its open wasn't taken
             )
 
 

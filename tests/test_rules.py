@@ -195,3 +195,58 @@ def test_the_api() -> None:
         assert c.get("/api/standing-rules/page:other").status_code == 404
         assert c.delete(at + "?version=1&by=agent:seer").status_code == 409
         assert c.delete(at + "?version=1&by=adam").json()["rule"]["on"] is True
+
+
+async def test_an_alarm_soon_after_a_trigger_is_on_again_gets_a_case_that_stays_open() -> None:
+    plain = {k: v for k, v in NODE["triggers"][0].items() if k not in ("feedback", "key")}  # keyed on the thing, as by default
+    svc = await node(triggers=[plain])
+    await svc.change_rule("trigger:sigint-alarms", change(on=False), "adam", version=0)
+    await deliver(svc, went_off("a-1"), went_off("a-1", kind="closed"))
+    await svc.restore_rule("trigger:sigint-alarms", "adam", version=1)
+    await deliver(svc, went_off("a-2"))
+    assert [c.state for c in svc.cases()] == [CaseState.OPEN]
+
+
+async def test_a_change_to_the_files_rule_isnt_one_to_a_sites_of_the_same_name(tmp_path: Path) -> None:
+    url = f"sqlite:///{tmp_path}/d.db"
+    svc = await node(Database(url))
+    await svc.change_rule("page:door-opened", change(on=False), "adam", version=0)
+    await svc.stop()
+    svc = await node(Database(url), ASKED)  # the file doesn't have it any more
+    await svc.set_up("hewie", setup(paging={"events": [DOOR]}, on_call={}, roles={}), "adam")
+    row = svc.standing_rule("page:door-opened")
+    assert (row.on, row.site, row.change, row.version) == (True, "hewie", None, 1)
+    await deliver(svc, door("a-1"))
+    assert ("Front door opened", ["adam"], True) in await told(svc)
+    await svc.stop()
+
+
+async def test_a_rule_made_quiet_stays_quiet_when_the_first_level_has_nobody() -> None:
+    levels = {"on-call": [{"to": "day"}, {"to": "owner", "after": "5m"}]}
+    loud = {k: v for k, v in DOOR.items() if k != "quiet"}
+    cfg = with_rules(loud, paging={"batch": "0s", "escalation": levels, "events": [loud]})
+    day = (datetime.now(UTC) + timedelta(days=3)).strftime("%a").lower()
+    rotas = {"timezone": "UTC", "rotas": {"day": [{"people": ["kim"], "days": [day]}]}}
+    svc = DispatchService(Config.model_validate(cfg | {"on_call": rotas}), Database("memory"), MemoryBus("dispatch", "lake"))
+    await svc.connect()
+    await svc.change_rule("page:door-opened", change(quiet=True), "adam", version=0)
+    await deliver(svc, door("a-1"))
+    assert await told(svc) == [("Front door opened", ["sam"], True)]
+
+
+async def test_a_change_another_release_kept_is_left_alone_and_said() -> None:
+    svc = await node()
+    await svc.change_rule("page:door-opened", change(on=False), "adam", version=0)
+    svc.db.execute("UPDATE dispatch_rule_changes SET body = ?", ('{"on": false, "later": 1}',))
+    row = svc.standing_rule("page:door-opened")
+    assert row.on and "another release" in str(row.note) and row.version == 1
+    await deliver(svc, door("a-1"))
+    assert len(await told(svc)) == 1
+
+
+async def test_a_setup_that_takes_a_changes_role_away_says_so() -> None:
+    svc = await node()
+    await svc.set_up("hewie", setup(roles={"kim": ["porch"]}, on_call={}, paging={}), "adam")
+    await svc.change_rule("page:door-opened", change(to="porch"), "adam", version=0)
+    plan = await svc.set_up("hewie", setup(roles={}, on_call={}, paging={}), "adam", dry_run=True)
+    assert "nobody holds 'porch'" in str(plan.warnings)

@@ -422,6 +422,7 @@ class DispatchService:
 
     def _use(self, run: Running) -> None:
         self.run, self.cfg, self.processes, self.triggers = run, run.cfg, run.processes, run.triggers
+        self._sites = {rule_id(kind, name): site for kind, name, site in self._from_setups(aside=False)}
         if self.paging and run.cfg.paging:
             self.paging.use(run.cfg.paging)
 
@@ -468,6 +469,7 @@ class DispatchService:
                 if (k := c.live or c.draft)
             ]
             plan.warnings += [f"what a person changed about {r} goes with it" for r in self._lost_rule_changes(had, run)]
+            plan.warnings += self._lost_words(run)
             if dry_run:
                 return plan
             if changed:
@@ -612,10 +614,15 @@ class DispatchService:
         cfg = run.cfg if run else self.cfg
         return [r for r in cfg.paging.events if r.name == name] if cfg.paging else []
 
+    def _change_to(self, rule: str) -> RuleChange | None:
+        """What a person changed about a standing rule, unless it was another site's rule of that name."""
+        kept = self.rule_changes.get(rule)
+        return kept.change if kept and kept.site == self._sites.get(rule) else None
+
     def is_off(self, kind: str, name: str) -> bool:
         """Whether a person turned a standing rule off."""
-        kept = self.rule_changes.get(rule_id(kind, name))
-        return kept is not None and kept.change is not None and not kept.change.on
+        change = self._change_to(rule_id(kind, name))
+        return change is not None and not change.on
 
     def _reworded(
         self, rule: PageRule, change: RuleChange, cfg: Config, at: datetime | None = None
@@ -629,19 +636,23 @@ class DispatchService:
             new = PageRule.model_validate(rule.model_dump() | said)
         except ValidationError as e:
             return rule, e.errors()[0]["msg"].removeprefix("Value error, ")
-        if {"to", "quiet"} & set(said) and new.to and (why := self._unheard_role(cfg, new.to, new.quiet, at)):
-            return new.model_copy(update={"to": rule.to, "quiet": rule.quiet}), f"it goes where the site sends it: {why}"
-        return new, None
+        if at:  # who has it now: a quiet page goes to the next level that someone holds
+            why = self._unheard_role(cfg, new.to, False, at) if "to" in said and new.to else None
+        else:
+            why = self._unheard_role(cfg, new.to, new.quiet) if {"to", "quiet"} & set(said) and new.to else None
+        if why is None:
+            return new, None
+        back = {"to": rule.to, "quiet": new.quiet and rule.to is not None}
+        return new.model_copy(update=back), f"it goes where the site sends it: {why}"
 
     def standing_rules(self) -> list[StandingRule]:
         """Every page rule and trigger that runs here, with what a person changed about it."""
         kept = self.rule_changes.all()
         names = [("page", r.name) for r in (self.cfg.paging.events if self.cfg.paging else [])]
         names += [("trigger", t.name) for t in self.triggers]
-        sites = {(kind, name): site for kind, name, site in self._from_setups(aside=False)}
         starts = {t["name"]: t for t in self.triggers_for()}
         return [
-            self._standing(kind, name, sites.get((kind, name)), kept.get(rule_id(kind, name)), starts)
+            self._standing(kind, name, self._sites.get(rule_id(kind, name)), kept.get(rule_id(kind, name)), starts)
             for kind, name in dict.fromkeys(names)
         ]
 
@@ -654,7 +665,9 @@ class DispatchService:
     def _standing(
         self, kind: str, name: str, site: str | None, kept: KeptChange | None, starts: dict[str, dict[str, Any]]
     ) -> StandingRule:
-        change = kept.change if kept else None
+        theirs = kept is not None and kept.site == site
+        change = kept.change if kept and theirs else None
+        unread = "what a person changed about it was kept by another release and isn't used" if kept and kept.unread else None
         now_ = {"on": change.on if change else True}
         row: dict[str, Any]
         if kind == "page":
@@ -668,13 +681,13 @@ class DispatchService:
             if len(rules) == 1:  # rules that share a name each have words of their own
                 can += ["title", "message"]
             row = now_ | {k: getattr(new, k) for k in WORDS}
-            row |= {"match": [r.match for r in rules], "when": [r.when for r in rules], "note": note}
+            row |= {"match": [r.match for r in rules], "when": [r.when for r in rules], "note": unread or note}
         else:
             t = next(t for t in self.triggers if t.name == name)
             to = starts.get(name, {})
-            own, can = {"on": True}, ["on"]
+            own, can = {"on": True}, ["on"] if isinstance(t, RuleTrigger) else []  # only that still clears while off
             row = now_ | {"to": to.get("to"), "person": to.get("person"), "quiet": False, "title": "", "message": ""}
-            row |= {"match": t.patterns(), "when": [{}]}
+            row |= {"match": t.patterns(), "when": [{}], "note": unread}
             if isinstance(t, RuleTrigger):
                 row |= {"match": [t.cfg.open], "when": [t.cfg.when], "title": t.cfg.title, "process": t.cfg.process}
         row |= {"id": rule_id(kind, name), "kind": kind, "name": name, "site": site, "own": own, "can": can, "change": change}
@@ -687,6 +700,8 @@ class DispatchService:
         self._not_an_agent(by, "what people are told about")
         async with self._setting_up:
             old = self.standing_rule(rule)
+            if not old.can:
+                raise ValueError(f"{old.id} can't be changed: a plug-in decides what it hears")
             alone = len(old.match) == 1  # rules that share a name may not say the same, so there nothing is left out
             said = {k: v for k, v in change.said().items() if not alone or v != old.own.get(k)}
             if cant := sorted(set(said) - set(old.can)):
@@ -700,12 +715,12 @@ class DispatchService:
             changed = new != old.change
             if changed:
                 self._rule_current(old, version)
-            kept = KeptChange(rule=rule, version=old.version, at=old.at or "", by=old.by or "", change=new)
+            kept = KeptChange(rule=rule, version=old.version, at=old.at or "", by=old.by or "", change=new, site=old.site)
             seen = self._standing(old.kind, old.name, old.site, kept, {t["name"]: t for t in self.triggers_for()})
             plan = RulePlan(changed=changed, rule=seen, warnings=self._unsaid(seen))
             if changed and not dry_run:
                 with self.db.transaction():
-                    self.rule_changes.put(rule, new, by)
+                    self.rule_changes.put(rule, new, by, old.site)
                     self._rule_event("changed" if new else "restored", seen, by)
             if not dry_run:
                 plan.rule = self.standing_rule(rule)
@@ -723,14 +738,21 @@ class DispatchService:
         out = [f"everything that {rule.name!r} hears opens no case and pages nobody"]
         return out + ([f"that takes in the alarms with a recipient rule: {', '.join(theirs)}"] if theirs else [])
 
-    def _lost_words(self) -> list[str]:
+    def _lost_words(self, run: Running | None = None) -> list[str]:
         """The rule changes that reach nobody any more: those rules page whom the site says."""
-        return [f"the change to {r.id} isn't used: {r.note}" for r in self.standing_rules() if r.note]
+        if run is None:
+            return [f"the change to {r.id} isn't used: {r.note}" for r in self.standing_rules() if r.note]
+        out = []
+        for name in dict.fromkeys(r.name for r in (run.cfg.paging.events if run.cfg.paging else [])):
+            if change := self._change_to(rule_id("page", name)):
+                whys = [self._reworded(r, change, run.cfg)[1] for r in self._page_rules(name, run)]
+                out += [f"the change to {rule_id('page', name)} isn't used: {why}" for why in dict.fromkeys(whys) if why]
+        return out
 
     def _forget_rules(self, had: dict[str, Any], run: Running, by: str) -> None:
         """Drop the changes to rules that a site no longer has, so another's of the same name starts as its site has it."""
         for rule in self._lost_rule_changes(had, run):
-            self.rule_changes.put(rule, None, by)
+            self.rule_changes.put(rule, None, by, None)
 
     def _lost_rule_changes(self, had: dict[str, Any], run: Running) -> list[str]:
         were = [rule_id("trigger", str(t.get("name"))) for t in had.get("triggers", [])]
@@ -944,8 +966,7 @@ class DispatchService:
             # Rules may share a name: each hears its own consumer, and its pages go by a name of their own.
             named = [(r, f"{name}#{n}" if n > 1 else name) for n, r in enumerate(rules, 1)]
             mine = [x for x in named if pattern in covering(x[0].patterns())]
-            kept = self.rule_changes.get(rule_id("page", name))
-            change = kept.change if kept else None
+            change = self._change_to(rule_id("page", name))
             with caused_by(env.id):
                 with self.db.transaction():
                     for rule, key in mine or named:  # none reads this pattern: the config changed a moment ago
@@ -979,8 +1000,6 @@ class DispatchService:
             trigger = next((t for t in self.triggers if t.name == name), None)  # as it is now: a setup may change it
             if trigger is None:
                 return
-            if not isinstance(trigger, RuleTrigger) and self.is_off("trigger", name):
-                return  # a rule trigger still has to clear what it opened, so it looks for itself
             with caused_by(env.id):  # what the trigger writes names this message as its cause
                 await trigger.handle(env, self)
 
@@ -1751,13 +1770,18 @@ class DispatchService:
         if deliver:
             self._apply(case, self.process_of(case).message(case, name, data), actor)
 
-    async def clear(self, key: str, member: str, name: str, data: dict[str, Any], *, actor: str, hold: timedelta) -> Case | None:
+    async def clear(
+        self, key: str, member: str, name: str, data: dict[str, Any], *, actor: str, hold: timedelta | None
+    ) -> Case | None:
         """One of a case's alerts cleared. The case is the open one on ``key``, or the one a case on ``key`` was merged
         into; it gets ``name`` (its process's close message) only when this was its last open alert (relay#99). With
-        no such case yet, the close is held for ``hold`` and applied when the case opens (relay#108)."""
+        no such case yet, the close is held for ``hold`` and applied when the case opens (relay#108); without ``hold``, none is
+        coming."""
         with self.db.transaction():
             case = self.open_case_by_key(key) or self._grouped_case(key) or self._merged_root(key)
             if case is None:
+                if hold is None:
+                    return None
                 self.db.execute(
                     "INSERT INTO dispatch_held (id, key, member, message, data, actor, until) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (str(new_id()), key, member, name, dumps(data), actor, iso(now() + hold)),

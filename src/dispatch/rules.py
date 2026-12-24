@@ -13,12 +13,14 @@ on: whose queue its case goes to is its process's to say, or a recipient rule's 
 A rule that is off still reads its events. What it opened before is still answered or cleared, and turning it on again
 starts from now rather than from everything it missed.
 
-Changes are kept beside the setups, so sending a site's setup again leaves them. The rule as the site has it is never
+Changes are kept beside the setups, so sending a site's setup again leaves them. One goes with its rule: a rule of the same
+name that another site brings later starts as that site has it. The rule as the site has it is never
 written over, and taking the change away goes back to it.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from string import Formatter
 from typing import Any, Literal
@@ -28,9 +30,12 @@ from pydantic import BaseModel, Field, field_validator
 from .db import Database, dumps, iso, loads, now
 from .settings import Model
 
+log = logging.getLogger("dispatch.rules")
+
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_rule_changes (
   rule     TEXT PRIMARY KEY,
+  site     TEXT,
   body     TEXT,
   version  INTEGER NOT NULL,
   at       TEXT NOT NULL,
@@ -89,9 +94,11 @@ class RuleChange(Model):
 
 
 class KeptChange(BaseModel):
-    """A rule change as it is kept: ``change`` is None once it was taken away."""
+    """A rule change as it is kept: ``change`` is None once it was taken away, or when it doesn't load (``unread``)."""
 
     rule: str
+    site: str | None = None  # whose rule it was, None for the config file's
+    unread: bool = False
     version: int
     at: str
     by: str
@@ -141,8 +148,15 @@ class RuleChanges:
 
     @staticmethod
     def _kept(r: dict[str, Any]) -> KeptChange:
-        change = loads(r["body"]) if r["body"] else None
-        return KeptChange(rule=r["rule"], version=r["version"], at=r["at"], by=r["by"], change=change)
+        change, unread = None, False
+        try:
+            change = RuleChange.model_validate(loads(r["body"])) if r["body"] else None
+        except ValueError as e:  # kept by another release, say: the rule as the site has it is better than none
+            log.error("the change to %s doesn't load, so it isn't used: %s", r["rule"], e)
+            unread = True
+        return KeptChange(
+            rule=r["rule"], site=r["site"], version=r["version"], at=r["at"], by=r["by"], change=change, unread=unread
+        )
 
     def all(self) -> dict[str, KeptChange]:
         return {r["rule"]: self._kept(r) for r in self.db.query("SELECT * FROM dispatch_rule_changes ORDER BY rule")}
@@ -151,13 +165,14 @@ class RuleChanges:
         r = self.db.one("SELECT * FROM dispatch_rule_changes WHERE rule = ?", (rule,))
         return self._kept(r) if r else None
 
-    def put(self, rule: str, change: RuleChange | None, by: str) -> None:
-        """Keep a change, or None in place of it."""
+    def put(self, rule: str, change: RuleChange | None, by: str, site: str | None) -> None:
+        """Keep a change to ``site``'s rule, or None in place of it."""
         body, at = dumps(change.model_dump(mode="json", exclude_none=True)) if change else None, iso(now())
         if not self.db.execute(
-            "UPDATE dispatch_rule_changes SET body = ?, version = version + 1, at = ?, by = ? WHERE rule = ?",
-            (body, at, by, rule),
+            "UPDATE dispatch_rule_changes SET site = ?, body = ?, version = version + 1, at = ?, by = ? WHERE rule = ?",
+            (site, body, at, by, rule),
         ):
             self.db.execute(
-                "INSERT INTO dispatch_rule_changes (rule, body, version, at, by) VALUES (?, ?, 1, ?, ?)", (rule, body, at, by)
+                "INSERT INTO dispatch_rule_changes (rule, site, body, version, at, by) VALUES (?, ?, ?, 1, ?, ?)",
+                (rule, site, body, at, by),
             )
