@@ -72,6 +72,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A site that went quiet, or ran out of room, again within 15 minutes of coming back could open a case that was closed at once, with
+  nobody paged. It happened when a person had already ended the first case. An alert's close now belongs to the case it was in, for
+  every trigger, and the lake's `quiet-sites` and `low-space` hold a close without a case for only a second (#78).
 - A person is paged when a step opens as theirs, unless what they just did opened it. A step after one that was handed on, or after
   an agent's brief, went back to whoever accepted the case, and a step that names a person went to them, with no page until it was
   overdue. The new page template `step` has the words (#76).

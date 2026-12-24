@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
+import pytest
+import yaml
 from relay import Envelope, Source
 
 from dispatch.bus import MemoryBus
-from dispatch.models import CaseState, Priority
+from dispatch.models import CaseState, Priority, Triage
 from dispatch.service import DispatchService
 
 SIGINT = Source(service="sigint", site="lake")
@@ -201,10 +204,8 @@ async def test_a_drill_can_scale_the_time_to_respond() -> None:
 from typing import Any  # noqa: E402
 
 import httpx  # noqa: E402
-import pytest  # noqa: E402
 
 from dispatch.lattice import Lattice, LatticeLink  # noqa: E402
-from dispatch.models import Triage  # noqa: E402
 
 GROUPED: dict[str, Any] = {
     "group_by": "data.root_entity",
@@ -407,6 +408,76 @@ async def test_a_site_running_out_of_room_opens_a_case_that_closes_when_it_has_r
     assert s.case(low.id).state is CaseState.OPEN
     await bus.deliver(say("relay.space.ok", "hewie"))
     assert s.case(low.id).state is CaseState.CLOSED
+    await s.outbox.stop()
+
+
+@pytest.mark.parametrize("ends", ["decline", "close", "merge"])
+@pytest.mark.parametrize(
+    ("name", "low", "ok"), [("quiet-sites", "site.quiet", "site.back"), ("low-space", "space.low", "space.ok")]
+)
+async def test_a_site_that_goes_again_soon_after_a_person_ended_its_case_opens_one_that_stays(
+    name: str, low: str, ok: str, ends: str
+) -> None:
+    """The lake's own triggers: the first alarm's close found no open case, was held, and closed the second's (#78)."""
+    lake = yaml.safe_load((Path(__file__).parents[1] / "deploy" / "dispatch.lake.yaml").read_text())
+    rules = [t for t in lake["triggers"] if t["name"] == name]
+    s = DispatchService(config(processes=lake["processes"], triggers=rules), Database("memory"), MemoryBus("dispatch", "lake"))
+    await s.connect()
+
+    def say(kind: str, site: str = "hewie") -> Envelope:
+        return Envelope(source=Source(service="relay", site="lake"), kind=f"relay.{kind}", data={"site": site, "summary": site})
+
+    await _deliver(s, say(low))
+    [first] = s.cases()
+    if ends == "decline":
+        await s.decline(first.id, "adam", "known")
+    elif ends == "close":
+        await s.update_case(first.id, "adam", close="done")
+    else:
+        await _deliver(s, say(low, "barn"))
+        [root] = [c for c in s.cases() if c.id != first.id]
+        await s.merge(first.id, root.id, "adam")
+        await s.update_case(root.id, "adam", close="done")
+    was = {c.id for c in s.cases()}
+    await _deliver(s, say(ok), say(low))
+    [second] = [c for c in s.cases() if c.id not in was]
+    assert second.state is CaseState.OPEN and second.triage is Triage.PENDING
+    await _deliver(s, say(ok))
+    assert s.case(second.id).state is CaseState.CLOSED
+    await _deliver(s, say(ok), say(low))  # a close whose alarm hasn't come yet is still held for it
+    assert not s.cases(state=CaseState.OPEN)
+    await s.outbox.stop()
+
+
+async def merged(s: DispatchService, alert_id: str, into: str) -> str:
+    """The open case of an alert, merged into the open case of another. That one's id."""
+    by = {str(c.key): c.id for c in s.cases(state=CaseState.OPEN)}
+    await s.merge(by[f"alarms:{alert_id}"], by[f"alarms:{into}"], "adam")
+    return by[f"alarms:{into}"]
+
+
+async def test_an_alert_merged_twice_into_a_case_a_person_ended_does_not_close_the_next_one() -> None:
+    s = await _svc()
+    await _deliver(s, alert("opened", "root"), alert("opened", "a-1"))
+    root = await merged(s, "a-1", "root")
+    await _deliver(s, alert("closed", "a-1"), alert("opened", "a-1"))
+    assert await merged(s, "a-1", "root") == root
+    await s.update_case(root, "adam", close="done")
+    await _deliver(s, alert("closed", "a-1"), alert("opened", "a-1"))
+    [case] = s.cases(state=CaseState.OPEN)
+    assert case.key == "alarms:a-1"
+    await s.outbox.stop()
+
+
+async def test_an_alerts_close_reaches_the_case_it_was_merged_into_when_its_key_has_had_another_since() -> None:
+    s = await _svc(key=["data.pump"], member="data.alert_id")
+    await _deliver(s, alert("opened", "r-1", pump="one"), alert("opened", "a-1", pump="two"))
+    one = await merged(s, "two", "one")
+    await _deliver(s, alert("opened", "r-2", pump="three"), alert("opened", "a-2", pump="two"))
+    three = await merged(s, "two", "three")
+    await s.update_case(three, "adam", close="done")
+    await _deliver(s, alert("closed", "r-1", pump="one"), alert("closed", "a-1", pump="two"))
+    assert s.case(one).state is CaseState.CLOSED
     await s.outbox.stop()
 
 

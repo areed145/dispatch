@@ -1804,9 +1804,14 @@ class DispatchService:
         """One of a case's alerts cleared. The case is the open one on ``key``, or the one a case on ``key`` was merged
         into; it gets ``name`` (its process's close message) only when this was its last open alert (relay#99). With
         no such case yet, the close is held for ``hold`` and applied when the case opens (relay#108); without ``hold``, none is
-        coming."""
+        coming. A close of an alert whose case a person already ended belongs there, and isn't kept for the next one (#78)."""
         with self.db.transaction():
             case = self.open_case_by_key(key) or self._grouped_case(key) or self._merged_root(key)
+            case = case or self._case_of(key, member)
+            if case and case.state is not CaseState.OPEN:  # nothing to clear, but it isn't the next one's close
+                alerts = {**case.data[ALERTS], member: "cleared"}
+                self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data | {ALERTS: alerts}), case.id))
+                return None
             if case is None:
                 if hold is None:
                     return None
@@ -1819,6 +1824,17 @@ class DispatchService:
             self._clear_member(case, member, name, data, actor)
         self.page()
         return self.case(case.id)
+
+    def _case_of(self, key: str, member: str) -> Case | None:
+        """The latest case that an alert was in while it was open, open or ended, following merges. None when that case has
+        its close already, or it never had one."""
+        r = self.db.one(
+            "SELECT case_id FROM dispatch_alerts WHERE key = ? AND member = ? ORDER BY at DESC LIMIT 1", (key, member)
+        )
+        case = self.case(r["case_id"]) if r else None
+        while case and (into := case.data.get(MERGED_INTO)):
+            case = self.case(into)
+        return case if case and (case.data.get(ALERTS) or {}).get(member) == "open" else None
 
     def _clear_member(self, case: Case, member: str, name: str, data: dict[str, Any], actor: str) -> None:
         alerts = case.data.get(ALERTS)

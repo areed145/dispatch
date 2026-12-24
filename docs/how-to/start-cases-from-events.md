@@ -53,6 +53,7 @@ when a site's heartbeats stop and `relay.<hub>.site.back` when they return, so t
     close: "relay.*.site.back"
     process: triage
     key: [data.site]                 # one case per site, not per hub
+    hold: 1s                         # Relay says these in order: a "back" without a case isn't one for the next quiet
     title: "{data[site]} went quiet"
     priority: high
 ```
@@ -66,6 +67,7 @@ while there is still room, with `relay.<hub>.space.low`, and says `relay.<hub>.s
     close: "relay.*.space.ok"
     process: triage
     key: [data.site]
+    hold: 1s
     title: "{data[summary]}"         # lake is running out of room: has 1.4 GB of disk left (warns under 2.0 GB)
     priority: high
 ```
