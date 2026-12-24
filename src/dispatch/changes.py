@@ -177,16 +177,18 @@ def keep(steps: list[dict[str, Any]], base: list[dict[str, Any]], by: str) -> Ke
 def started_by(process: str, triggers: list[Trigger]) -> list[dict[str, Any]]:
     """The triggers that start a process, and what each expects of its steps: the ``queue`` of a step that names nobody,
     ``triage`` when its first step is where a person accepts the case, and ``timed``, the steps that get the alarm's own time
-    to respond ([] for all of them, None when it gives none)."""
+    to respond ([] for all of them, None when it gives none). ``alarms`` names the only ones it starts the process for, or is
+    None when it starts it for every alarm without a process of its own."""
     return [
         {
             "trigger": t.name,
             "queue": t.cfg.queue,
             "triage": t.cfg.triage,
             "timed": t.cfg.sla_from.steps if t.cfg.sla_from else None,
+            "alarms": None if t.cfg.process == process else sorted(a for a, p in t.cfg.processes.items() if p == process),
         }
         for t in triggers
-        if isinstance(t, RuleTrigger) and t.cfg.process == process
+        if isinstance(t, RuleTrigger) and process in (t.cfg.process, *t.cfg.processes.values())
     ]
 
 

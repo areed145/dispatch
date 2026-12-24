@@ -18,6 +18,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- An alarm can start a process of its own (#72): `processes` on a trigger maps an alarm's record to a process, and the rest start
+  `process`. `GET /api/triggers`, `/api/standing-rules` and `/api/processes` say which alarms start which, and `GET /cases/{id}`
+  has all the `steps` the case will go through and what the process is `about`. The lake's config has steps for its cold
+  kitchen, power cut, open door, silent kitchen sensor and quiet house (areed145/relay#53).
 - `GET /api/standing-rules` lists every page rule and trigger that the config file or a site's setup brings. `PUT` turns one off or
   on, and gives a page rule another role or other words, or makes it quiet; `DELETE` puts the site's back. Until now they paged
   people with nowhere to see or stop them. New events `work.rule.changed` and `work.rule.restored`; register the kinds at the

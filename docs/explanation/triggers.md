@@ -23,6 +23,8 @@ triggers:
     close: "sigint.*.alert.closed"       # send the message below to the matching open case
     message: cleared
     process: triage
+    record: data.record                  # names the alarm (this is the default)
+    processes: {pump-down: pump-down}    # optional: the alarms worked by a process of their own
     queue: ops                           # optional: where steps without a role go
     key: [data.alert_id]                 # default: [entities, kind]
     title: "Triage {data[monitor]} ({data[severity]})"
@@ -45,6 +47,12 @@ triggers:
 
 **Filters.** `when` maps envelope paths to the value they must have. Sigint marks each alert's class (`alarm`,
 `alert` or `event`); only alarms need a response, so only they open cases.
+
+**An alarm's own process.** A cold house and an open door need different steps. `processes` maps an alarm, by the field that
+`record` names, to the process its cases follow, and every other alarm starts `process`. The recipient rule, knock-ons and
+clearing work the same for both. A process that isn't here is refused in a site's setup. In the config file it is passed
+over with a warning in the log, and the alarm starts `process`, so it is never lost. If `sla_from` names its `steps`, name
+those of these processes too.
 
 **Triage.** With `triage: true` the case waits for a person to accept, decline or merge it; see
 [Cases and tasks](cases.md#triage). The trigger keeps what started it on the case (`data._source`: the trigger, the

@@ -76,6 +76,62 @@ processes:
     steps:
       - {name: triage, title: "Accept, decline or merge this alarm", role: on-call, sla: 15m, escalate_to: ops}
       - {name: respond, title: Do what the alarm's response says, sla: 2h}
+  # What to do about each alarm that is common here, agreed ahead of time. The description is its aim: what to go by when the
+  # steps don't fit. A person can change the steps in Conn, under How cases are worked. The first step is where the case is
+  # accepted, and the later ones go to whoever accepted it.
+  kitchen-cold:
+    description: Keep the pipes from freezing
+    close_on: [cleared]
+    steps:
+      - {name: triage, title: "Accept, decline or merge this alarm", role: on-call, sla: 15m, escalate_to: ops}
+      - {name: heat, title: "In the ecobee app, check that the heat is on and the house is warming up", sla: 30m}
+      - {name: turn-up, title: "If it isn't warming, set the thermostats to heat, 68 °F. If they're offline, check for a power cut", sla: 30m}
+      - name: send
+        title: "If it's still falling, send someone or call a heating company. If the heat can't be fixed, they shut off the water and open the taps"
+        sla: 2h
+      - {name: watch, title: Keep checking until the kitchen is back above 60 °F, sla: 12h}
+  power-out:
+    description: Know whether the house will freeze before the power is back
+    close_on: [cleared]
+    steps:
+      - {name: triage, title: "Accept, decline or merge this alarm", role: on-call, sla: 15m, escalate_to: ops}
+      - {name: outage-map, title: "Check the power company's outage map: is it the whole area or only this house?", sla: 15m}
+      - {name: breaker, title: "If it's only this house, have someone check the breaker, the power station and the UPS plug", sla: 1h}
+      - {name: water, title: "If it could freeze before the power is back, have someone shut off the water and open the taps", sla: 2h}
+      - name: watch
+        title: "Keep checking the outage map until the power is back. Once the UPS is empty, the lake can't page you"
+        sla: 12h
+  door-left-open:
+    description: "The door shut, and nobody inside who shouldn't be"
+    close_on: [cleared]
+    steps:
+      - {name: triage, title: "Accept, decline or merge this alarm", role: on-call, sla: 15m, escalate_to: ops}
+      - name: look
+        title: "Look at the cameras: is someone there? If it's someone who shouldn't be, call 911 and don't go in"
+        sla: 10m
+      - {name: ask, title: "Ask whoever is there, or a neighbor, to shut the door", sla: 30m}
+      - {name: go, title: "If nobody can, decide whether to drive out", sla: 1h}
+  sensor-silent:
+    description: "The cold-kitchen alarm works again: it can't go off without this sensor"
+    close_on: [cleared]
+    steps:
+      - {name: triage, title: "Accept, decline or merge this alarm", role: on-call, sla: 15m, escalate_to: ops}
+      - name: others
+        title: "In the ecobee app, see if only this room is missing. If every room is, check the house's internet and power"
+        sla: 4h
+      - {name: stand-in, title: "Until it's fixed, look at another room's temperature each day when it's cold out", sla: 1d}
+      - name: battery
+        title: "At the next visit, replace the sensor's CR2477 battery. If it stays silent, pair it with the thermostat again"
+  house-quiet:
+    description: "Get that house's alarms back: none can reach you while it is quiet"
+    close_on: [cleared]
+    steps:
+      - {name: triage, title: "Accept, decline or merge this alarm", role: on-call, sla: 15m, escalate_to: ops}
+      - name: online
+        title: "In the eero app, check that the house is online. If it isn't, it's the internet or the power there"
+        sla: 30m
+      - {name: server, title: "If it's online, open Home Assistant there. If that doesn't answer, restart the server", sla: 2h}
+      - {name: watch, title: "Until it's back, check on that house yourself", sla: 12h}
   triage:
     description: Look at an alert, then either close it or hand it to engineering with a note
     close_on: [cleared]
@@ -97,7 +153,8 @@ triggers:
     open: "sigint.*.alert.opened"
     close: "sigint.*.alert.closed"
     when: {data.class: alarm}
-    process: alarm
+    process: alarm                    # an alarm without steps of its own below
+    processes: {kitchen-cold: kitchen-cold, power-out: power-out, door-left-open: door-left-open, sensor-silent: sensor-silent}
     triage: true
     feedback: data.alert_id
     group_by: data.root_entity      # an alarm Sigint marks as a knock-on joins the case of the one that caused it
@@ -109,7 +166,7 @@ triggers:
   - name: quiet-sites
     open: "relay.*.site.quiet"
     close: "relay.*.site.back"
-    process: alarm
+    process: house-quiet
     triage: true
     key: [data.site]
     title: "{data[site]} went quiet"
