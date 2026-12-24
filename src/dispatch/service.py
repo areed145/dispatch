@@ -1528,7 +1528,7 @@ class DispatchService:
         to = case.data.get(TO)
         people = "SELECT id FROM dispatch_tasks WHERE case_id = ? AND COALESCE(queue, '') NOT LIKE ?"
         # the first step that is not an agent's
-        if to and not queue.startswith("agent:") and not self.db.one(people, (case.id, "agent:%")):
+        if to and not str(queue).startswith("agent:") and not self.db.one(people, (case.id, "agent:%")):
             if why := self._unheard_role(self.cfg, to, False, t):  # someone held it when the alarm arrived
                 log.warning("step %s of case %s goes where its process says, not to %r: %s", step.name, case.id, to, why)
             else:

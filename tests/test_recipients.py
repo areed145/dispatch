@@ -266,6 +266,13 @@ async def test_a_step_in_an_agents_queue_stays_the_agents(brief: dict[str, str])
     assert [t["queue"] for t in svc.case_detail(task.case_id)["tasks"]] == ["agent:seer", "owner"]
 
 
+async def test_an_events_own_queue_never_stops_its_alarm() -> None:
+    svc = await node(processes={"alarm": {"steps": [{"name": "triage"}]}})
+    await svc.set_recipient("front-door", rule(), "adam")
+    await deliver(svc, went_off("a-1", queue=3))  # the event's data is the case's
+    assert [t.queue for t in svc.work_for("sam")] == ["owner"]
+
+
 async def test_the_warning_speaks_of_signing_in_only_where_people_do() -> None:
     svc = await node(paging=None)
     [held, _] = (await svc.set_recipient("front-door", rule(to="ownr"), "adam")).warnings
