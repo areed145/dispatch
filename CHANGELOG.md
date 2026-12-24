@@ -72,6 +72,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A person is paged when a step opens as theirs, unless what they just did opened it. A step after one that was handed on, or after
+  an agent's brief, went back to whoever accepted the case, and a step that names a person went to them, with no page until it was
+  overdue. The new page template `step` has the words (#76).
 - A case's step no longer opens for a role that nobody holds any more because of a recipient rule. The rule's role is looked up
   again when the step opens, such as after an agent's brief, and the process decides when nobody would hear. A node with no
   `paging` section pages nobody, so there the step still waits for the rule's role. A step in an agent's queue by its `role` or

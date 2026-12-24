@@ -21,6 +21,7 @@ every role: the people, why (`override`, `rota` or `role`), until when, and who 
 | Reason | When | Who |
 |---|---|---|
 | `new` | A task waits in a queue that has an `escalation` | The first level's role |
+| `new` | A step opens as one person's: it names them, or the case is theirs. Not when what they just did opened it | That person (once) |
 | `unanswered` | Nobody claimed, completed or triaged it within the next level's `after` | That level's role |
 | `overdue` | A task ran past its SLA | The queue it moved to, or the person who has it (once) |
 | `event` | Another piece's event a rule names, such as a command waiting for approval, or one that expired | The rule's `to`, or whoever has the case's open step |
@@ -44,6 +45,7 @@ a case.
   alarms*.
 - **A burst** of separate cases rings once. After a page, further ones to the same person for the same reason wait
   until `batch` is over and go as one that counts them and opens the triage queue. A more urgent one doesn't wait.
+- **A step that is one person's** has a page of its own, which opens its case.
 - **The next level** and an **overdue** page replace the page before them on a phone.
 - **A page about several cases** drops the ones someone took or that cleared, without a sound.
 

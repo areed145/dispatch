@@ -17,7 +17,7 @@ nobody owns it yet, and the person on watch decides what it is.
 
 | Verb | What happens | Label sent back to the source |
 |---|---|---|
-| **Accept** | It goes live. `accepted` is stamped (time to accept is measured from `opened`, time to respond from here), the first step's task is done, and the next step goes to whoever accepted it unless the step says otherwise | `true` |
+| **Accept** | It goes live. `accepted` is stamped (time to accept is measured from `opened`, time to respond from here), the first step's task is done, and the next step goes to whoever accepted it unless the step says otherwise. So do the later ones: handing one step on doesn't hand on the case, and they are [paged](paging.md) when a later step opens after someone else's | `true` |
 | **Decline** | Not a real problem. The case is cancelled with outcome `declined`, so it leaves the metrics | `false` (a false alarm) |
 | **Merge** | The same problem as another open case. It is cancelled into that case, whose `occurrences` go up | `consequential` |
 

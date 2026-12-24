@@ -1604,6 +1604,7 @@ class DispatchService:
             actor=actor,
         )
         if self.paging:
+            self.paging.given(task, case, actor)
             self.paging.waiting(task, case)
         return task
 
@@ -1714,6 +1715,7 @@ class DispatchService:
             )
             self._event("released", task, case, person)
             if self.paging and task.assignee is not None:  # one nobody had is still being paged
+                self._answered(task, person)  # a page that it is theirs may not have gone out yet
                 self.paging.waiting(self.task(task_id), case)
         self.page()
         return self.task(task_id)
