@@ -140,3 +140,29 @@ Give the trigger `key: [data.alert_id]`. With the default key, a second alarm ab
 is open, and its rule's role isn't told.
 
 A page rule of a setup or the config file that matches the same event still sends its own page.
+
+## Changing a rule from a file or a setup
+
+The page rules and triggers of the config file and of each site's setup are the *standing rules*. They tell people things
+nobody on a screen asked for, so a person has to be able to find the one that told them, and change it:
+
+```bash
+curl http://dispatch:8093/api/standing-rules -H "Authorization: Bearer $DISPATCH_TOKEN"
+curl -X PUT "http://dispatch:8093/api/standing-rules/page:door-opened?version=0" \
+  -H "Authorization: Bearer $DISPATCH_TOKEN" -H "Content-Type: application/json" -d '{"on": false}'
+```
+
+- **A page rule** can be turned off, sent `to` another role, made `quiet`, or given another `title` and `message`. **A trigger**
+  can be turned off and on. Its process says whose queue its cases go to, or a [recipient
+  rule](#who-hears-about-one-alarm) does for one alarm.
+- **Off means off.** A trigger that is off opens no case, for an alarm with a recipient rule too, and the answer's `warnings` say
+  so. A page rule that is off doesn't `mark` a step either.
+- **What came before is still finished.** An event that answers a page or clears a case is still read while the rule is off.
+  Turning it on again starts from then: what it missed isn't told late.
+- **The site's own rule is never written over.** `own` says what it is, what a change leaves out stays the site's, and `DELETE` goes
+  back to it. Sending a setup again keeps the change, and a setup without the rule drops it.
+- **A change nobody would hear is refused**, as for a recipient rule. If a role is taken away later, or nobody has it at that hour,
+  the page goes where the site sends it. `note` and `/healthz` say so when nobody holds the role at all.
+- **Words are a template** of `{title}`, `{site}`, `{kind}`, `{time}` and `{data[...]}`, and nothing else.
+- **Rules that share a name change together**, and keep words of their own.
+- **A change names the version it changes** (`version=0` when nobody ever changed the rule). An agent can't make one.

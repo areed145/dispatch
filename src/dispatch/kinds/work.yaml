@@ -114,6 +114,13 @@ kinds:
   - kind: work.recipient.removed
     description: A recipient rule was taken away, so the trigger and its process say who hears again
     versions: {1: *recipient}
+  - kind: work.rule.changed
+    description: A person changed a standing rule (a page rule or trigger of the config file or a setup), such as turning it off
+    versions:
+      1: &rule {type: object, required: [rule, by, "on", quiet], properties: {rule: {type: string, description: "page:<name> or trigger:<name>"}, by: {type: string}, "on": {type: boolean}, to: {type: string, description: "The role that hears now"}, quiet: {type: boolean}, site: {type: string, description: "The site whose setup brings it"}}}
+  - kind: work.rule.restored
+    description: A standing rule went back to what its site or the config file says
+    versions: {1: *rule}
   - kind: work.process.changed
     description: A person changed a process's steps on a screen; the next case follows them, and open ones keep theirs
     versions:

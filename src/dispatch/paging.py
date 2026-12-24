@@ -433,9 +433,9 @@ class Paging:
         return r["case_id"] is None or self.svc.case(r["case_id"]).state is CaseState.OPEN
 
     # -- other pieces' events ----------------------------------------------------------------------------------
-    def event(self, rule: PageRule, env: Envelope, key: str | None = None) -> None:
+    def event(self, rule: PageRule, env: Envelope, key: str | None = None, *, off: bool = False) -> None:
         """An event a rule names: page for it, mark the step it is about, or note that it was answered. ``key`` keeps
-        the pages of rules that share a name apart."""
+        the pages of rules that share a name apart. A rule that is ``off`` only notes what was answered."""
         subject = str(env.subject)
         ref = f"{key or rule.name}:{lookup(env, rule.ref) or env.id}"
         if not (matches(rule.match, subject) and fits(env, rule.when)):
@@ -443,7 +443,7 @@ class Paging:
                 data = env.data if isinstance(env.data, dict) else {}
                 self.answer(ref, str(data.get("by") or env.source.service))
             return
-        if rule.quiet and now() - env.time > NEWS:
+        if off or rule.quiet and now() - env.time > NEWS:
             return
         open_or_same = f"ref = ? AND (cause = ? OR state IN {OPEN_STATES})"
         if self.db.one(f"SELECT id FROM dispatch_pages WHERE {open_or_same}", (ref, env.id)):

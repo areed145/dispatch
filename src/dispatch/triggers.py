@@ -251,6 +251,8 @@ class RuleTrigger:
 
         subject = str(env.subject)
         if matches(self.cfg.open, subject):
+            if svc.is_off("trigger", self.name):  # a person turned it off: what it opened before still clears below
+                return
             told = svc.recipient_for(self.name, lookup(env, self.cfg.record))  # a person said who hears about this one
             if told is None and not self.wanted(env):
                 return
