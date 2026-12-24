@@ -16,6 +16,7 @@ Every rule lives in configuration; nothing about Sigint, Lattice or Home Assista
         feedback: data.alert_id               # the source's own id for what started it, sent back with the triage
         member: data.alert_id                 # names one alert across its open and close (default: feedback)
         record: data.record                   # names the alarm, for a rule on who hears of it (dispatch.recipients)
+        processes: {pump-down: pump-down}     # an alarm, by that name, that is worked by a process of its own
         hold: 15m                             # how long a close that arrives before its open waits for it
         sla_from:                             # the alarm's own time to respond sets the steps' time limit
           field: data.respond_within_s        # seconds, on the event that opens the case
@@ -48,6 +49,7 @@ calls it.
 from __future__ import annotations
 
 import logging
+from collections.abc import Container
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -122,6 +124,7 @@ class RuleConfig(BaseModel):
     close: str | None = None
     message: str = "cleared"
     process: str = "queue_item"
+    processes: dict[str, str] = Field(default_factory=dict)
     title: str = "{kind} at {site}"
     queue: str | None = None
     key: list[str] = Field(default_factory=lambda: ["entities", "kind"])
@@ -242,6 +245,16 @@ class RuleTrigger:
             out["ref"] = lookup(env, self.cfg.feedback)
         return out
 
+    def process(self, env: Envelope, known: Container[str]) -> str:
+        """The process of the alarm this event is about, or the trigger's for one without its own. One that isn't here is
+        passed over, since an alarm with the wrong steps is better than an alarm nobody hears of."""
+        record = lookup(env, self.cfg.record)
+        own = self.cfg.processes.get(record) if isinstance(record, str) else None
+        if own is not None and own not in known:
+            log.warning("%s works %r by process %r, which isn't here, so it starts %r", self.name, record, own, self.cfg.process)
+            own = None
+        return own or self.cfg.process
+
     def _open_kind(self) -> str:
         parts = self.cfg.open.split(".")
         return f"{parts[0]}.{parts[2]}.{parts[3]}" if len(parts) == 4 else self.cfg.open
@@ -277,7 +290,7 @@ class RuleTrigger:
                 impact = await svc.lattice.downstream(env.entities, self.cfg.impact.depth)
                 priority = self.cfg.impact.raised(priority, impact or [])
             await svc.start_case(
-                self.cfg.process,
+                self.process(env, svc.processes),
                 self.title(env),
                 entities=env.entities,
                 data=data,
