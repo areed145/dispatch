@@ -9,12 +9,14 @@ means state.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 from rich import box
 from rich.console import Group, RenderableType
+from rich.style import Style
 from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
@@ -362,43 +364,56 @@ def process_view(p: Row) -> RenderableType:
 
 
 # -- the first page --
-def attention(info: Row, rows: dict[str, list[Row]]) -> list[Text]:
-    """What needs a person, worst first. Empty when nothing does."""
+def attention(info: Row, rows: dict[str, list[Row]]) -> list[tuple[str, Text]]:
+    """What needs a person, worst first, each with the list to open for it, if one has it. Empty when nothing does."""
 
     def many(n: int, one: str, more: str) -> str:
         return f"{n} {one if n == 1 else more}"
 
-    out: list[Text] = []
+    out: list[tuple[str, Text]] = []
     if info.get("relay") and not info.get("connected"):
-        out.append(Text("not connected to Relay: no alert can open a case", style=BAD))
+        out.append(("", Text("not connected to Relay: no alert can open a case", style=BAD)))
     if n := info.get("refused_events"):
-        out.append(Text(many(n, "event was refused by its check", "events were refused by their checks"), style=BAD))
+        out.append(("", Text(many(n, "event was refused by its check", "events were refused by their checks"), style=BAD)))
     late = [t for t in rows["work"] if (m := moment(t.get("due"))) and m < datetime.now(UTC)]
     if late:
-        out.append(Text(many(len(late), "task for you is late", "tasks for you are late"), style=BAD))
+        out.append(("work", Text(many(len(late), "task for you is late", "tasks for you are late"), style=BAD)))
     if n := sum(q["escalated"] for q in rows["queues"]):
-        out.append(Text(many(n, "escalated task waits", "escalated tasks wait") + " in a queue", style=BAD))
+        out.append(("", Text(many(n, "escalated task waits", "escalated tasks wait") + " in a queue", style=BAD)))
     if n := len(rows["triage"]):
-        out.append(Text(many(n, "case waits for triage", "cases wait for triage"), style=WARN))
+        out.append(("triage", Text(many(n, "case waits for triage", "cases wait for triage"), style=WARN)))
     if n := sum(1 for h in rows["handovers"] if h.get("state") == "offered"):
-        out.append(Text(many(n, "handover waits for an answer", "handovers wait for an answer"), style=WARN))
+        out.append(("handovers", Text(many(n, "handover waits for an answer", "handovers wait for an answer"), style=WARN)))
     if n := len(rows["work"]):
-        out.append(Text(many(n, "task for you", "tasks for you"), style=WARN))
+        out.append(("work", Text(many(n, "task for you", "tasks for you"), style=WARN)))
     return out
 
 
-def home_view(width: int, info: Row, rows: dict[str, list[Row]], lists: list[tuple[str, str, tuple[str, ...]]]) -> RenderableType:
+def with_something(columns: Iterable[str], rows: Collection[Row]) -> tuple[str, ...]:
+    """The columns that say something in at least one of the rows. All of them when there are no rows."""
+    return tuple(c for c in columns if not rows or any(r.get(c) not in (None, "", []) for r in rows))
+
+
+def looks(todo: Iterable[tuple[str, Text]]) -> list[RenderableType]:
+    """What needs a person, a line each. One that a list has is a link to it, in a link's own color."""
+    out: list[RenderableType] = []
+    for name, says in todo:
+        go = Style(meta={"@click": f"app.look({name!r})"}) if name else Style.parse(str(says.style))
+        out.append(Text.assemble(("● ", str(says.style)), (says.plain, go)))
+    return out or [Text("nothing", style=GOOD)]
+
+
+def home_view(info: Row, rows: dict[str, list[Row]], lists: list[tuple[str, str, tuple[str, ...]]]) -> RenderableType:
     """What needs a person, then the first rows of ``lists``: each a name, a title and the columns to show."""
-    todo: list[RenderableType] = [Text.assemble(("• ", DIM), t) for t in attention(info, rows)]
-    top: list[RenderableType] = [] if width < NARROW else [banner(width), Text("")]  # a phone saw it at the start
-    out: list[RenderableType] = [*top, heading("Needs a look"), *(todo or [Text("nothing", style=GOOD)])]
+    out: list[RenderableType] = [heading("Needs a look"), *looks(attention(info, rows))]
     for name, title, columns in lists:
         out += [Text(""), Text.assemble((title, f"bold {ACCENT}"), (f"  {len(rows[name])}", DIM))]
         if not rows[name]:
             out.append(dim("nothing"))
             continue
-        t = table(*columns)
         first = rows[name] if name == "queues" else rows[name][:5]  # the queues have no tab with the rest
+        columns = with_something(columns, first)
+        t = table(*columns)
         for r in first:
             t.add_row(*(cell(c, r.get(c)) for c in columns))
         out.append(t)

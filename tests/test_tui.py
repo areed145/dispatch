@@ -14,6 +14,7 @@ from textual.pilot import Pilot
 from textual.widgets import DataTable, Input, Static
 
 from dispatch import cli
+from dispatch import console as C
 from dispatch.app import create_app
 from dispatch.console import Server
 from dispatch.models import Priority
@@ -78,6 +79,23 @@ async def pick(app: DispatchConsole, p: Pilot[Any], tab: str, key: str) -> None:
     await settle(app, p)
 
 
+def offered_keys(app: DispatchConsole) -> set[str]:
+    """The keys in the footer that act on the highlighted row."""
+    return {k for k, b in app.active_bindings.items() if b.binding.action.startswith("app.act")}
+
+
+async def test_a_line_on_home_opens_the_tab_that_has_it(console: Make, svc: DispatchService) -> None:
+    app = console()
+    async with app.run_test(size=(120, 50)) as p:
+        await settle(app, p)
+        lines = ["".join(s.text for s in strip) for strip in app.screen._compositor.render_strips()]
+        row = next(i for i, line in enumerate(lines) if "case waits for triage" in line)
+        assert row < 6  # the news is at the top, with no banner over it
+        await p.click(offset=(lines[row].index("waits"), row))
+        await settle(app, p)
+        assert app.tab == "cases" and app.only_triage
+
+
 async def test_home_says_what_needs_a_person(console: Make, svc: DispatchService) -> None:
     svc.sweep(datetime.now(UTC) + timedelta(days=1))
     app = console()
@@ -107,7 +125,8 @@ async def test_every_tab_draws_its_rows_and_the_first_in_full(console: Make, svc
             await settle(app, p)
             table = app.query_one(f"#{tab}-rows", DataTable)
             assert app.tab == tab and table.row_count == len(app.rows[tab]) > 0, tab
-            assert len(table.columns) == len(LISTS[tab].narrow if size[0] < 70 else LISTS[tab].columns), tab
+            columns = LISTS[tab].narrow if size[0] < 70 else LISTS[tab].columns
+            assert [str(c.label) for c in table.ordered_columns] == [C.label(c) for c in C.with_something(columns, app.rows[tab])]
             assert len(shown(app, f"#{tab}-detail")) > 40, tab
         assert "The valve sticks" in shown(app, "#on_call-detail")
 
@@ -268,7 +287,7 @@ async def test_a_shift_is_offered_and_accepted(console: Make, svc: DispatchServi
         assert [r["state"] for r in app.rows["on_call"]] == ["on call", "accepted"]  # answered ones come last
         await pick(app, p, "on_call", "role:ops")
         await p.press("a")
-        assert not isinstance(app.screen, Ask) and "pick a handover" in list(app._notifications)[-1].message
+        assert not isinstance(app.screen, Ask) and offered_keys(app) == {"o"}  # a role has nothing to accept
         assert "adam" in shown(app, "#on_call-detail")
 
 
@@ -282,7 +301,11 @@ async def test_priority_and_a_refusal_in_dispatchs_words(console: Make, svc: Dis
         await p.press("p", *"urgent", "enter")
         await settle(app, p)
         assert "urgent" in {c.priority for c in svc.cases()}
-        await p.press("a", "enter")  # it isn't in triage
+        assert offered_keys(app) == {"o", "p", "e"}  # it isn't in triage
+        [waits] = svc.triage_queue()
+        await pick(app, p, "cases", waits.id)
+        await svc.accept(waits.id, "kate")  # after it was read
+        await p.press("a", "enter")
         await settle(app, p)
         said = list(app._notifications)[-1]
         assert said.title == "not done: accept" and "triage" in said.message
@@ -307,7 +330,9 @@ async def test_a_read_only_console_offers_no_actions(console: Make, svc: Dispatc
         for tab, keys in (("2", "cdlo"), ("3", "axmope"), ("4", "axwo")):
             await p.press(tab, *keys)
             await settle(app, p)  # a case's steps are read before its question
-            assert not isinstance(app.screen, Ask), tab
+            assert not isinstance(app.screen, Ask) and not offered_keys(app), tab
+        await p.press("question_mark")
+        assert "hand off" not in str(app.screen.query_one(Static).render())
 
 
 def test_form_values_take_the_type_the_form_names() -> None:
@@ -342,7 +367,7 @@ async def test_double_keys_moves_and_turning_the_screen_keep_the_row(console: Ma
             assert len(app.screen_stack) == 1
         table = app.query_one("#cases-rows", DataTable)
         table.move_cursor(row=1)
-        app.action_act("accept")
+        app.action_act("priority")
         await p.pause(0.1)
         assert "Loop pressure is low" in str(app.screen.query_one("#what", Static).render())
         await p.press("escape")
