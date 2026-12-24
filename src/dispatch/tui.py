@@ -71,6 +71,7 @@ THEME = Theme(
 )
 W = TypeVar("W", bound=Widget)
 HOME = "home"
+TO_TRIAGE = "to triage"
 
 
 
@@ -146,6 +147,34 @@ HANDOVER = (
 )  # fmt: skip
 
 
+def _on_call_view(r: Row) -> RenderableType:
+    """A row of the On call tab in full: a handover, or a role."""
+    return C.handover_view(r["handover"]) if "handover" in r else C.row_view(r["role"])
+
+
+def _cases(pending: list[Row], newest: list[Row]) -> list[Row]:
+    """Every case once: those waiting for triage, then the open ones, then the closed, each as Dispatch orders them."""
+    waiting = [c | {"state": TO_TRIAGE} for c in pending]
+    ids = {c["id"] for c in waiting}
+    rest = [c for c in newest if c["id"] not in ids]
+    return waiting + [c for c in rest if c["state"] == "open"] + [c for c in rest if c["state"] != "open"]
+
+
+def _on_call(roles: list[Row], handovers: list[Row]) -> list[Row]:
+    """Who has the work: handovers waiting for an answer, then who holds each role, then the handovers already answered."""
+    given = [
+        {"what": f"handover from {h['by']}", "who": h.get("person") or f"whoever holds {h.get('role')}"}
+        | {"until": h.get("due") if h["state"] == "offered" else None, "handover": h, "id": h["id"], "state": h["state"]}
+        for h in handovers
+    ]
+    held = [
+        {"what": r["role"], "who": r.get("people"), "state": "on call" if r.get("people") else "nobody"}
+        | {"until": r.get("until"), "next": r.get("next"), "role": r, "id": f"role:{r['role']}"}
+        for r in roles
+    ]
+    return [g for g in given if g["state"] == "offered"] + held + [g for g in given if g["state"] != "offered"]
+
+
 @dataclass(frozen=True)
 class List:
     """One tab: what it reads, its columns (a narrow screen shows only ``narrow``), its row's detail and its actions."""
@@ -173,21 +202,10 @@ LISTS: dict[str, List] = {
         actions=TASK,
         case="case_id",
     ),
-    "triage": List(
-        "Triage",
-        "/cases",
-        ("title", "priority", "site", "opened", "due", "occurrences"),
-        ("title", "priority"),
-        "id",
-        "nothing to triage",
-        (("triage", "pending"), ("state", "open"), ("limit", 200)),
-        TRIAGE,
-        "id",
-    ),
     "cases": List(
         "Cases",
         "/cases",
-        ("title", "state", "priority", "process", "opened", "due", "outcome"),
+        ("title", "state", "priority", "site", "process", "opened", "due", "occurrences", "outcome"),
         ("title", "state"),
         "id",
         "no cases yet",
@@ -195,24 +213,15 @@ LISTS: dict[str, List] = {
         CASE,
         "id",
     ),
-    "handovers": List(
-        "Handovers",
-        "/handovers",
-        ("by", "person", "role", "state", "offered", "due"),
-        ("by", "person", "state"),
-        "id",
-        "no handovers yet",
-        actions=HANDOVER,
-        detail=C.handover_view,
-    ),
-    "queues": List("Queues", "/queues", ("queue", "waiting", "escalated"), ("queue", "waiting"), "queue", "every queue is empty"),
     "on_call": List(
         "On call",
         "/api/on-call",
-        ("role", "people", "source", "until", "next"),
-        ("role", "people", "until"),
-        "role",
+        ("what", "who", "state", "until", "next"),
+        ("what", "who", "state"),
+        "id",
         "nobody holds a role",
+        actions=HANDOVER,
+        detail=_on_call_view,
     ),
     "processes": List(
         "Processes",
@@ -225,11 +234,42 @@ LISTS: dict[str, List] = {
     ),
 }
 TABS = [HOME, *LISTS]
-AT_HOME = ("work", "triage", "handovers", "queues", "on_call")  # what Home reads
+MOVED = {"triage": "cases", "handovers": "on_call", "queues": HOME}  # tabs there used to be, and what has their rows now
+
+# What Home reads. The Cases and On call tabs put some of these together.
+AT_HOME: dict[str, List] = {
+    "work": LISTS["work"],
+    "triage": List(
+        "To triage",
+        "/cases",
+        ("title", "priority", "site", "opened", "due", "occurrences"),
+        ("title", "priority"),
+        "id",
+        "nothing to triage",
+        (("triage", "pending"), ("state", "open"), ("limit", 200)),
+    ),
+    "handovers": List(
+        "Handovers",
+        "/handovers",
+        ("by", "person", "role", "state", "offered", "due"),
+        ("by", "person", "state"),
+        "id",
+        "no handovers yet",
+    ),
+    "queues": List("Queues", "/queues", ("queue", "waiting", "escalated"), ("queue", "waiting"), "queue", "every queue is empty"),
+    "roles": List(
+        "On call",
+        "/api/on-call",
+        ("role", "people", "source", "until", "next"),
+        ("role", "people", "until"),
+        "role",
+        "nobody holds a role",
+    ),
+}
 
 HELP = f"""[b {ACCENT}]Keys[/]
 
-[b]1-8[/]    a tab, by its number
+[b]1-5[/]    a tab, by its number
 [b]\\[ ][/]    the tab before, the tab after
 [b]↑ ↓[/]    move; the row is in full below
 [b]tab[/]    to the detail below, and back
@@ -243,13 +283,13 @@ HELP = f"""[b {ACCENT}]Keys[/]
 [b]My work[/]
        [b]c[/] claim, [b]d[/] done, [b]l[/] release,
        [b]o[/] hand off
-[b]Triage, Cases[/]
+[b]Cases[/]
+       [b]t[/] only those to triage, and all again
        [b]a[/] accept, [b]x[/] false alarm,
        [b]m[/] part of another case
-[b]Cases[/]
        [b]o[/] hand off its step, whoever has it,
        [b]p[/] priority, [b]e[/] close
-[b]Handovers[/]
+[b]On call, a handover[/]
        [b]a[/] accept, [b]x[/] decline,
        [b]w[/] withdraw, [b]o[/] offer yours
 
@@ -374,6 +414,7 @@ def pane_for(title: str, tid: str, read_only: bool) -> TabPane:
     """A list's tab: its table over the highlighted row in full. Its actions are keys in both, and come first in the
     footer, because a phone's footer shows only a few."""
     keys = [Binding(a.key, f"app.act('{a.name}')", a.says) for a in LISTS[tid].actions if not read_only]
+    keys += [Binding("t", "app.triage", "to triage")] if tid == "cases" else []
     keys += [Binding("slash", "app.filter", "filter"), Binding("escape", "app.unfilter", "clear", show=False)]
     kind: type[TabPane] = type("ListPane", (TabPane,), {"BINDINGS": keys})
     table = Rows(id=f"{tid}-rows", cursor_type="row", cursor_foreground_priority="renderable")
@@ -420,7 +461,8 @@ class DispatchConsole(Switching[None]):
         self.theme = THEME.name
         self.server = server
         self.person = person
-        self.first_tab = tab
+        self.first_tab = MOVED.get(tab, tab)
+        self.only_triage = tab == "triage"
         self.splash = splash
         self.read_only = read_only
         self.every = refresh
@@ -428,6 +470,7 @@ class DispatchConsole(Switching[None]):
         self.info: Row = {}
         self.home: Row = {}  # what Dispatch said about itself, for Home
         self.rows: dict[str, list[Row]] = {t: [] for t in LISTS}
+        self.at_home: dict[str, list[Row]] = {t: [] for t in AT_HOME}
         self.filters: dict[str, str] = {}
         self.shown: dict[str, str] = {}  # the row each detail shows, by its key
 
@@ -495,8 +538,8 @@ class DispatchConsole(Switching[None]):
             if not self.info:
                 await self._read_who()
             if tid == HOME:
-                info, *lists = await asyncio.gather(self.server.get("/api/info"), *(self._list(t) for t in AT_HOME))
-                self.rows.update(zip(AT_HOME, lists, strict=True))
+                info, *lists = await asyncio.gather(self.server.get("/api/info"), *map(self._ask, AT_HOME.values()))
+                self.at_home = dict(zip(AT_HOME, lists, strict=True))
                 self.home = info
                 self._draw_home()
             else:
@@ -516,8 +559,14 @@ class DispatchConsole(Switching[None]):
         self.info = info
 
     async def _list(self, tid: str) -> list[Row]:
-        spec = LISTS[tid]
-        if tid == "work":
+        if tid == "cases":
+            return _cases(*await asyncio.gather(self._ask(AT_HOME["triage"]), self._ask(LISTS["cases"])))
+        if tid == "on_call":
+            return _on_call(*await asyncio.gather(self._ask(AT_HOME["roles"]), self._ask(AT_HOME["handovers"])))
+        return await self._ask(LISTS[tid])
+
+    async def _ask(self, spec: List) -> list[Row]:
+        if spec is LISTS["work"]:
             if not self.person:
                 return []
             tasks, cases = await asyncio.gather(
@@ -531,14 +580,17 @@ class DispatchConsole(Switching[None]):
     def _draw_home(self) -> None:
         if self.home:
             narrow = self.size.width < NARROW
-            lists = [(t, LISTS[t].label, LISTS[t].narrow if narrow else LISTS[t].columns) for t in AT_HOME]
-            view = C.home_view(self.size.width - 4, self.home, self.rows, lists)
+            lists = [(t, spec.label, spec.narrow if narrow else spec.columns) for t, spec in AT_HOME.items()]
+            view = C.home_view(self.size.width - 4, self.home, self.at_home, lists)
             self._base("#home-view", Static).update(view)
 
     def _visible(self, tid: str) -> dict[str, Row]:
         want = self.filters.get(tid, "").lower().split()
         key = LISTS[tid].key
-        return {str(r[key]): r for r in self.rows[tid] if all(w in C.compact(r).lower() for w in want)}
+        rows = self.rows[tid]
+        if tid == "cases" and self.only_triage:
+            rows = [r for r in rows if r["state"] == TO_TRIAGE]
+        return {str(r[key]): r for r in rows if all(w in C.compact(r).lower() for w in want)}
 
     def _draw(self, tid: str) -> None:
         """Fill the list's table, staying on the selected row, and show that row in full."""
@@ -567,6 +619,8 @@ class DispatchConsole(Switching[None]):
             self.workers.cancel_group(self, "detail")
             nobody = tid == "work" and not self.person
             empty = "say who you are to see your work: dispatch --person NAME" if nobody else spec.empty
+            if tid == "cases" and self.only_triage:
+                empty = "nothing to triage: t shows every case"
             view.update(C.dim("nothing matches the filter" if self.filters.get(tid) else empty))
             return
         row = self._visible(tid)[key]
@@ -600,10 +654,13 @@ class DispatchConsole(Switching[None]):
 
     def _summary(self, tid: str) -> None:
         if tid == HOME:
-            n = len(C.attention(self.home, self.rows)) if self.home else 0
+            n = len(C.attention(self.home, self.at_home)) if self.home else 0
             return self.say(f"{n} thing{'s' if n > 1 else ''} to look at" if n else "nothing needs you")
         total, words = len(self.rows[tid]), self.filters.get(tid)
         what = f"{len(self._visible(tid)):,} of {total:,} match {words!r}" if words else f"{total:,}"
+        if tid == "cases" and self.only_triage:
+            match = f" match {words!r}" if words else ""
+            what = f"{len(self._visible(tid)):,} to triage{match}, of {total:,}: t shows all"
         self.say(f"{LISTS[tid].label.lower()}: {what}")
 
     # -- acting --
@@ -620,6 +677,10 @@ class DispatchConsole(Switching[None]):
             row = {"title": "They get it once they accept; until then it stays yours."}
         elif row is None:
             return self.notify("no row to act on", severity="warning")
+        elif tid == "on_call":
+            if "handover" not in row:
+                return self.notify("that is a role: pick a handover", severity="warning")
+            row = row["handover"]
         if action.step:
             self._ask_step(action, tid, str(row["id"]))
             return
@@ -712,6 +773,12 @@ class DispatchConsole(Switching[None]):
         self._redraw()
         self._summary(self.tab)
         self.poll()
+
+    def action_triage(self) -> None:
+        """Show only the cases waiting for triage, or all of them again."""
+        self.only_triage = not self.only_triage
+        self._draw("cases")
+        self._summary("cases")
 
     def action_refresh(self) -> None:
         self.say("refreshing")

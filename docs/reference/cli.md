@@ -11,7 +11,7 @@ this machine's port in the config), with `DISPATCH_TOKEN` as its token. It needs
 | Option | Means |
 |---|---|
 | `--person kate` | Who you are, when the token doesn't say (default `$DISPATCH_PERSON`) |
-| `--tab triage` | Open on that tab: `home`, `work`, `triage`, `cases`, `handovers`, `queues`, `on_call` or `processes` |
+| `--tab cases` | Open on that tab: `home`, `work`, `cases`, `on_call` or `processes`. `triage` opens Cases with only those to triage |
 | `--read-only` | Only show things: offer no actions |
 | `--no-splash` | Skip the banner |
 

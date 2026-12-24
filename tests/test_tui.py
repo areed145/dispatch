@@ -73,6 +73,11 @@ async def settle(app: DispatchConsole, p: Pilot[Any]) -> None:
     await p.pause(0.2)
 
 
+async def pick(app: DispatchConsole, p: Pilot[Any], tab: str, key: str) -> None:
+    app.query_one(f"#{tab}-rows", DataTable).move_cursor(row=[r["id"] for r in app.rows[tab]].index(key))
+    await settle(app, p)
+
+
 async def test_home_says_what_needs_a_person(console: Make, svc: DispatchService) -> None:
     svc.sweep(datetime.now(UTC) + timedelta(days=1))
     app = console()
@@ -95,7 +100,7 @@ async def test_every_tab_draws_its_rows_and_the_first_in_full(console: Make, svc
             assert app.tab == tab and table.row_count == len(app.rows[tab]) > 0, tab
             assert len(table.columns) == len(LISTS[tab].narrow if size[0] < 70 else LISTS[tab].columns), tab
             assert len(shown(app, f"#{tab}-detail")) > 40, tab
-        assert "The valve sticks" in shown(app, "#handovers-detail")
+        assert "The valve sticks" in shown(app, "#on_call-detail")
 
 
 async def test_a_case_is_triaged_after_a_question(console: Make, svc: DispatchService) -> None:
@@ -103,7 +108,7 @@ async def test_a_case_is_triaged_after_a_question(console: Make, svc: DispatchSe
     async with app.run_test(size=(48, 34)) as p:
         await settle(app, p)
         for words in ("Check the door", "The food spoils", "2 h", "case opened"):
-            assert words in shown(app, "#triage-detail"), words
+            assert words in shown(app, "#cases-detail"), words
         await p.press("a")
         assert isinstance(app.screen, Ask) and svc.triage_queue()
         await p.press("escape", "x", *"door", "enter")
@@ -112,6 +117,34 @@ async def test_a_case_is_triaged_after_a_question(console: Make, svc: DispatchSe
         [case] = [c for c in svc.cases() if c.title == "Freezer is warm"]
         assert case.triage == "declined"
         assert "adam" in [h["actor"] for h in svc.case_detail(case.id)["history"]]
+
+
+async def test_what_waits_for_triage_comes_first_in_cases_or_alone(console: Make, svc: DispatchService) -> None:
+    [done] = [c for c in svc.cases() if c.title == "Loop pressure is low"]
+    await svc.update_case(done.id, "adam", close="fixed")
+    await asyncio.sleep(0.005)
+    await svc.start_case("task", "Read the meter", assignee="kate")
+    app = console(tab="cases")
+    async with app.run_test(size=(120, 40)) as p:
+        await settle(app, p)
+        table = app.query_one("#cases-rows", DataTable)
+        assert [(r["title"], r["state"]) for r in app.rows["cases"]] == [
+            ("Freezer is warm", "to triage"), ("Read the meter", "open"), ("Loop pressure is low", "closed")]
+        await p.press("t")
+        assert table.row_count == 1 and "1 to triage, of 3" in shown(app, "#status")
+        await p.press("a", "enter")
+        await settle(app, p)
+        assert table.row_count == 0 and "t shows every case" in shown(app, "#cases-detail")
+        await p.press("t")
+        assert table.row_count == 3
+
+
+@pytest.mark.parametrize(("old", "now"), [("triage", "cases"), ("handovers", "on_call"), ("queues", "home")])
+async def test_an_old_tab_opens_the_one_that_has_its_rows_now(console: Make, old: str, now: str) -> None:
+    app = console(tab=old)
+    async with app.run_test(size=(120, 40)) as p:
+        await settle(app, p)
+        assert app.tab == now and app.only_triage == (old == "triage")
 
 
 async def test_a_task_is_claimed_handed_off_and_done(console: Make, svc: DispatchService) -> None:
@@ -151,7 +184,7 @@ async def test_a_step_someone_else_has_is_freed_from_its_case(console: Make, svc
     app = console(tab="cases")
     async with app.run_test(size=(120, 40), notifications=True) as p:
         await settle(app, p)
-        assert app.rows["cases"][0]["id"] == case.id
+        await pick(app, p, "cases", case.id)
         await p.press("o")
         await settle(app, p)
         assert isinstance(app.screen, Ask) and "kate" in str(app.screen.query_one("#what", Static).render())
@@ -180,6 +213,7 @@ async def test_a_step_claimed_during_the_question_stays_with_its_new_holder(cons
     app = console(tab="cases")
     async with app.run_test(size=(120, 40), notifications=True) as p:
         await settle(app, p)
+        await pick(app, p, "cases", case.id)
         await p.press("o")
         await settle(app, p)
         await svc.handoff(task["id"], "adam", queue="ops")
@@ -210,29 +244,35 @@ async def test_a_case_with_two_open_steps_asks_which(console: Make, svc: Dispatc
 
 async def test_a_shift_is_offered_and_accepted(console: Make, svc: DispatchService) -> None:
     await svc.claim(svc.work_for("adam")[0].id, "adam")
-    app = console(tab="handovers")
+    app = console(tab="on_call")
     async with app.run_test(size=(120, 40)) as p:
         await settle(app, p)
         await p.press("o", *"kate", "enter")
         await settle(app, p)
-        assert app.rows["handovers"][0]["person"] == "kate"
-    app = console("kate", tab="handovers")
-    async with app.run_test(size=(120, 40)) as p:
+        offered = app.rows["on_call"][0]
+        assert (offered["what"], offered["who"], offered["state"]) == ("handover from adam", "kate", "offered")
+    app = console("kate", tab="on_call")
+    async with app.run_test(size=(120, 40), notifications=True) as p:
         await settle(app, p)
         await p.press("a", "enter")
         await settle(app, p)
-        assert app.rows["handovers"][0]["state"] == "accepted"
+        assert [r["state"] for r in app.rows["on_call"]] == ["on call", "accepted"]  # answered ones come last
+        await pick(app, p, "on_call", "role:ops")
+        await p.press("a")
+        assert not isinstance(app.screen, Ask) and "pick a handover" in list(app._notifications)[-1].message
+        assert "adam" in shown(app, "#on_call-detail")
 
 
 async def test_priority_and_a_refusal_in_dispatchs_words(console: Make, svc: DispatchService) -> None:
     app = console(tab="cases")
     async with app.run_test(size=(120, 40), notifications=True) as p:
         await settle(app, p)
+        row = app.rows["cases"][1]
+        assert row["title"] == "Loop pressure is low"
+        await pick(app, p, "cases", row["id"])
         await p.press("p", *"urgent", "enter")
         await settle(app, p)
         assert "urgent" in {c.priority for c in svc.cases()}
-        title = app.rows["cases"][0]["title"]
-        assert title == "Loop pressure is low"
         await p.press("a", "enter")  # it isn't in triage
         await settle(app, p)
         said = list(app._notifications)[-1]
@@ -255,7 +295,7 @@ async def test_a_read_only_console_offers_no_actions(console: Make, svc: Dispatc
     async with app.run_test(size=(120, 40)) as p:
         await settle(app, p)
         assert app.rows["work"] and "read only" in shown(app, "#status")
-        for tab, keys in (("2", "cdlo"), ("3", "axm"), ("4", "axmope"), ("5", "axwo")):
+        for tab, keys in (("2", "cdlo"), ("3", "axmope"), ("4", "axwo")):
             await p.press(tab, *keys)
             await settle(app, p)  # a case's steps are read before its question
             assert not isinstance(app.screen, Ask), tab
@@ -276,8 +316,8 @@ async def test_terminal_commands_in_other_peoples_text_do_nothing(console: Make,
     app = console(tab="triage")
     async with app.run_test(size=(120, 40)) as p:
         await settle(app, p)
-        assert app.rows["triage"][0]["title"] == "P[2J]52;c;aGk=ump"
-        assert "\x1b[2J" not in shown(app, "#triage-detail") and "\x07" not in shown(app, "#triage-detail")
+        assert app.rows["cases"][0]["title"] == "P[2J]52;c;aGk=ump"
+        assert "\x1b[2J" not in shown(app, "#cases-detail") and "\x07" not in shown(app, "#cases-detail")
 
 
 async def test_double_keys_moves_and_turning_the_screen_keep_the_row(console: Make, svc: DispatchService) -> None:
@@ -295,7 +335,7 @@ async def test_double_keys_moves_and_turning_the_screen_keep_the_row(console: Ma
         table.move_cursor(row=1)
         app.action_act("accept")
         await p.pause(0.1)
-        assert "Freezer is warm" in str(app.screen.query_one("#what", Static).render())
+        assert "Loop pressure is low" in str(app.screen.query_one("#what", Static).render())
         await p.press("escape")
         await svc.start_case("triage", "New", entities=["lt-3"])
         await p.press("r")
@@ -314,7 +354,7 @@ async def test_brackets_in_other_peoples_text_are_only_text(console: Make, svc: 
     app = console(tab="triage")
     async with app.run_test(size=(120, 40)) as p:
         await settle(app, p)
-        assert odd in shown(app, "#triage-detail")
+        assert odd in shown(app, "#cases-detail")
         await p.press("a")
         assert odd in str(app.screen.query_one("#what", Static).render())
 
@@ -346,11 +386,11 @@ def test_dispatch_with_no_command_opens_the_console(monkeypatch: pytest.MonkeyPa
         cli.main(["--tab", "triage", "--person", "adam", "--no-splash"])
     assert ended.value.code == 0
     app = seen[0]
-    assert (app.server.url, app.person, app.first_tab) == ("http://lake:8100", "adam", "triage")
+    assert (app.server.url, app.person, app.first_tab) == ("http://lake:8100", "adam", "cases")
     assert app.server.http.headers["authorization"] == "Bearer t"
     with pytest.raises(SystemExit, match="no tab 'x'"):
         cli.main(["--tab", "x"])
-    assert TABS[0] == "home"
+    assert TABS == ["home", "work", "cases", "on_call", "processes"]
 
 
 async def test_a_key_goes_to_another_piece(console: Make, monkeypatch: pytest.MonkeyPatch) -> None:

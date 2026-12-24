@@ -30,7 +30,7 @@ GOOD, WARN, BAD = "#4ade80", "#fbbf24", "#f87171"
 STATE = {
     "accepted": GOOD, "done": GOOD, "moved": GOOD, "cleared": GOOD,
     "urgent": BAD, "refused": BAD, "late": BAD,
-    "high": WARN, "pending": WARN, "offered": WARN, "declined": WARN, "override": WARN,
+    "high": WARN, "pending": WARN, "to triage": WARN, "nobody": BAD, "offered": WARN, "declined": WARN, "override": WARN,
     "claimed": ACCENT,
 }  # fmt: skip
 NARROW = 70  # columns: below this the tables drop what the detail below them repeats

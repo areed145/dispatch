@@ -133,7 +133,7 @@ def _serve_terminal(app: FastAPI, cfg: Config) -> bool:
         return False
     try:
         from .terminal import mount
-        from .tui import TABS
+        from .tui import MOVED, TABS
     except ImportError as e:
         log.warning("the terminal console needs the tui extra (%s); serving the web page only", e)
         return False
@@ -144,7 +144,7 @@ def _serve_terminal(app: FastAPI, cfg: Config) -> bool:
     if not (http.console_sign_in and http.token) and not http.console_act:
         command.append("--read-only")  # nobody has said who they are
     mount(app, piece="dispatch", command=command, env={"DISPATCH_TOKEN": http.token} if http.token else {}, token=http.token,
-          sign_in=http.console_sign_in, tabs=TABS, limit=http.consoles)  # fmt: skip
+          sign_in=http.console_sign_in, tabs=[*TABS, *MOVED], limit=http.consoles)  # fmt: skip
     return True
 
 
