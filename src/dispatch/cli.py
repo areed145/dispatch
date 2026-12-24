@@ -15,10 +15,10 @@ from .config import Config, load_config
 def _console(cfg: Config, a: argparse.Namespace) -> None:
     try:
         from .console import Server
-        from .tui import TABS, DispatchConsole
+        from .tui import MOVED, TABS, DispatchConsole
     except ImportError as e:
         sys.exit(f"dispatch: the console needs the tui extra: pip install 'dispatch-work[tui]' ({e})")
-    if a.tab not in TABS:
+    if a.tab not in (*TABS, *MOVED):
         sys.exit(f"dispatch: no tab {a.tab!r}: one of {', '.join(TABS)}")
     url = a.url or os.environ.get("DISPATCH_URL") or f"http://127.0.0.1:{cfg.http.port}"
     person = a.person or os.environ.get("DISPATCH_PERSON")
@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> None:
     c = p.add_argument_group("console (the default)")
     c.add_argument("--url", help="the Dispatch to open (default $DISPATCH_URL, else this machine's)")
     c.add_argument("--person", help="who you are, when the token doesn't say (default $DISPATCH_PERSON)")
-    c.add_argument("--tab", default="home", help="the tab to open on, such as work or triage")
+    c.add_argument("--tab", default="home", help="the tab to open on, such as work or cases")
     c.add_argument("--read-only", action="store_true", help="only show things: offer no actions")
     c.add_argument("--no-splash", action="store_true", help="skip the banner")
     sub = p.add_subparsers(dest="cmd")

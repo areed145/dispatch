@@ -4,18 +4,17 @@
 The same console opens in a shell with `dispatch` (see [Command line](cli.md)). It works Dispatch over its HTTP API, for one
 person: whoever the token names, else `--person`, or `http.console_person` in the browser.
 
-![Cases to triage, with the highlighted one in full](../assets/terminal-triage.png)
+![Cases, with the highlighted one in full](../assets/terminal-cases.png)
 
 | Tab | Key | Shows |
 |---|---|---|
 | Home | `1` | What needs a look (late and escalated work, triage, handovers, Relay away), then the first rows of the lists |
 | My work | `2` | What is waiting on you: your tasks, then unclaimed ones in your roles' queues |
-| Triage | `3` | Cases an alert opened that nobody has accepted yet |
-| Cases | `4` | The newest 200 cases, open and closed |
-| Handovers | `5` | [Work offered](../explanation/handover.md) from one person to another, and how it was answered |
-| Queues | `6` | Unclaimed tasks per queue |
-| On call | `7` | Who holds each role now, until when, and who is next |
-| Processes | `8` | Each process with its steps |
+| Cases | `3` | The cases an alert opened that nobody has accepted yet (`to triage`), then the other open ones, then the closed, from the newest 200 |
+| On call | `4` | [Work offered](../explanation/handover.md) from one person to another and not answered yet, who holds each role now, until when and who is next, then the handovers already answered |
+| Processes | `5` | Each process with its steps |
+
+Queues are on Home: the unclaimed tasks in each.
 
 The highlighted row is shown in full below its table. For a task or a case that is the whole case: what to do and why it matters,
 its steps and who has them, its alerts, who was paged, and what happened.
@@ -28,17 +27,19 @@ its steps and who has them, its alerts, who was paged, and what happened.
 | `0` | Go to another piece of Ops OS, once `OPS_OS_LINKS` [says where they are](https://areed145.github.io/relay/reference/console/#going-to-another-piece) |
 | `r`, `?`, `q` | Refresh, show the keys, quit |
 | `c`, `d`, `l`, `o` | On a task: claim it, complete it with what its form asks for, release it, or hand it to a person, `queue:NAME` or `agent:NAME` |
+| `t` | On Cases: show only those to triage, and all of them again |
 | `a`, `x`, `m` | On a case in triage: accept it, decline it as a false alarm, or merge it into another |
 | `o` | On a case: hand off its open step, whoever has it. To `queue:NAME` or `agent:NAME` it goes at once, which frees a step whose assignee is away; only who has it can offer it to a person |
 | `p`, `e` | On a case: change its priority, or close it with an outcome |
 | `a`, `x`, `w` | On a handover: accept it, decline it, or withdraw your own |
-| `o` | On Handovers: offer everything you have to a person or `role:NAME`, with a note |
+| `o` | On On call: offer everything you have to a person or `role:NAME`, with a note |
 
 Each action asks before it is sent, and a refusal is shown in Dispatch's own words.
 
 ## In the browser
 
-- **Addresses.** Each tab has its own (`/#triage`, `/#work`), for bookmarks and links. A reload comes back to it.
+- **Addresses.** Each tab has its own (`/#cases`, `/#work`), for bookmarks and links. A reload comes back to it. The tabs there used to be
+  still work: `/#triage` opens Cases with only those to triage, `/#handovers` opens On call, and `/#queues` opens Home.
 - **Times** are in the browser's time zone.
 - **On a phone,** tap a tab, a row or a key in the footer, and swipe to scroll. The bar at the bottom has the keys a phone
   lacks. `?fontsize=11` in the address fits more on the screen.

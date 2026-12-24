@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The terminal console has 5 tabs instead of 8: Home, My work, Cases, On call and Processes. Cases lists what waits for triage first,
+  and `t` shows only that. On call has the handovers. Queues are on Home. `--tab` and addresses with the old names open the tab
+  that has their rows now (#79).
 - A step given to an agent can't be turned on from a screen without a time limit of its own and someone it goes to when that
   runs out, so that a person gets it. It was a warning (areed145/relay#226). A step like that in a site's own setup, or in a
   change that already runs, goes on working, and has to be given both when the process is next changed on a screen.
