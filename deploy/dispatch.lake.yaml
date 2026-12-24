@@ -124,3 +124,13 @@ triggers:
     key: [data.site]
     title: "{data[summary]}"
     priority: high
+  # A piece of Ops OS that stopped, such as Sigint: Relay looks at each one, and says so again when it answers, which closes
+  # the case. When Dispatch itself or NATS stops there is no case, and Relay pages by itself (its config's pieces.watch).
+  - name: stopped-pieces
+    open: "relay.*.piece.stopped"
+    close: "relay.*.piece.back"
+    process: alarm
+    triage: true
+    key: [data.site, data.piece]
+    title: "{data[summary]}"
+    priority: high
