@@ -119,6 +119,9 @@ class Processes:
         except KeyError:
             raise LookupError(f"no process named {name!r} (have: {', '.join(sorted(self._by_name))})") from None
 
+    def __contains__(self, name: object) -> bool:
+        return name in self._by_name
+
     def replace(self, process: Process) -> None:
         self._by_name[process.name] = process
 

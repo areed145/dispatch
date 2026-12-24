@@ -121,6 +121,9 @@ class StandingRule(BaseModel):
     title: str
     message: str
     process: str | None = Field(None, description="The process a trigger starts")
+    alarms: dict[str, dict[str, Any]] = Field(
+        default_factory=dict, description="The alarms with a process of their own: which, and whose queue its first step goes to"
+    )
     own: dict[str, Any] = Field(description="What it says without the change")
     can: list[str] = Field(description="What a change may say about it")
     change: RuleChange | None

@@ -252,7 +252,7 @@ def test_over_http() -> None:
         assert c.get("/api/processes/nope").status_code == 404
         got = c.get("/api/processes/alarm").json()
         assert got["can_change"] and got["version"] == 0
-        assert got["started_by"] == [{"trigger": "sigint-alarms", "queue": None, "triage": True, "timed": None}]
+        assert got["started_by"] == [{"trigger": "sigint-alarms", "queue": None, "triage": True, "timed": None, "alarms": None}]
         assert c.put("/api/processes/alarm", json=body).status_code == 422, "it says which version it changes"
         lost = {"steps": [TRIAGE | {"role": "nobody"}], "stage": "on"}
         assert "nobody holds" in c.put("/api/processes/alarm?version=0", json=lost).json()["detail"]
