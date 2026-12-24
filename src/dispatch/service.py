@@ -1807,8 +1807,13 @@ class DispatchService:
         coming. A close of an alert whose case a person already ended belongs there, and isn't kept for the next one (#78)."""
         with self.db.transaction():
             case = self.open_case_by_key(key) or self._grouped_case(key) or self._merged_root(key)
+            case = case or self._case_of(key, member)
+            if case and case.state is not CaseState.OPEN:  # nothing to clear, but it isn't the next one's close
+                alerts = {**case.data[ALERTS], member: "cleared"}
+                self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data | {ALERTS: alerts}), case.id))
+                return None
             if case is None:
-                if self._ended_first(key, member) or hold is None:
+                if hold is None:
                     return None
                 self.db.execute(
                     "INSERT INTO dispatch_held (id, key, member, message, data, actor, until) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -1820,18 +1825,16 @@ class DispatchService:
         self.page()
         return self.case(case.id)
 
-    def _ended_first(self, key: str, member: str) -> bool:
-        """Whether an alert's latest case ended while the alert was still open. It is cleared there now, so only its first
-        close counts."""
+    def _case_of(self, key: str, member: str) -> Case | None:
+        """The latest case that an alert was in while it was open, open or ended, following merges. None when that case has
+        its close already, or it never had one."""
         r = self.db.one(
             "SELECT case_id FROM dispatch_alerts WHERE key = ? AND member = ? ORDER BY at DESC LIMIT 1", (key, member)
         )
         case = self.case(r["case_id"]) if r else None
-        if case is None or (case.data.get(ALERTS) or {}).get(member) != "open":
-            return False
-        case.data[ALERTS] = {**case.data[ALERTS], member: "cleared"}
-        self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
-        return True
+        while case and (into := case.data.get(MERGED_INTO)):
+            case = self.case(into)
+        return case if case and (case.data.get(ALERTS) or {}).get(member) == "open" else None
 
     def _clear_member(self, case: Case, member: str, name: str, data: dict[str, Any], actor: str) -> None:
         alerts = case.data.get(ALERTS)

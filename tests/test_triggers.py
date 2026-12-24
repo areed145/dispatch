@@ -449,6 +449,38 @@ async def test_a_site_that_goes_again_soon_after_a_person_ended_its_case_opens_o
     await s.outbox.stop()
 
 
+async def merged(s: DispatchService, alert_id: str, into: str) -> str:
+    """The open case of an alert, merged into the open case of another. That one's id."""
+    by = {str(c.key): c.id for c in s.cases(state=CaseState.OPEN)}
+    await s.merge(by[f"alarms:{alert_id}"], by[f"alarms:{into}"], "adam")
+    return by[f"alarms:{into}"]
+
+
+async def test_an_alert_merged_twice_into_a_case_a_person_ended_does_not_close_the_next_one() -> None:
+    s = await _svc()
+    await _deliver(s, alert("opened", "root"), alert("opened", "a-1"))
+    root = await merged(s, "a-1", "root")
+    await _deliver(s, alert("closed", "a-1"), alert("opened", "a-1"))
+    assert await merged(s, "a-1", "root") == root
+    await s.update_case(root, "adam", close="done")
+    await _deliver(s, alert("closed", "a-1"), alert("opened", "a-1"))
+    [case] = s.cases(state=CaseState.OPEN)
+    assert case.key == "alarms:a-1"
+    await s.outbox.stop()
+
+
+async def test_an_alerts_close_reaches_the_case_it_was_merged_into_when_its_key_has_had_another_since() -> None:
+    s = await _svc(key=["data.pump"], member="data.alert_id")
+    await _deliver(s, alert("opened", "r-1", pump="one"), alert("opened", "a-1", pump="two"))
+    one = await merged(s, "two", "one")
+    await _deliver(s, alert("opened", "r-2", pump="three"), alert("opened", "a-2", pump="two"))
+    three = await merged(s, "two", "three")
+    await s.update_case(three, "adam", close="done")
+    await _deliver(s, alert("closed", "r-1", pump="one"), alert("closed", "a-1", pump="two"))
+    assert s.case(one).state is CaseState.CLOSED
+    await s.outbox.stop()
+
+
 async def watching_pieces() -> DispatchService:
     """With the lake's own trigger for a stopped piece."""
     from pathlib import Path
