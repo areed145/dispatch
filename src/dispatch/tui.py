@@ -151,13 +151,18 @@ def _on_call_view(r: Row) -> RenderableType:
     return C.handover_view(r["handover"]) if "handover" in r else C.row_view(r["role"])
 
 
-def takes(tid: str, name: str, row: Row) -> bool:
-    """Whether a row is in a state that an action is for. Dispatch still decides: it can have changed since it was read."""
+def takes(tid: str, name: str, row: Row, person: str | None) -> bool:
+    """Whether a row is in a state that an action of this person is for. Dispatch still decides: it can have changed since it
+    was read, and whether they hold a role isn't known here."""
     if tid == "on_call":
-        return row.get("state") == "offered"
+        if row.get("state") != "offered" or name == "withdraw":
+            return row.get("state") == "offered" and row.get("by") == person
+        return row.get("by") != person and row.get("person") in (None, person)
     if tid == "cases":
         return row["state"] == TO_TRIAGE if name in {a.name for a in TRIAGE} else row["state"] in (TO_TRIAGE, "open")
-    return row.get("state") != "claimed" if name == "claim" else name != "release" or bool(row.get("assignee"))
+    if name == "claim":  # one that someone hands to them is still that person's: claiming it accepts it
+        return row.get("state") != "claimed" or (row.get("offer") or {}).get("person") == person
+    return name != "release" or (bool(row.get("assignee")) and row["assignee"] == person)
 
 
 def _cases(pending: list[Row], newest: list[Row]) -> list[Row]:
@@ -670,7 +675,9 @@ class DispatchConsole(Switching[None]):
 
     def _summary(self, tid: str) -> None:
         if tid == HOME:
-            n = len(C.attention(self.home, self.at_home)) if self.home else 0
+            if not self.home:
+                return self.say("asking Dispatch")
+            n = len(C.attention(self.home, self.at_home))
             return self.say(f"{n} thing{'s' if n > 1 else ''} to look at" if n else "nothing needs you")
         total, words = len(self.rows[tid]), self.filters.get(tid)
         what = f"{len(self._visible(tid)):,} of {total:,} match {words!r}" if words else f"{total:,}"
@@ -691,7 +698,7 @@ class DispatchConsole(Switching[None]):
         row = self._visible(tid).get(self._table(tid).key or "")
         if tid == "on_call" and row is not None:  # a role takes none of them
             row = row.get("handover")
-        return (action, row) if row is not None and takes(tid, name, row) else None
+        return (action, row) if row is not None and takes(tid, name, row, self.person) else None
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         """Show and take only the keys that do something to the highlighted row."""
@@ -787,7 +794,8 @@ class DispatchConsole(Switching[None]):
         """Open the tab that has the rows a line on Home is about."""
         if name == "triage":
             self.only_triage = True
-        self.action_tab(MOVED.get(name, name))
+        self.filters.pop(tid := MOVED.get(name, name), None)  # it could hide the very rows the line is about
+        self.action_tab(tid)
 
     def action_tab_at(self, i: int) -> None:
         if i <= len(TABS):

@@ -85,8 +85,13 @@ def offered_keys(app: DispatchConsole) -> set[str]:
 
 
 async def test_a_line_on_home_opens_the_tab_that_has_it(console: Make, svc: DispatchService) -> None:
-    app = console()
+    app = console(tab="cases")
     async with app.run_test(size=(120, 50)) as p:
+        await settle(app, p)
+        app._summary("home")
+        assert "asking Dispatch" in shown(app, "#status")  # not that nothing needs you: Home wasn't read yet
+        app.filters["cases"] = "no such case"
+        await p.press("1")
         await settle(app, p)
         lines = ["".join(s.text for s in strip) for strip in app.screen._compositor.render_strips()]
         row = next(i for i, line in enumerate(lines) if "case waits for triage" in line)
@@ -94,6 +99,7 @@ async def test_a_line_on_home_opens_the_tab_that_has_it(console: Make, svc: Disp
         await p.click(offset=(lines[row].index("waits"), row))
         await settle(app, p)
         assert app.tab == "cases" and app.only_triage
+        assert app._visible("cases")  # the filter that hid them is gone
 
 
 async def test_home_says_what_needs_a_person(console: Make, svc: DispatchService) -> None:
@@ -437,3 +443,27 @@ async def test_a_key_goes_to_another_piece(console: Make, monkeypatch: pytest.Mo
         await p.press("0", "2", "1")  # 2 is this one
         await p.pause()
         assert [url.rpartition(":")[2] for url in opened] == ["8110"]
+
+
+async def test_a_step_someone_hands_you_is_yours_to_claim_and_not_to_release(console: Make, svc: DispatchService) -> None:
+    step = svc.work_for("adam")[0]
+    await svc.claim(step.id, "kate")
+    await svc.handoff(step.id, "kate", person="adam")
+    app = console(tab="on_call")
+    async with app.run_test(size=(120, 40)) as p:
+        await settle(app, p)
+        await pick(app, p, "on_call", next(r["id"] for r in app.rows["on_call"] if r["state"] == "offered"))
+        assert offered_keys(app) == {"a", "x", "o"}  # only kate can withdraw it
+        await p.press("2")
+        await settle(app, p)
+        await pick(app, p, "work", step.id)
+        assert "c" in offered_keys(app) and "l" not in offered_keys(app)
+        await p.press("c", "enter")
+        await settle(app, p)
+        assert svc.task(step.id).assignee == "adam"
+    await svc.handoff(step.id, "adam", person="kate")
+    app = console(tab="on_call")
+    async with app.run_test(size=(120, 40)) as p:
+        await settle(app, p)
+        await pick(app, p, "on_call", next(r["id"] for r in app.rows["on_call"] if r["state"] == "offered"))
+        assert offered_keys(app) == {"w", "o"}  # it is adam's own offer
