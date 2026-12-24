@@ -579,7 +579,7 @@ def test_a_quiet_rule_has_nothing_to_answer(bad: dict[str, Any]) -> None:
 
 def rounds(*steps: dict[str, Any]) -> dict[str, Any]:
     """An alarm's process: triage, then ``steps``."""
-    return {"processes": {"alarm": {"steps": [{"name": "triage", "role": "on-call"}, *steps]}}}
+    return {"processes": {"alarm": {"close_on": ["cleared"], "steps": [{"name": "triage", "role": "on-call"}, *steps]}}}
 
 
 async def step_of(s: DispatchService, case_id: str) -> str:
@@ -635,3 +635,63 @@ async def test_your_own_next_step_rings_nobody() -> None:
     await s.complete(await step_of(s, case.id), "adam")
     s.page(after(minutes=1))
     assert len(pages(s)) == 1
+
+
+async def briefed(s: DispatchService, *ids: str) -> list[str]:
+    """Alarms that adam accepted and Seer briefed, so that a step of each opens as his. Their cases."""
+    await deliver(s, *(alert("opened", i) for i in ids))
+    cases = [c.id for c in s.cases()]
+    for c in cases:
+        await s.accept(c, "adam")
+    for c in cases:
+        await s.complete(await step_of(s, c), "agent:seer")
+    return cases
+
+
+BRIEFED = rounds({"name": "brief", "agent": "seer"}, {"name": "respond"})
+
+
+async def test_each_of_your_steps_has_a_page_that_opens_its_case() -> None:
+    s = await _svc(**BRIEFED)
+    cases = await briefed(s, "a-1", "a-2")
+    await deliver(s, alert("opened", "a-3"))
+    s.page(after(minutes=1))
+    mine = [p for p in pages(s) if p["title"].startswith("For you")]
+    assert sorted(p["case_id"] for p in mine) == sorted(cases) and {p["about"] for p in mine} == {"case"}
+    assert [p["title"] for p in pages(s)][-1] == "Alarm a-3"  # the new alarm isn't counted with them
+
+
+@pytest.mark.parametrize("does", ["release", "clear", "claim"])
+async def test_a_page_about_your_step_that_has_not_gone_out_never_does(does: str) -> None:
+    s = await _svc(**BRIEFED)
+    late = alert("opened", "a-1")
+    late.time = now() - timedelta(hours=2)  # its link was down, so what it opens waits for ``settle``
+    late.sent = late.time
+    await deliver(s, late)
+    [case] = s.cases()
+    await s.accept(case.id, "adam")
+    await s.complete(await step_of(s, case.id), "agent:seer")
+    before = len(pages(s))
+    step = await step_of(s, case.id)
+    if does == "release":
+        await s.release(step, "adam")
+    elif does == "claim":
+        await s.claim(step, "adam")
+    else:
+        await deliver(s, alert("closed", "a-1"))
+    s.page(after(minutes=1))
+    assert pages(s)[before:] == []
+
+
+async def test_a_refused_page_about_a_step_rings_again_only_while_it_waits_for_them() -> None:
+    s = await _svc(**BRIEFED)
+    await briefed(s, "a-1")
+    page = pages(s)[-1]
+    assert page["title"] == "For you: respond" and s.paging
+    s.paging.resend("work.page.requested", page)
+    s.page(after(minutes=1))
+    assert [p["title"] for p in pages(s)][-2:] == ["For you: respond"] * 2
+    await s.claim(page["task_id"], "adam")
+    s.paging.resend("work.page.requested", page)
+    s.page(after(minutes=1))
+    assert len([p for p in pages(s) if p["title"].startswith("For you")]) == 2

@@ -133,6 +133,11 @@ def _fill(template: str, values: dict[str, Any], fallback: str) -> str:
         return fallback
 
 
+def _own_step(r: dict[str, Any]) -> bool:
+    """Whether a page tells one person that a step opened as theirs."""
+    return r["reason"] == "new" and r["person"] is not None
+
+
 def _number(v: float, beside: float | None = None) -> str:
     """A reading as a person says it: 57.2 rather than 57.2000003, with more decimals when it needs them to stay on its
     own side of ``beside``, the limit it is past. Three digits when it is small, one decimal when it isn't."""
@@ -316,7 +321,9 @@ class Paging:
     def given(self, task: Task, case: Case, by: str) -> None:
         """A step opened as one person's: tell them once, unless what they just did opened it."""
         if task.assignee and task.assignee != by and ActorKind.of(task.assignee) is ActorKind.PERSON:
-            self._add(task.id, "new", case=case, task=task, person=task.assignee, priority=task.priority)
+            published = parse_time((case.data.get("_source") or {}).get("sent"))
+            person, priority = task.assignee, task.priority
+            self._add(task.id, "new", case=case, task=task, person=person, priority=priority, published=published)
 
     def waiting(self, task: Task, case: Case) -> None:
         """A task is waiting in a queue: page it when the queue has an escalation, or a person said that this one goes there."""
@@ -383,7 +390,8 @@ class Paging:
         t = iso(now())
         for r in rows:
             alone = r["tag"] is None or all(x["case_id"] == case.id for x in self._open_on(r["tag"]))
-            tell = cleared and alone and r["reason"] != "event" and (r["tag"] is not None or self.cfg.cleared == "note")
+            news = r["reason"] != "event" and not _own_step(r)  # whoever has the step isn't told that the alarm cleared
+            tell = cleared and alone and news and (r["tag"] is not None or self.cfg.cleared == "note")
             self.db.execute(
                 "UPDATE dispatch_pages SET state = ?, by = ?, settled = ?, next_at = ?, update_at = NULL WHERE id = ?",
                 ("clearing" if tell else "cleared" if cleared else "answered", by, t, t if tell else None, r["id"]),
@@ -435,7 +443,10 @@ class Paging:
     def _still_theirs(self, r: dict[str, Any]) -> bool:
         """Whether the work someone was told about is still to do."""
         if r["task_id"]:
-            return self.svc.task(r["task_id"]).state in (TaskState.READY, TaskState.CLAIMED)
+            task = self.svc.task(r["task_id"])
+            if _own_step(r):  # one they have claimed since is one they know of
+                return task.state is TaskState.READY and task.assignee == r["person"]
+            return task.state in (TaskState.READY, TaskState.CLAIMED)
         return r["case_id"] is None or self.svc.case(r["case_id"]).state is CaseState.OPEN
 
     # -- other pieces' events ----------------------------------------------------------------------------------
@@ -510,7 +521,8 @@ class Paging:
             r["why"] = "cleared" if r["state"] == "clearing" else r["reason"]
             if r["why"] in ("new", "overdue") and r["rung"] > 0:
                 r["why"] = "unanswered"
-            if r["reason"] == "event" or (r["why"] == "cleared" and r["tag"]):  # says one thing, or replaces one
+            # one says one thing, replaces a page, or is somebody's own step, which is in no triage queue
+            if r["reason"] == "event" or _own_step(r) or (r["why"] == "cleared" and r["tag"]):
                 steps.append(partial(self._send, [r], at))
             else:
                 groups.setdefault((r["why"], *r["to"]), []).append(r)
@@ -721,8 +733,7 @@ class Paging:
                 "titles": "; ".join(w["title"] for w in words[:LISTED]) + (f"; and {rest} more" if rest > 0 else ""),
             }
             out |= {"about": "triage", "cases": [r["case_id"] for r in rows]}
-        one = "step" if why == "new" and first["person"] else why
-        name = one if len(rows) == 1 else f"{why}_many"
+        name = "step" if _own_step(first) else why if len(rows) == 1 else f"{why}_many"
         for part in ("title", "message"):
             standard = TEMPLATES[name][part].format_map(_Safe(values))
             template = getattr(self.cfg.templates.get(name), part, None)
