@@ -28,6 +28,7 @@ from .handover import HandoverState, Note, Scope
 from .models import CaseState, Priority, Triage
 from .node import make_bus, mount_basics
 from .recipients import RecipientRule
+from .rules import RuleChange
 from .service import DispatchService
 from .setups import Setup
 from .signin import Door, Installer, Reader, Worker, may_change
@@ -278,6 +279,36 @@ def create_app(
     async def remove_recipient(who: Installer, alarm: str, version: int, by: str | None = None) -> dict[str, Any]:
         gone = await call(lambda: svc.remove_recipient(alarm, who.named(by, "by", "api"), version=version))
         return gone.model_dump(mode="json")
+
+    @app.get("/api/standing-rules", summary="The page rules and triggers that the config file or a setup brings")
+    async def standing_rules(who: Reader) -> list[dict[str, Any]]:
+        """Each with what a person changed about it, what it says without that, and the ``version`` to change."""
+        return [r.model_dump(mode="json") for r in svc.standing_rules()]
+
+    @app.get("/api/standing-rules/{rule}", summary="One standing rule, by its id: page:<name> or trigger:<name>")
+    async def standing_rule(who: Reader, rule: str) -> dict[str, Any]:
+        async def go() -> dict[str, Any]:
+            return svc.standing_rule(rule).model_dump(mode="json")
+
+        return await call(go)
+
+    @app.put("/api/standing-rules/{rule}", summary="Turn a standing rule off or on, or change whom it tells and how")
+    async def change_rule(
+        who: Installer, rule: str, body: RuleChange, version: int, by: str | None = None, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """A change to the ``version`` you name, in place of what was changed before; what you leave out is as the site has
+        it. The same change again changes nothing, and ``dry_run`` only checks it. 409 when someone changed it since, 422
+        when nobody would hear or the rule can't be changed that way."""
+        try:
+            plan = await call(lambda: svc.change_rule(rule, body, who.named(by, "by", "api"), version=version, dry_run=dry_run))
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        return plan.model_dump(mode="json")
+
+    @app.delete("/api/standing-rules/{rule}", summary="Put a standing rule back as the site has it")
+    async def restore_rule(who: Installer, rule: str, version: int, by: str | None = None) -> dict[str, Any]:
+        plan = await call(lambda: svc.restore_rule(rule, who.named(by, "by", "api"), version=version))
+        return plan.model_dump(mode="json")
 
     @app.post("/cases", status_code=201)
     async def start_case(who: Worker, body: CaseIn) -> dict[str, Any]:

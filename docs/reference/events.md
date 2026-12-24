@@ -39,6 +39,7 @@ is stored once and causation can name it.
 | `work.rota.overridden`, `.restored` | Someone was put on call for a while, or taken off again |
 | `work.setup.changed`, `.removed` | What a [site adds](../how-to/set-up-a-site.md) to this node was changed or taken away: the `site`, who did it (`by`) and the names of its processes, triggers and the rest |
 | `work.recipient.changed`, `.removed` | A person said [who hears about one alarm](../explanation/triggers.md#who-hears-about-one-alarm), or took that back: the `alarm`, the rule's `trigger`, the role it goes `to`, whether it is `quiet`, and who did it (`by`) |
+| `work.rule.changed`, `.restored` | A person [changed a page rule or trigger](../explanation/triggers.md#changing-a-rule-from-a-file-or-a-setup) that the config file or a setup brings, or put it back: the `rule` (`page:<name>` or `trigger:<name>`), whether it is `on`, the role it goes `to`, whether it is `quiet`, the `site` whose setup brings it, and who did it (`by`). A change that goes because its setup no longer has the rule sends only `work.setup.changed` or `.removed` |
 | `work.process.changed`, `.restored` | A person [changed a process's steps](../explanation/processes.md#changing-one-on-a-screen), or put the site's back: the `process`, the names of its `steps` now, and who did it (`by`). A draft sends nothing |
 
 Schemas for all of them are in `src/dispatch/kinds/work.yaml`; register them at the hub. Dispatch checks each event

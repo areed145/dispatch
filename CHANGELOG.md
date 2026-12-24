@@ -18,6 +18,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `GET /api/standing-rules` lists every page rule and trigger that the config file or a site's setup brings. `PUT` turns one off or
+  on, and gives a page rule another role or other words, or makes it quiet; `DELETE` puts the site's back. Until now they paged
+  people with nowhere to see or stop them. New events `work.rule.changed` and `work.rule.restored`; register the kinds at the
+  hub before this Dispatch sends them (#68).
 - An agent may keep a draft of a process's steps, so that Seer can write one for a person to check. It can't turn one on, put
   the site's steps back, or replace or drop a draft a person made (#66).
 - `PUT /api/processes/{name}` changes a process's steps without the site's setup, as a draft or for the next case, and

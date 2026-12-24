@@ -32,6 +32,9 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `GET /api/recipients`, `GET /api/recipients/{alarm}` | [Who hears about single alarms](../explanation/triggers.md#who-hears-about-one-alarm): `alarm`, `version`, `at`, `by` and the `rule` |
 | `PUT /api/recipients/{alarm}?version=&dry_run=&by=` | Say who hears about one alarm: `{"trigger", "to", "quiet"}`. Without `version` it only adds; a change names the version it changes. Answers `{"alarm", "changed", "version", "warnings"}`. 409 when someone changed it since, 409 for an agent too. 422 when nobody would hear |
 | `DELETE /api/recipients/{alarm}?version=&by=` | Take a rule away: the trigger and its process say who hears again |
+| `GET /api/standing-rules`, `GET /api/standing-rules/{id}` | The page rules and triggers of the config file and the setups, by `page:<name>` or `trigger:<name>`: [what each says now](../explanation/triggers.md#changing-a-rule-from-a-file-or-a-setup) (`on`, `to`, `quiet`, `title`, `message`), its `own` words, the `site` that brings it (null for the file), what it starts on (`match`, `when`), what a change `can` say, the `change`, `version`, `at` and `by` |
+| `PUT /api/standing-rules/{id}?version=&dry_run=&by=` | Change one: `{"on", "to", "quiet", "title", "message"}`, in place of the change before. What is left out stays the site's. `version` is needed, 0 when nobody ever changed it. Answers `{"changed", "rule", "warnings"}`. 409 when someone changed it since or for an agent, 422 when nobody would hear or it can't be changed that way |
+| `DELETE /api/standing-rules/{id}?version=&by=` | Put one back as the site has it |
 | `GET /queues` | Unclaimed tasks per queue |
 | `POST /tasks/{id}/claim` | `{"person": ...}` |
 | `POST /tasks/{id}/release` | `{"person": ...}` |
