@@ -112,6 +112,7 @@ triggers:
     process: alarm
     triage: true
     key: [data.site]
+    hold: 1s                        # Relay says these in order, so a "back" without a case is not one for the next quiet
     title: "{data[site]} went quiet"
     priority: high
   # A site running out of room for messages: once it is full, Relay can't take new ones, alarms among them. The hub says
@@ -122,6 +123,7 @@ triggers:
     process: alarm
     triage: true
     key: [data.site]
+    hold: 1s                        # Relay says these in order, so an "ok" without a case is not one for the next low
     title: "{data[summary]}"
     priority: high
   # A piece of Ops OS that stopped, such as Sigint: Relay looks at each one, and says so again when it answers, which closes

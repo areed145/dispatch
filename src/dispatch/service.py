@@ -1804,11 +1804,11 @@ class DispatchService:
         """One of a case's alerts cleared. The case is the open one on ``key``, or the one a case on ``key`` was merged
         into; it gets ``name`` (its process's close message) only when this was its last open alert (relay#99). With
         no such case yet, the close is held for ``hold`` and applied when the case opens (relay#108); without ``hold``, none is
-        coming."""
+        coming. A close of an alert whose case a person already ended belongs there, and isn't kept for the next one (#78)."""
         with self.db.transaction():
             case = self.open_case_by_key(key) or self._grouped_case(key) or self._merged_root(key)
             if case is None:
-                if hold is None:
+                if self._ended_first(key, member) or hold is None:
                     return None
                 self.db.execute(
                     "INSERT INTO dispatch_held (id, key, member, message, data, actor, until) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -1819,6 +1819,19 @@ class DispatchService:
             self._clear_member(case, member, name, data, actor)
         self.page()
         return self.case(case.id)
+
+    def _ended_first(self, key: str, member: str) -> bool:
+        """Whether an alert's latest case ended while the alert was still open. It is cleared there now, so only its first
+        close counts."""
+        r = self.db.one(
+            "SELECT case_id FROM dispatch_alerts WHERE key = ? AND member = ? ORDER BY at DESC LIMIT 1", (key, member)
+        )
+        case = self.case(r["case_id"]) if r else None
+        if case is None or (case.data.get(ALERTS) or {}).get(member) != "open":
+            return False
+        case.data[ALERTS] = {**case.data[ALERTS], member: "cleared"}
+        self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
+        return True
 
     def _clear_member(self, case: Case, member: str, name: str, data: dict[str, Any], actor: str) -> None:
         alerts = case.data.get(ALERTS)

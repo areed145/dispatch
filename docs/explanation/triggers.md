@@ -70,7 +70,8 @@ key is the same alert, so the first close clears the case.
 
 Because one consumer reads both patterns in order, a backlog (a site reconnecting, a restart, a replay) can't hand
 Dispatch an alert's close before its open. A close that still comes first, with no case to clear, is held for `hold`;
-if its open arrives in that time, the case opens and clears at once. `work.<site>.case.closed` lists the case's alerts
+if its open arrives in that time, the case opens and clears at once. The close of an alert whose case a person already ended
+isn't held: it belongs to that case, so the next alert on the key opens a case that stays. `work.<site>.case.closed` lists the case's alerts
 and their state, so a person who closes it by hand records which were still open.
 
 **One failure, one case.** A compressor trips and every well it feeds alarms. Sigint marks each of those alerts as a
