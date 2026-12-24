@@ -1948,7 +1948,7 @@ class DispatchService:
                 within = s.pop("respond_within_s")
                 s["priority"] = Priority(s["priority"])
                 s["group"] = Group.model_validate(s["group"]) if s["group"] else None
-                s["process"] = self._still_here(s["process"], case)
+                s["process"] = self._still_here(s["process"], s["group"], case)
                 await self.start_case(
                     **s,
                     key=r["key"],
@@ -1958,9 +1958,9 @@ class DispatchService:
                 )
         return self.case_detail(case_id)
 
-    def _still_here(self, process: str, root: Case) -> str:
+    def _still_here(self, process: str, group: Group | None, root: Case) -> str:
         """The process a knock-on would have started, or the nearest one left if that was taken away since."""
-        trigger = next((t for t in self.triggers if t.name == (root.data.get(GROUP) or {}).get("trigger")), None)
+        trigger = next((t for t in self.triggers if group and t.name == group.trigger), None)
         usual = trigger.cfg.process if isinstance(trigger, RuleTrigger) else root.process
         return next((p for p in (process, usual, root.process) if p in self.processes), "queue_item")
 
