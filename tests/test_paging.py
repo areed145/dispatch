@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import timedelta
 from typing import Any
@@ -598,7 +599,7 @@ async def test_a_step_after_one_that_was_handed_on_is_told_to_whoever_has_it() -
     await s.claim(check, "kate")
     before = len(pages(s))
     await s.complete(check, "kate")
-    s.page(after(minutes=1))  # he was paged a moment ago, so this one waits for the batch
+    s.page(after(minutes=1))
     [p] = pages(s)[before:]
     assert p["to"] == ["adam"] and p["reason"] == "new" and p["title"] == "For you: Write it up"
     assert p["message"].startswith("Alarm a-1. At hewie since ") and p["case_id"] == case.id
@@ -681,6 +682,18 @@ async def test_a_page_about_your_step_that_has_not_gone_out_never_does(does: str
         await deliver(s, alert("closed", "a-1"))
     s.page(after(minutes=1))
     assert pages(s)[before:] == []
+
+
+async def test_a_later_step_of_an_alarm_that_came_on_time_is_told_at_once() -> None:
+    s = await _svc({"settle": "1s"}, **BRIEFED)
+    fresh = alert("opened", "a-1")
+    fresh.sent = now()
+    await deliver(s, fresh)
+    [case] = s.cases()
+    await s.accept(case.id, "adam")
+    await asyncio.sleep(1.1)  # Seer takes longer than ``settle``
+    await s.complete(await step_of(s, case.id), "agent:seer")
+    assert pages(s)[-1]["title"] == "For you: respond"
 
 
 async def test_a_refused_page_about_a_step_rings_again_only_while_it_waits_for_them() -> None:

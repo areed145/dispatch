@@ -321,7 +321,8 @@ class Paging:
     def given(self, task: Task, case: Case, by: str) -> None:
         """A step opened as one person's: tell them once, unless what they just did opened it."""
         if task.assignee and task.assignee != by and ActorKind.of(task.assignee) is ActorKind.PERSON:
-            published = parse_time((case.data.get("_source") or {}).get("sent"))
+            sent = parse_time((case.data.get("_source") or {}).get("sent"))
+            published = sent if sent and case.opened - sent > self.settle else None  # late when it came, not since
             person, priority = task.assignee, task.priority
             self._add(task.id, "new", case=case, task=task, person=person, priority=priority, published=published)
 
