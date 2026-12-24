@@ -1,8 +1,8 @@
 """The terminal console: Dispatch's main interface for a person, opened by ``dispatch`` with no command and served in the
 browser at ``/`` by ``dispatch serve`` (:mod:`dispatch.terminal`).
 
-It reads a running Dispatch over its HTTP API. ``1`` to ``8`` switch between Home, My work, Triage, Cases, Handovers,
-Queues, On call and Processes; the highlighted row is shown in full below its table. The keys act on that row, for the
+It reads a running Dispatch over its HTTP API. ``1`` to ``5`` switch between Home, My work, Cases, On call
+and Processes; the highlighted row is shown in full below its table. The keys act on that row, for the
 person the console is opened as, and Dispatch decides. Built on `Textual <https://textual.textualize.io>`_, and laid out
 for a phone as well as a wide terminal.
 """
@@ -72,7 +72,6 @@ THEME = Theme(
 W = TypeVar("W", bound=Widget)
 HOME = "home"
 TO_TRIAGE = "to triage"
-
 
 
 @dataclass(frozen=True)

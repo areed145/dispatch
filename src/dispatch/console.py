@@ -398,9 +398,10 @@ def home_view(width: int, info: Row, rows: dict[str, list[Row]], lists: list[tup
             out.append(dim("nothing"))
             continue
         t = table(*columns)
-        for r in rows[name][:5]:
+        first = rows[name] if name == "queues" else rows[name][:5]  # the queues have no tab with the rest
+        for r in first:
             t.add_row(*(cell(c, r.get(c)) for c in columns))
         out.append(t)
-        if len(rows[name]) > 5:
-            out.append(dim(f"and {len(rows[name]) - 5} more"))
+        if more := len(rows[name]) - len(first):
+            out.append(dim(f"and {more} more"))
     return Group(*out)

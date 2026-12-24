@@ -88,6 +88,15 @@ async def test_home_says_what_needs_a_person(console: Make, svc: DispatchService
             assert words in home, words
 
 
+async def test_home_lists_every_queue(console: Make, svc: DispatchService, monkeypatch: pytest.MonkeyPatch) -> None:
+    queues = [{"queue": f"crew-{i}", "waiting": 1, "escalated": 0} for i in range(7)]
+    monkeypatch.setattr(svc, "queues", lambda: queues)
+    app = console()
+    async with app.run_test(size=(120, 50)) as p:
+        await settle(app, p)
+        assert all(f"crew-{i}" in shown(app, "#home-view") for i in range(7))
+
+
 @pytest.mark.parametrize("size", [(140, 45), (48, 34)])
 async def test_every_tab_draws_its_rows_and_the_first_in_full(console: Make, svc: DispatchService, size: tuple[int, int]) -> None:
     await svc.handoff(svc.work_for("adam")[0].id, "adam", person="kate", note="The valve sticks")
