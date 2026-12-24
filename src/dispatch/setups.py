@@ -213,8 +213,11 @@ def check(run: Running, file: Config) -> None:
     own = {str(t.get("name")) for t in file.triggers}
     known = {p.name for p in run.processes.all()}
     for t in run.triggers:
-        if t.name not in own and isinstance(t, RuleTrigger) and t.cfg.process not in known:
-            raise WorkError(f"trigger {t.name!r} starts process {t.cfg.process!r}, which isn't here (have: {sorted(known)})")
+        if t.name in own or not isinstance(t, RuleTrigger):
+            continue
+        for name in (t.cfg.process, *t.cfg.processes.values()):
+            if name not in known:
+                raise WorkError(f"trigger {t.name!r} starts process {name!r}, which isn't here (have: {sorted(known)})")
 
 
 class SetupStore:

@@ -21,6 +21,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 - The lake's file opens a case, and pages whoever is on call, when a piece of Ops OS stops: the trigger `stopped-pieces` hears
   Relay's `relay.*.piece.stopped` and `.back` (areed145/relay#37). It needs a build with a Relay client that knows those kinds:
   an older one refuses them. Relay pages by itself when Dispatch is what stopped.
+- An alarm can start a process of its own (#72): `processes` on a trigger maps an alarm's record to a process, and the rest start
+  `process`. `GET /api/triggers`, `/api/standing-rules` and `/api/processes` say which alarms start which, and `GET /cases/{id}`
+  has all the `steps` the case will go through and what the process is `about`.
 - `GET /api/standing-rules` lists every page rule and trigger that the config file or a site's setup brings. `PUT` turns one off or
   on, and gives a page rule another role or other words, or makes it quiet; `DELETE` puts the site's back. Until now they paged
   people with nowhere to see or stop them. New events `work.rule.changed` and `work.rule.restored`; register the kinds at the
