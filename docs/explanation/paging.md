@@ -21,6 +21,7 @@ every role: the people, why (`override`, `rota` or `role`), until when, and who 
 | Reason | When | Who |
 |---|---|---|
 | `new` | A task waits in a queue that has an `escalation` | The first level's role |
+| `new` | A step opens as one person's: it names them, or they accepted the case. Not when what they just did opened it | That person (once) |
 | `unanswered` | Nobody claimed, completed or triaged it within the next level's `after` | That level's role |
 | `overdue` | A task ran past its SLA | The queue it moved to, or the person who has it (once) |
 | `event` | Another piece's event a rule names, such as a command waiting for approval, or one that expired | The rule's `to`, or whoever has the case's open step |

@@ -1587,6 +1587,7 @@ class DispatchService:
             actor=actor,
         )
         if self.paging:
+            self.paging.given(task, case, actor)
             self.paging.waiting(task, case)
         return task
 

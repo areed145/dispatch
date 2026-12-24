@@ -53,7 +53,7 @@ from relay import Envelope, matches, new_id
 from relay.subjects import check_pattern
 
 from .db import dumps, iso, loads, now, parse_time
-from .models import Case, CaseState, Priority, Task, TaskState
+from .models import ActorKind, Case, CaseState, Priority, Task, TaskState
 from .settings import Model, parse_duration
 from .triggers import _Safe, fits, lookup
 
@@ -107,6 +107,7 @@ OPEN_STATES = "('waiting', 'sent')"
 TEMPLATES: dict[str, dict[str, str]] = {
     "new": {"title": "{title}", "message": "{urgency}{situation}. Tap to respond."},
     "new_many": {"title": "{count} new cases at {site}", "message": "{titles}"},
+    "step": {"title": "For you: {task}", "message": "{urgency}{title}. {situation}."},  # a step that is one person's
     "unanswered": {
         "title": "Unanswered: {title}",
         "message": "{urgency}{situation}. Nobody has answered.",
@@ -311,6 +312,11 @@ class Paging:
                 iso(t),
             ),
         )
+
+    def given(self, task: Task, case: Case, by: str) -> None:
+        """A step opened as one person's: tell them once, unless what they just did opened it."""
+        if task.assignee and task.assignee != by and ActorKind.of(task.assignee) is ActorKind.PERSON:
+            self._add(task.id, "new", case=case, task=task, person=task.assignee, priority=task.priority)
 
     def waiting(self, task: Task, case: Case) -> None:
         """A task is waiting in a queue: page it when the queue has an escalation, or a person said that this one goes there."""
@@ -715,7 +721,8 @@ class Paging:
                 "titles": "; ".join(w["title"] for w in words[:LISTED]) + (f"; and {rest} more" if rest > 0 else ""),
             }
             out |= {"about": "triage", "cases": [r["case_id"] for r in rows]}
-        name = why if len(rows) == 1 else f"{why}_many"
+        one = "step" if why == "new" and first["person"] else why
+        name = one if len(rows) == 1 else f"{why}_many"
         for part in ("title", "message"):
             standard = TEMPLATES[name][part].format_map(_Safe(values))
             template = getattr(self.cfg.templates.get(name), part, None)

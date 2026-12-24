@@ -575,3 +575,63 @@ async def test_a_quiet_page_about_old_news_isnt_sent() -> None:
 def test_a_quiet_rule_has_nothing_to_answer(bad: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="quiet"):
         PagingConfig.model_validate({"events": [OPENED | bad]})
+
+
+def rounds(*steps: dict[str, Any]) -> dict[str, Any]:
+    """An alarm's process: triage, then ``steps``."""
+    return {"processes": {"alarm": {"steps": [{"name": "triage", "role": "on-call"}, *steps]}}}
+
+
+async def step_of(s: DispatchService, case_id: str) -> str:
+    [t] = [t for t in s.case_detail(case_id)["tasks"] if t["state"] in ("ready", "claimed")]
+    return str(t["id"])
+
+
+async def test_a_step_after_one_that_was_handed_on_is_told_to_whoever_has_it() -> None:
+    s = await _svc(**rounds({"name": "check"}, {"name": "report", "title": "Write it up"}))
+    await deliver(s, alert("opened", "a-1"))
+    [case] = s.cases()
+    await s.accept(case.id, "adam")
+    check = await step_of(s, case.id)
+    assert len(pages(s)) == 1  # accepting gave him the step, so he knows
+    await s.handoff(check, "adam", person="kate")
+    await s.claim(check, "kate")
+    before = len(pages(s))
+    await s.complete(check, "kate")
+    s.page(after(minutes=1))  # he was paged a moment ago, so this one waits for the batch
+    [p] = pages(s)[before:]
+    assert p["to"] == ["adam"] and p["reason"] == "new" and p["title"] == "For you: Write it up"
+    assert p["message"].startswith("Alarm a-1. At hewie since ") and p["case_id"] == case.id
+    s.sweep(after(hours=1))
+    assert len(pages(s)) == before + 1  # once: it is already theirs
+
+
+async def test_a_step_after_an_agents_brief_is_told_to_whoever_accepted() -> None:
+    s = await _svc(**rounds({"name": "brief", "agent": "seer"}, {"name": "respond"}))
+    await deliver(s, alert("opened", "a-1"))
+    [case] = s.cases()
+    await s.accept(case.id, "adam")
+    await s.complete(await step_of(s, case.id), "agent:seer")
+    s.page(after(minutes=1))
+    assert [p["to"] for p in pages(s)[1:]] == [["adam"]]
+
+
+async def test_a_step_that_names_a_person_is_told_to_them_and_an_agents_is_not() -> None:
+    s = await _svc(**rounds({"name": "sign", "person": "sue"}, {"name": "file", "person": "agent:seer"}))
+    await deliver(s, alert("opened", "a-1"))
+    [case] = s.cases()
+    await s.accept(case.id, "adam")
+    assert [p["to"] for p in pages(s)[1:]] == [["sue"]]
+    await s.complete(await step_of(s, case.id), "sue")
+    s.page(after(minutes=1))
+    assert len(pages(s)) == 2
+
+
+async def test_your_own_next_step_rings_nobody() -> None:
+    s = await _svc(**rounds({"name": "check"}, {"name": "report"}))
+    await deliver(s, alert("opened", "a-1"))
+    [case] = s.cases()
+    await s.accept(case.id, "adam")
+    await s.complete(await step_of(s, case.id), "adam")
+    s.page(after(minutes=1))
+    assert len(pages(s)) == 1

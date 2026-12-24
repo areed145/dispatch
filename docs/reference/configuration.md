@@ -162,7 +162,7 @@ paging:
 | `settle` | How long an alarm that arrived this late or later waits for its own close (10s) |
 | `cleared` | `note` (default) or `drop`: what becomes of a page nobody answered whose alarm cleared |
 | `sweep` | How often due pages are looked for (5s) |
-| `templates` | The words: `new`, `unanswered`, `overdue` and `cleared`, and each with `_many` for a page about several cases. Each has a `title` and a `message`, with `{title}`, `{situation}` (what is wrong: the reading that is past its limit when the alert has one with a unit, else the site and since when), `{urgency}` (`High priority. ` or `Urgent priority. `, empty for the others), `{priority}`, `{site}`, `{since}`, `{until}`, `{knock_ons}`, `{task}`, `{due}`, `{process}`, and `{count}` and `{titles}` in the `_many` ones |
+| `templates` | The words: `new`, `unanswered`, `overdue` and `cleared`, and each with `_many` for a page about several cases, and `step` for a step that opened as one person's. Each has a `title` and a `message`, with `{title}`, `{situation}` (what is wrong: the reading that is past its limit when the alert has one with a unit, else the site and since when), `{urgency}` (`High priority. ` or `Urgent priority. `, empty for the others), `{priority}`, `{site}`, `{since}`, `{until}`, `{knock_ons}`, `{task}`, `{due}`, `{process}`, and `{count}` and `{titles}` in the `_many` ones |
 | `events[].name` | What the rule's consumer and pages are known by. Rules in the config file may share one: each pages for itself |
 | `events[].match`, `when` | The event that needs a person, as in a trigger |
 | `events[].ref` | What makes two messages the same page (default: the message's id) |
