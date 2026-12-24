@@ -14,10 +14,11 @@ person: whoever the token names, else `--person`, or `http.console_person` in th
 | On call | `4` | [Work offered](../explanation/handover.md) from one person to another and not answered yet, who holds each role now, until when and who is next, then the handovers already answered |
 | Processes | `5` | Each process with its steps |
 
-Queues are on Home: the unclaimed tasks in each.
+Queues are on Home: the unclaimed tasks in each. A click or tap on a line under **Needs a look** opens the tab that has its rows.
 
 The highlighted row is shown in full below its table. For a task or a case that is the whole case: what to do and why it matters,
-its steps and who has them, its alerts, who was paged, and what happened.
+its steps and who has them, its alerts, who was paged, and what happened. A column with nothing in it isn't shown, and the keys at
+the bottom are the ones the highlighted row takes.
 
 | Key | Does |
 |---|---|

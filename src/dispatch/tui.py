@@ -151,6 +151,20 @@ def _on_call_view(r: Row) -> RenderableType:
     return C.handover_view(r["handover"]) if "handover" in r else C.row_view(r["role"])
 
 
+def takes(tid: str, name: str, row: Row, person: str | None) -> bool:
+    """Whether a row is in a state that an action of this person is for. Dispatch still decides: it can have changed since it
+    was read, and whether they hold a role isn't known here."""
+    if tid == "on_call":
+        if row.get("state") != "offered" or name == "withdraw":
+            return row.get("state") == "offered" and row.get("by") == person
+        return row.get("by") != person and row.get("person") in (None, person)
+    if tid == "cases":
+        return row["state"] == TO_TRIAGE if name in {a.name for a in TRIAGE} else row["state"] in (TO_TRIAGE, "open")
+    if name == "claim":  # one that someone hands to them is still that person's: claiming it accepts it
+        return row.get("state") != "claimed" or (row.get("offer") or {}).get("person") == person
+    return name != "release" or (bool(row.get("assignee")) and row["assignee"] == person)
+
+
 def _cases(pending: list[Row], newest: list[Row]) -> list[Row]:
     """Every case once: those waiting for triage, then the open ones, then the closed, each as Dispatch orders them."""
     waiting = [c | {"state": TO_TRIAGE} for c in pending]
@@ -273,17 +287,19 @@ HELP = f"""[b {ACCENT}]Keys[/]
 [b]↑ ↓[/]    move; the row is in full below
 [b]tab[/]    to the detail below, and back
 [b]/[/]      filter this tab
+[b]t[/]      on Cases: only those to triage,
+         and all again
 [b]esc[/]    clear the filter
 [b]r[/]      refresh now
 [b]0[/]      go to another piece, when it is set up
 [b]q[/]      quit
-
+"""
+ACTS = f"""
 [b {ACCENT}]On the highlighted row[/]
 [b]My work[/]
        [b]c[/] claim, [b]d[/] done, [b]l[/] release,
        [b]o[/] hand off
 [b]Cases[/]
-       [b]t[/] only those to triage, and all again
        [b]a[/] accept, [b]x[/] false alarm,
        [b]m[/] part of another case
        [b]o[/] hand off its step, whoever has it,
@@ -291,7 +307,8 @@ HELP = f"""[b {ACCENT}]Keys[/]
 [b]On call, a handover[/]
        [b]a[/] accept, [b]x[/] decline,
        [b]w[/] withdraw, [b]o[/] offer yours
-
+"""
+PHONE = """
 On a phone, tap a tab, a row or a key,
 and swipe to scroll.
 
@@ -329,8 +346,12 @@ class Help(ModalScreen[None]):
                              border: round {ACCENT}; }}
     """
 
+    def __init__(self, read_only: bool = False) -> None:
+        super().__init__()
+        self.says = HELP + ("" if read_only else ACTS) + PHONE
+
     def compose(self) -> ComposeResult:
-        yield VerticalScroll(Static(HELP))
+        yield VerticalScroll(Static(self.says))
 
     def close(self) -> None:
         if self.is_current:  # a second key can be waiting behind the one that closed it
@@ -580,7 +601,7 @@ class DispatchConsole(Switching[None]):
         if self.home:
             narrow = self.size.width < NARROW
             lists = [(t, spec.label, spec.narrow if narrow else spec.columns) for t, spec in AT_HOME.items()]
-            view = C.home_view(self.size.width - 4, self.home, self.at_home, lists)
+            view = C.home_view(self.home, self.at_home, lists)
             self._base("#home-view", Static).update(view)
 
     def _visible(self, tid: str) -> dict[str, Row]:
@@ -595,7 +616,7 @@ class DispatchConsole(Switching[None]):
         """Fill the list's table, staying on the selected row, and show that row in full."""
         spec, rows = LISTS[tid], self._visible(tid)
         t = self._table(tid)
-        columns = spec.narrow if self.size.width < NARROW else spec.columns
+        columns = C.with_something(spec.narrow if self.size.width < NARROW else spec.columns, rows.values())
         keys = list(rows)
         held = t.key or self.shown.get(tid)
         at = keys.index(held) if held in rows else min(t.cursor_row, len(keys) - 1) if held else 0
@@ -613,6 +634,7 @@ class DispatchConsole(Switching[None]):
     def _detail(self, tid: str, key: str | None) -> None:
         """Show a row in full: the row itself at once, then the case it is about."""
         spec, view = LISTS[tid], self._base(f"#{tid}-detail", Static)
+        self.refresh_bindings()  # which keys show depends on the row
         if key is None:
             self.shown.pop(tid, None)
             self.workers.cancel_group(self, "detail")
@@ -653,7 +675,9 @@ class DispatchConsole(Switching[None]):
 
     def _summary(self, tid: str) -> None:
         if tid == HOME:
-            n = len(C.attention(self.home, self.at_home)) if self.home else 0
+            if not self.home:
+                return self.say("asking Dispatch")
+            n = len(C.attention(self.home, self.at_home))
             return self.say(f"{n} thing{'s' if n > 1 else ''} to look at" if n else "nothing needs you")
         total, words = len(self.rows[tid]), self.filters.get(tid)
         what = f"{len(self._visible(tid)):,} of {total:,} match {words!r}" if words else f"{total:,}"
@@ -663,23 +687,33 @@ class DispatchConsole(Switching[None]):
         self.say(f"{LISTS[tid].label.lower()}: {what}")
 
     # -- acting --
-    def action_act(self, name: str) -> None:
-        """Ask before sending: which row, and what Dispatch needs to know."""
+    def _act_on(self, name: str) -> tuple[Action, Row] | None:
+        """The action of this name on this tab, and the row it is for. None when the highlighted row doesn't take it."""
         tid = self.tab
         action = next((a for a in LISTS[tid].actions if a.name == name), None) if tid in LISTS else None
         if action is None or self.read_only:
+            return None
+        if "{id}" not in action.path:
+            return action, {"title": "They get it once they accept; until then it stays yours."}
+        row = self._visible(tid).get(self._table(tid).key or "")
+        if tid == "on_call" and row is not None:  # a role takes none of them
+            row = row.get("handover")
+        return (action, row) if row is not None and takes(tid, name, row, self.person) else None
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Show and take only the keys that do something to the highlighted row."""
+        if action == "act":
+            return self._act_on(str(parameters[0])) is not None
+        return super().check_action(action, parameters)
+
+    def action_act(self, name: str) -> None:
+        """Ask before sending: which row, and what Dispatch needs to know."""
+        tid, found = self.tab, self._act_on(name)
+        if found is None:
             return
         if not self.person:
             return self.notify("say who you are first: dispatch --person NAME", severity="warning")
-        row = self._visible(tid).get(self._table(tid).key or "")
-        if "{id}" not in action.path:
-            row = {"title": "They get it once they accept; until then it stays yours."}
-        elif row is None:
-            return self.notify("no row to act on", severity="warning")
-        elif tid == "on_call":
-            if "handover" not in row:
-                return self.notify("that is a role: pick a handover", severity="warning")
-            row = row["handover"]
+        action, row = found
         if action.step:
             self._ask_step(action, tid, str(row["id"]))
             return
@@ -756,6 +790,13 @@ class DispatchConsole(Switching[None]):
         self._base("#tabs", TabbedContent).active = name
         self._focus()
 
+    def action_look(self, name: str) -> None:
+        """Open the tab that has the rows a line on Home is about."""
+        if name == "triage":
+            self.only_triage = True
+        self.filters.pop(tid := MOVED.get(name, name), None)  # it could hide the very rows the line is about
+        self.action_tab(tid)
+
     def action_tab_at(self, i: int) -> None:
         if i <= len(TABS):
             self.action_tab(TABS[i - 1])
@@ -784,7 +825,7 @@ class DispatchConsole(Switching[None]):
         self.poll()
 
     def action_help(self) -> None:
-        self.push_screen(Help())
+        self.push_screen(Help(self.read_only))
 
     def action_filter(self) -> None:
         box = self._base("#filter", Input)
