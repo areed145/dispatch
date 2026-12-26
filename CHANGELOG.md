@@ -7,8 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- An alarm more urgent than the open case it joins rings whoever has the case, or whoever was paged while nobody does. It only raised
-  the case, so once somebody had accepted it nobody heard (areed145/relay#340).
+- An alarm more urgent than the open case it joins rings whoever has the case's step, else whoever was paged for it, else the role it
+  waits for. It only raised the case, so once somebody had accepted it nobody heard (areed145/relay#340).
 
 ### Changed
 

@@ -103,6 +103,7 @@ CREATE TABLE IF NOT EXISTS dispatch_rings (
 # A page's states: waiting to go out, sent and unanswered, clearing (its alarm cleared; the note is still to go), then
 # how it ended.
 OPEN_STATES = "('waiting', 'sent')"
+RAISED = "raised:"  # starts the ref of a page about a knock-on more urgent than its case
 
 TEMPLATES: dict[str, dict[str, str]] = {
     "new": {"title": "{title}", "message": "{urgency}{situation}. Tap to respond."},
@@ -356,29 +357,59 @@ class Paging:
         )
 
     def raised(self, case: Case, alert: str, priority: Priority, start: dict[str, Any]) -> None:
-        """A knock-on more urgent than the case it joined rings whoever has the case, or whoever was paged about it while
-        nobody does (relay#340). It is a page of its own, named for the alarm: the root's is answered, or was heard as less
-        urgent. A case can only be raised a few times, so a flood of knock-ons still rings once."""
+        """A knock-on more urgent than the case it joined rings (relay#340), with a page of its own named for the alarm:
+        the root's is answered, or was heard as less urgent. Who it goes to is settled as it goes out (:meth:`_on_it`).
+        A case can only be raised a few times, so a flood of knock-ons still rings once."""
+        source = start.get("source") or {}
+        self._add(
+            f"{RAISED}{case.id}:{alert}",
+            "event",
+            case=case,
+            title=start["title"],
+            message=f"{priority.value.capitalize()} priority. At {source.get('site') or case.site}. "
+            f"It joined an open case: {case.title}.",
+            data={"alert": alert, "queue": start.get("to") or start.get("queue")},
+            priority=priority,
+            published=parse_time(source.get("sent")),
+        )
+
+    def _on_it(self, r: dict[str, Any]) -> tuple[list[str], str | None]:
+        """Who a raised page goes to: whoever has the case's step, else everyone paged about it and not answered yet, else
+        the role it waits for, which then climbs its levels like any other."""
+        case = self.svc.case(r["case_id"])
         task = self.svc.open_step(case)
-        person = (task.assignee if task else None) or case.data.get("assignee")
-        unanswered = self.db.query(
+        if task and task.assignee:
+            return [task.assignee], None
+        if task is None and (has := case.data.get("assignee")):  # an agent has the step
+            return [has], None
+        asked = self.db.query(
             "SELECT paged FROM dispatch_pages WHERE case_id = ? AND state = 'sent' AND reason != 'event' ORDER BY created, id",
             (case.id,),
         )
-        people = [person] if person else list(dict.fromkeys(p for r in unanswered for p in loads(r["paged"])))
-        source = start.get("source") or {}
-        for p in people:
-            self._add(
-                f"raised:{case.id}:{alert}:{p}",
-                "event",
-                case=case,
-                task=task,
-                person=p,
-                title=start["title"],
-                message=f"{priority.value.capitalize()} priority. At {source.get('site') or case.site}. "
-                f"It joined {'a case you have' if person else 'an open case'}: {case.title}.",
-                priority=priority,
-                published=parse_time(source.get("sent")),
+        if people := list(dict.fromkeys(p for x in asked for p in loads(x["paged"]))):
+            return people, None
+        known = case.process in self.svc.processes  # a setup may have taken it away since
+        steps = self.svc.processes.get(case.process).describe().get("steps") or [] if known else []
+        role = next((x["role"] for x in steps if isinstance(x, dict) and x.get("role")), None)
+        queue = (task.queue if task else None) or loads(r["data"]).get("queue") or role or self.svc.cfg.default_queue
+        return [], queue
+
+    def _over(self, r: dict[str, Any]) -> bool:
+        """Whether a raised page has nothing left to say: its alarm cleared, or its case is closed."""
+        if not r["ref"].startswith(RAISED):
+            return False
+        case = self.svc.case(r["case_id"])
+        alerts = case.data.get("_alerts") or {}
+        return case.state is not CaseState.OPEN or alerts.get(loads(r["data"])["alert"]) != "open"
+
+    def taken(self, case_id: str, by: str) -> None:
+        """A person took the case or its step, so the raised pages that rang a role climb no further. One that hasn't gone
+        out yet still does, to them."""
+        if ActorKind.of(by) is ActorKind.PERSON:
+            self.db.execute(
+                "UPDATE dispatch_pages SET state = 'answered', by = ?, settled = ?, next_at = NULL "
+                "WHERE case_id = ? AND state = 'sent' AND ref LIKE ?",
+                (by, iso(now()), case_id, f"{RAISED}%"),
             )
 
     def tell(
@@ -412,7 +443,9 @@ class Paging:
         note instead, or nothing when the policy is ``drop`` and the page never left. A page about other cases too
         is brought up to date rather than replaced by a note."""
         rows = self.db.query(  # an event's page to a role, such as a command to approve, outlives the case
-            f"SELECT * FROM dispatch_pages WHERE case_id = ? AND task_id IS NOT NULL AND state IN {OPEN_STATES}", (case.id,)
+            f"SELECT * FROM dispatch_pages WHERE case_id = ? AND (task_id IS NOT NULL OR ref LIKE ?) "
+            f"AND state IN {OPEN_STATES}",
+            (case.id, f"{RAISED}%"),
         )
         t = iso(now())
         for r in rows:
@@ -540,6 +573,9 @@ class Paging:
         steps: list[Callable[[], int]] = []
         groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
         for r in rows:
+            if self._over(r):
+                steps.append(partial(self._drop, r))
+                continue
             to = self._recipients(r, at)
             if to is None:
                 steps.append(partial(self._unrouted, r))
@@ -578,12 +614,20 @@ class Paging:
             return loads(r["paged"]), None, 0
         if r["person"]:
             return [r["person"]], None, 0
+        if r["ref"].startswith(RAISED) and not r["queue"]:
+            people, r["queue"] = self._on_it(r)
+            if people:
+                return people, None, 0
         if r["queue"]:
             levels = self.levels(r["queue"])
             for i in range(int(r["level"]), len(levels)):
                 if people := self.svc.on_call(levels[i].to, at).people:
                     return people, levels[i].to, i
         return None
+
+    def _drop(self, r: dict[str, Any]) -> int:
+        self.db.execute("UPDATE dispatch_pages SET state = 'cleared', next_at = NULL WHERE id = ?", (r["id"],))
+        return 0
 
     def _unrouted(self, r: dict[str, Any]) -> int:
         """Nobody holds any role left to page: say so on Relay and in the log rather than lose it."""
@@ -639,7 +683,7 @@ class Paging:
             asks = r["queue"] and not quiet  # who has it already isn't asked twice
             state = "cleared" if clearing else "sent" if asks else "told"
             self.db.execute(
-                "UPDATE dispatch_pages SET state = ?, level = ?, next_at = ?, update_at = NULL, tag = ?, paged = ?, "
+                "UPDATE dispatch_pages SET state = ?, level = ?, next_at = ?, update_at = NULL, tag = ?, paged = ?, queue = ?, "
                 "sent = COALESCE(sent, ?) WHERE id = ?",
                 (
                     state,
@@ -647,6 +691,7 @@ class Paging:
                     iso(at + parse_duration(levels[rung].after)) if more else None,
                     tag,
                     dumps(paged),
+                    r["queue"],
                     iso(at),
                     r["id"],
                 ),

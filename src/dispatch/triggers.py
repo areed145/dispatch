@@ -54,7 +54,7 @@ from collections.abc import Container
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from relay import Envelope
 from relay.subjects import check_pattern
 
@@ -141,6 +141,12 @@ class RuleConfig(BaseModel):
     window: str = "4h"
     apart: list[str] = Field(default_factory=list)
     impact: ImpactRule | None = None
+
+    @model_validator(mode="after")
+    def _apart_from_what(self) -> RuleConfig:
+        if self.apart and not self.group_by:
+            raise ValueError(f"trigger {self.name!r} has `apart` without `group_by`: every alarm already has its own case")
+        return self
 
 
 def lookup(env: Envelope, path: str) -> Any:

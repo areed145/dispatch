@@ -1342,6 +1342,7 @@ class DispatchService:
         ``impact`` is what Lattice says is downstream of the entities, kept on the case and sent when it opens.
         ``to`` is the role whose queue the first step goes to, whoever the process names (:mod:`dispatch.recipients`)."""
         proc = self.processes.get(process)
+        root: Case | None = None
         with self.db.transaction():
             if key and member is not None and not self.open_case_by_key(key) and (root := self.joins(key, group)):
                 # enough to open a case for it after all, if its root turns out to be a false alarm
@@ -1361,7 +1362,10 @@ class DispatchService:
                     **({"to": to} if to else {}),
                 }
                 self._group(root, key, member, priority, start, actor)
-                return self.case(root.id)
+        if root:
+            self.page()  # after what was held for it, as below: one more urgent than the case rings now
+            return self.case(root.id)
+        with self.db.transaction():
             if key and (existing := self.open_case_by_key(key)):
                 if member is not None:
                     alerts = dict(existing.data.get(ALERTS) or {})
@@ -1501,7 +1505,7 @@ class DispatchService:
 
     def _group(self, case: Case, key: str, member: str, priority: Priority, start: dict[str, Any], actor: str) -> None:
         """Count a knock-on alert against its root's case: one of its alerts, with no triage, task or page of its own.
-        A more urgent one raises the case and its open tasks."""
+        A more urgent one raises the case and its open tasks, and rings (:meth:`Paging.raised`)."""
         alerts = dict(case.data.get(ALERTS) or {})
         if alerts.get(member) == "open":
             return  # the same message again
@@ -1791,6 +1795,7 @@ class DispatchService:
     def _answered(self, task: Task, by: str) -> None:
         if self.paging:
             self.paging.answer(task.id, by)
+            self.paging.taken(task.case_id, by)
 
     async def claim(self, task_id: str, person: str) -> Task:
         """Take a step. One that waits for someone is theirs: another person can take it only once it is offered to
