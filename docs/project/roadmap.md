@@ -19,7 +19,7 @@ Dispatch's work is tracked in Relay's milestones for [phase 3](https://github.co
 | HTTP API, MCP server, CLI (`serve`, `mcp`, `demo`, `check`), console | Built, tested; the console is a terminal one, also in the browser |
 | SQLite and Postgres storage | SQLite tested; Postgres written against the same SQL, not yet run in CI |
 | BPMN process type | Not started |
-| Running at the houses | On at the lake house since December 22, 2026, for both houses' alarms |
+| Running at the houses | On at the lake house since December 22, 2026, for the lake's alarms, and to say when Hewie goes quiet |
 
 ## Next steps
 

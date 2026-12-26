@@ -9,7 +9,7 @@ What Dispatch doesn't cover yet, and the questions still open. Gaps that span pi
   ([relay#16](https://github.com/areed145/relay/issues/16)).
 - **Roles are config unless people sign in.** With `sign_in` on, they come from a person's groups; without it, from `roles:`
   ([relay#35](https://github.com/areed145/relay/issues/35)).
-- **Postgres hasn't run in CI.** The lake house runs SQLite. The SQL is the same, but one fault has shown up on Postgres alone
+- **Postgres hasn't run in CI.** The lake house runs SQLite. The SQL is the same, but one fault, now fixed, showed up on Postgres alone
   ([#63](https://github.com/areed145/dispatch/issues/63)).
 - **Systems of record.** Raising SAP notifications and shift logs is planned as a step through a connector, but no
   connector exists ([relay#39](https://github.com/areed145/relay/issues/39)).
