@@ -30,6 +30,11 @@ versions follow [Semantic Versioning](https://semver.org/).
   `GET`, `PUT` and `DELETE /api/retrospective-rule`, `retrospective_owed_by` on `GET /cases`, an MCP tool, and `b` and `n` in the
   console. New events `work.retrospective.asked`, `.written`, `.skipped` and `.rule_changed`: register the kinds at the hub first. The
   lake's file asks about high-priority cases that lasted an hour, cases with three alerts, and commands that weren't seen to work.
+- A site can have a Dispatch of its own that works its cases with or without the hub (areed145/relay#351). The hub lists it under
+  `sites`, opens no cases and pages nobody for it, keeps a copy of each of its cases (`copied`), and passes answers on. While the site
+  can't be reached the hub refuses them. The site names its `hub`, takes the on-call overrides made there for the roles it lists, and passes over an
+  agent's step while the hub is silent. New `GET /api/sites` and `site` on `GET /cases`. Before a hub lists a site, give its Relay's
+  pager the hub's own `work.<hub>.page.*`, or that site's pages arrive twice.
 - What a person decided on a case is kept, with why, the options, the evidence and the playbook step it came under (areed145/relay#52).
   A step can ask for it (`decision`, with `options`), and a process can need one before anyone closes its case
   (`requires_decision`); the lake's alarms do. A case whose alarm clears still closes, and says who has yet to say what they decided.

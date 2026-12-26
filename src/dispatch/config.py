@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from .handover import HandoverConfig
 from .helm import HelmLink
@@ -16,6 +16,7 @@ from .processes import ProcessConfig
 from .retrospectives import RetrospectiveRule
 from .settings import HttpConfig, Model, NodeConfig, load
 from .signin import Caller, SignInConfig
+from .sites import HubLink, SiteLink
 
 
 class SlaConfig(Model):
@@ -56,6 +57,18 @@ class Config(NodeConfig):
     helm: HelmLink = Field(default_factory=HelmLink)
     # which cases ask whoever worked them to look back once they are over; none without it
     retrospectives: RetrospectiveRule = Field(default_factory=RetrospectiveRule)
+    # at a hub: the sites whose own Dispatch works their cases; this one keeps copies
+    sites: dict[str, SiteLink] = Field(default_factory=dict)
+    # at a site: the hub that keeps those copies
+    hub: HubLink | None = None
+
+    @model_validator(mode="after")
+    def _other_sites(self) -> Config:
+        if self.site in self.sites or (self.hub and self.hub.site == self.site):
+            raise ValueError(f"sites and hub name other sites than this node's own, {self.site!r}")
+        if self.hub and self.hub.site in self.sites:
+            raise ValueError(f"{self.hub.site!r} can't be this node's hub and one of its sites")
+        return self
 
 
 def load_config(path: str | Path | None = None, **overrides: Any) -> Config:

@@ -8,6 +8,7 @@ Every route except those and ``/healthz`` needs ``Authorization: Bearer <token>`
 from __future__ import annotations
 
 import logging
+import secrets
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -15,8 +16,8 @@ from datetime import datetime
 from typing import Any, TypeVar
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import RedirectResponse
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
@@ -24,7 +25,7 @@ from .changes import ChangeStage, ProcessChange
 from .config import Config
 from .db import Database
 from .decisions import DecisionMade
-from .errors import WorkError
+from .errors import Unreachable, WorkError
 from .handover import HandoverState, Note, Scope
 from .models import CaseState, Priority, Triage
 from .node import make_bus, mount_basics
@@ -33,7 +34,8 @@ from .retrospectives import RetrospectiveRule, RetrospectiveWritten
 from .rules import RuleChange
 from .service import DispatchService
 from .setups import Setup
-from .signin import Door, Installer, Reader, Worker, may_change
+from .signin import Door, Installer, May, Reader, Worker, may_change, sent_by_hub, sent_on
+from .sites import PASSED
 
 T = TypeVar("T")
 log = logging.getLogger("dispatch")
@@ -165,6 +167,49 @@ def _serve_terminal(app: FastAPI, cfg: Config) -> bool:
     return True
 
 
+def _with_sites(app: FastAPI, svc: DispatchService) -> None:
+    """At a hub, send what changes another site's case to the Dispatch there. At a site, do what the hub sends."""
+    door: Door = app.state.door
+
+    @app.middleware("http")
+    async def elsewhere(request: Request, go: Callable[[Request], Awaitable[Response]]) -> Response:
+        found = PASSED.match(request.url.path) if svc.sites.names and request.method in ("POST", "PATCH") else None
+        site = svc.sites.owner(found[1], found[2]) if found else None
+        if site is None:
+            return await go(request)
+        authorization = request.headers.get("authorization", "")
+        try:
+            who = await door.who(authorization)
+            if May.WORK not in who.may:
+                raise HTTPException(403, f"{who.name or 'this token'} may only read")
+            asked = {"method": request.method, "path": request.url.path, "body": (await request.body()).decode()}
+            status, body = await svc.sites.pass_on(site, asked | {"who": sent_on(door, who, authorization)})
+        except HTTPException as e:
+            return JSONResponse({"detail": e.detail}, e.status_code)
+        except Unreachable as e:
+            return JSONResponse({"detail": str(e)}, 504 if e.unsure else 503)
+        return JSONResponse(body, status)
+
+    async def do(asked: dict[str, Any]) -> dict[str, Any]:
+        key = secrets.token_urlsafe(24)
+        try:
+            door.vouched[key] = await sent_by_hub(door, asked.get("who") or {})
+            inside = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+            async with httpx.AsyncClient(transport=inside, base_url="http://hub") as http:
+                headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
+                r = await http.request(asked["method"], asked["path"], content=str(asked.get("body") or ""), headers=headers)
+            if r.status_code >= 500:  # it broke on the way, so nobody can say what was done
+                raise RuntimeError(f"{asked['path']} answered {r.status_code}")
+            return {"status": r.status_code, "body": r.json()}
+        except HTTPException as e:
+            return {"status": e.status_code, "body": {"detail": e.detail}}
+        finally:
+            door.vouched.pop(key, None)
+
+    if svc.hub:
+        svc.hub.do = do
+
+
 def create_app(
     cfg: Config, service: DispatchService | None = None, *, start: bool = True, transport: httpx.AsyncBaseTransport | None = None
 ) -> FastAPI:
@@ -188,6 +233,7 @@ def create_app(
     )
     app.state.service = svc
     app.state.door = Door(cfg.http.token, cfg.http.callers, cfg.sign_in, svc.roles_of, transport)
+    _with_sites(app, svc)
     mount_basics(app, svc.health)
     if not _serve_terminal(app, cfg):
 
@@ -355,10 +401,12 @@ def create_app(
         triage: Triage | None = None,
         decision_owed_by: str | None = None,
         retrospective_owed_by: str | None = None,
+        site: str | None = None,
         limit: int = Query(100, ge=1, le=1000),
     ) -> list[dict[str, Any]]:
         """Newest first. ``decision_owed_by`` keeps those that closed by themselves before that person said what they decided,
-        and ``retrospective_owed_by`` the big ones that person hasn't looked back on."""
+        and ``retrospective_owed_by`` the big ones that person hasn't looked back on. ``copied`` is set on a case that another
+        site's Dispatch works: which site, whether it answers, and when it last did."""
         rows = svc.cases(
             state=state,
             process=process,
@@ -367,6 +415,7 @@ def create_app(
             triage=triage,
             decision_owed_by=decision_owed_by,
             retrospective_owed_by=retrospective_owed_by,
+            site=site,
         )
         return [c.model_dump(mode="json") for c in rows]
 
@@ -398,7 +447,7 @@ def create_app(
         limit: int = Query(100, ge=1, le=1000),
     ) -> list[dict[str, Any]]:
         """Newest first. ``entity`` keeps those on cases about it, or that hold an alert about it."""
-        rows = svc.decisions.find(entity=entity, case_id=case_id, process=process, limit=limit)
+        rows = svc.find_decisions(entity=entity, case_id=case_id, process=process, limit=limit)
         return [d.model_dump(mode="json") for d in rows]
 
     @app.post("/cases/{case_id}/retrospective", status_code=201, summary="Look back on a case that has ended")
@@ -421,7 +470,7 @@ def create_app(
         limit: int = Query(100, ge=1, le=1000),
     ) -> list[dict[str, Any]]:
         """The newest of each case, newest first. ``entity`` keeps those on cases about it, or that hold an alert about it."""
-        rows = svc.retrospectives.find(entity=entity, case_id=case_id, process=process, limit=limit)
+        rows = svc.find_retrospectives(entity=entity, case_id=case_id, process=process, limit=limit)
         return [r.model_dump(mode="json") for r in rows]
 
     @app.get("/api/retrospective-rule", summary="Which cases are big enough to look back on")
@@ -502,6 +551,11 @@ def create_app(
         """``name`` is null when the token doesn't say who is asking."""
         roles = svc.roles_of(who.name, who.roles) if who.name else []
         return {"name": who.name, "kind": who.kind, "roles": roles, "may": sorted(who.may)}
+
+    @app.get("/api/sites", summary="The sites whose own Dispatch works their cases")
+    async def sites(who: Reader) -> list[dict[str, Any]]:
+        """Whether each answers now, and when it was last heard. Empty at a site that keeps no copies."""
+        return svc.sites.status()
 
     @app.get("/queues")
     async def queues(who: Reader) -> list[dict[str, Any]]:

@@ -121,6 +121,14 @@ class Offer(BaseModel):
     role: str | None = None
 
 
+class Copied(BaseModel):
+    """On a case that another site's Dispatch works, and on its tasks: whose it is, and how old this copy may be."""
+
+    site: str
+    heard: datetime | None = None
+    reachable: bool
+
+
 class Task(BaseModel):
     id: str
     case_id: str
@@ -137,6 +145,7 @@ class Task(BaseModel):
     mark: str | None = None  # something its holder should know, such as a command that wasn't approved in time
     offer: Offer | None = None  # who it is offered to, while they haven't answered
     decision: StepDecision | None = None  # set while the task can't be done without a decision
+    copied: Copied | None = None
     created: datetime
     updated: datetime
 
@@ -166,3 +175,4 @@ class Case(BaseModel):
     retrospective_because: list[str] = Field(default_factory=list)  # why it was big
     opened: datetime
     closed: datetime | None = None
+    copied: Copied | None = None

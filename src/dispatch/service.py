@@ -60,6 +60,8 @@ from .retrospectives import (
 from .rules import WORDS, KeptChange, RuleChange, RuleChanges, RulePlan, StandingRule, rule_id
 from .settings import TOKEN, parse_duration
 from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warnings
+from .sites import ADDED_COLUMNS as COPY_COLUMNS
+from .sites import Hub, Sites
 from .triggers import Group, RuleTrigger, Trigger, covering
 
 log = logging.getLogger("dispatch.service")
@@ -136,7 +138,8 @@ CREATE TABLE IF NOT EXISTS dispatch_overrides (
   person TEXT NOT NULL,
   starts TEXT NOT NULL,
   ends   TEXT NOT NULL,
-  by     TEXT NOT NULL
+  by     TEXT NOT NULL,
+  origin TEXT
 )
 """
 
@@ -164,15 +167,16 @@ ADDED_COLUMNS = [
     ("dispatch_cases", "retrospective_because", "TEXT"),
     ("dispatch_tasks", "mark", "TEXT"),
     ("dispatch_consumers", "lender", "TEXT"),
+    ("dispatch_overrides", "origin", "TEXT"),
 ]
 
 # The label a triage decision gives the source that raised the case.
 LABELS = {"accepted": "true", "declined": "false", "merged": "consequential"}
 
 
-def migrate(db: Database) -> None:
+def migrate(db: Database, columns: list[tuple[str, str, str]] = ADDED_COLUMNS) -> None:
     """Add the columns newer releases need to a store made by an older one."""
-    for table, column, kind in ADDED_COLUMNS:
+    for table, column, kind in columns:
         if db.dialect == "postgres":
             db.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {kind}")
             continue
@@ -280,6 +284,8 @@ class DispatchService:
         self.retrospectives = RetrospectiveStore(db)
         self.changes = ChangeStore(db)
         self.rule_changes = RuleChanges(db)
+        self.sites = Sites(self)
+        migrate(db, COPY_COLUMNS)
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
         self._heard: dict[str, str] = {}  # the consumers running now, and the pattern each reads
@@ -288,6 +294,7 @@ class DispatchService:
         self.processes: Processes
         self.triggers: list[Trigger]
         self.paging = Paging(self, cfg.paging) if cfg.paging else None
+        self.hub = Hub(self) if cfg.hub else None
         sound, self.left_out = self._sound(self.setups.rows())
         self._use(self._running(sound))
         self._keep_steps()
@@ -318,6 +325,9 @@ class DispatchService:
         self.outbox.start()
         if self.paging:
             self.paging.resume()
+        if self.hub:
+            await self.hub.answer()
+        self._tasks += [asyncio.create_task(self.sites.follow(s), name=f"dispatch-site-{s}") for s in self.sites.names]
         self._reading.set()
 
     def _wanted(self) -> list[Wanted]:
@@ -1022,7 +1032,8 @@ class DispatchService:
                             rule, why = self._reworded(rule, change, self.cfg, now())
                             if why:
                                 log.warning("the change to page rule %s isn't used: %s", name, why)
-                        self.paging.event(rule, env, key, off=change is not None and not change.on)
+                        off = change is not None and not change.on
+                        self.paging.event(rule, env, key, off=off or self.sites.works(env.source.site))
                 self.page()
 
         return on
@@ -1046,7 +1057,7 @@ class DispatchService:
     def _handler(self, name: str) -> Any:
         async def on(env: Envelope) -> None:
             trigger = next((t for t in self.triggers if t.name == name), None)  # as it is now: a setup may change it
-            if trigger is None:
+            if trigger is None or (self.sites.works(env.source.site) and not isinstance(trigger, RuleTrigger)):
                 return
             with caused_by(env.id):  # what the trigger writes names this message as its cause
                 await trigger.handle(env, self)
@@ -1061,6 +1072,13 @@ class DispatchService:
                 self.sweep()
             except Exception:
                 log.exception("SLA sweep failed")
+            if self.hub:
+                if self.hub.waiting and self._reading.is_set():
+                    await self.hub.answer()
+                try:
+                    await self.hub.pass_over_agents()
+                except Exception:
+                    log.exception("passing over the hub's agents failed")
             if self.unheard and self._reading.is_set():
                 await self._subscribe()
             try:
@@ -1089,6 +1107,8 @@ class DispatchService:
         wrong += self._lost_rules()
         wrong += self._lost_words()
         wrong += self._lost_steps()
+        if self.hub and self.hub.waiting and self._reading.is_set():
+            wrong.append(f"the hub gets no answers from here: {self.hub.waiting}")
         wrong += [
             f"{t.name} works {alarm!r} by process {p!r}, which isn't here, so it starts {t.cfg.process!r}"
             for t in self.triggers
@@ -1111,20 +1131,27 @@ class DispatchService:
             "processes": [p.name for p in self.processes.all()],
             "triggers": [t.name for t in self.triggers],
             "setups": [r["site"] for r in self.setups.rows()],
+            "sites": self.sites.status(),
         }
 
     # -- reads -----------------------------------------------------------------------------------------------
     def case(self, case_id: str) -> Case:
         r = self.db.one("SELECT * FROM dispatch_cases WHERE id = ?", (case_id,))
         if r is None:
+            self._elsewhere("cases", case_id)
             raise LookupError(f"no case {case_id!r}")
         return _case(r)
 
     def task(self, task_id: str) -> Task:
         r = self.db.one("SELECT * FROM dispatch_tasks WHERE id = ?", (task_id,))
         if r is None:
+            self._elsewhere("tasks", task_id)
             raise LookupError(f"no task {task_id!r}")
         return self._as_they_are([_task(r)])[0]
+
+    def _elsewhere(self, what: str, ref: str) -> None:
+        if site := self.sites.owner(what, ref):
+            raise WorkError(f"{ref} is worked by the Dispatch at {site}: use the HTTP API here, which passes it on, or ask there")
 
     def _as_they_are(self, tasks: list[Task]) -> list[Task]:
         """The same tasks, each saying who it is offered to while they haven't answered, and whether it needs a decision."""
@@ -1138,6 +1165,8 @@ class DispatchService:
         return tasks
 
     def case_detail(self, case_id: str) -> dict[str, Any]:
+        if copy := self.sites.detail(case_id):
+            return copy
         c = self.case(case_id)
         rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (c.id,))
         tasks = self._as_they_are([_task(r) for r in rows])
@@ -1190,7 +1219,9 @@ class DispatchService:
         triage: Triage | None = None,
         decision_owed_by: str | None = None,
         retrospective_owed_by: str | None = None,
+        site: str | None = None,
     ) -> list[Case]:
+        """Newest first, with the copies of what other sites work. ``site`` keeps one site's."""
         sql = "SELECT * FROM dispatch_cases WHERE 1=1"
         args: list[Any] = []
         if triage:
@@ -1214,7 +1245,37 @@ class DispatchService:
             args += [f'%"{entity}"%'] * 2
         sql += " ORDER BY opened DESC LIMIT ?"
         args.append(limit)
-        return [_case(r) for r in self.db.query(sql, args)]
+        own = [_case(r) for r in self.db.query(sql, args)] if site in (None, self.cfg.site) else []
+        copies = self.sites.cases(
+            state=state,
+            process=process,
+            entity=entity,
+            triage=triage,
+            decision_owed_by=decision_owed_by,
+            retrospective_owed_by=retrospective_owed_by,
+            site=site,
+            limit=limit,
+        )
+        if not copies:
+            return own
+        return sorted([*own, *copies], key=lambda c: c.opened, reverse=True)[:limit]
+
+    def find_decisions(
+        self, *, entity: str | None = None, case_id: str | None = None, process: str | None = None, limit: int = 100
+    ) -> list[Decision]:
+        """What people decided, newest first, here and at the sites this one has copies from."""
+        own = self.decisions.find(entity=entity, case_id=case_id, process=process, limit=limit)
+        copies = [Decision.model_validate(d) for d in self.sites.decisions(entity=entity, case_id=case_id, process=process)]
+        return sorted([*own, *copies], key=lambda d: d.at, reverse=True)[:limit] if copies else own
+
+    def find_retrospectives(
+        self, *, entity: str | None = None, case_id: str | None = None, process: str | None = None, limit: int = 100
+    ) -> list[Retrospective]:
+        """What people learned, the newest of each case, newest first, here and at the sites this one has copies from."""
+        own = self.retrospectives.find(entity=entity, case_id=case_id, process=process, limit=limit)
+        found = self.sites.retrospectives(entity=entity, case_id=case_id, process=process)
+        copies = [Retrospective.model_validate(r) for r in found]
+        return sorted([*own, *copies], key=lambda r: r.at, reverse=True)[:limit] if copies else own
 
     def open_case_by_key(self, key: str) -> Case | None:
         r = self.db.one("SELECT * FROM dispatch_cases WHERE key = ? AND state = ?", (key, CaseState.OPEN.value))
@@ -1274,6 +1335,10 @@ class DispatchService:
         roles = {*self.cfg.on_call.rotas, *(o.role for o in self.overrides(at)), *held}
         return [self.on_call(r, at) for r in sorted(roles)]
 
+    def people(self) -> set[str]:
+        """Everyone the roles or a rota name: who a page can be sent to."""
+        return {*self.cfg.roles, *(p for shifts in self.cfg.on_call.rotas.values() for s in shifts for p in s.people)}
+
     async def override(self, role: str, person: str, by: str, *, ends: datetime, starts: datetime | None = None) -> Override:
         """Put someone on call for a role until ``ends``, in place of whoever its rota says. Pages and the role's
         queue go to them from ``starts`` (now, unless given)."""
@@ -1281,7 +1346,7 @@ class DispatchService:
             raise LookupError(f"no role {role!r} (have: {', '.join(known)})")
         if ActorKind.of(person) is not ActorKind.PERSON or ActorKind.of(by) is not ActorKind.PERSON:
             raise WorkError("who is on call is a person's to decide, and a person is who is on call")
-        people = {*self.cfg.roles, *(p for shifts in self.cfg.on_call.rotas.values() for s in shifts for p in s.people)}
+        people = self.people()
         if person not in people:  # a misspelled name would send every page to nobody
             raise LookupError(f"no person {person!r} in roles or a rota (have: {', '.join(sorted(people))})")
         t = now()
@@ -1308,17 +1373,20 @@ class DispatchService:
             if r is None:
                 raise LookupError(f"no override {override_id!r}")
             o = Override.model_validate(r)
+            if o.origin:
+                raise WorkError(f"this override was made at {o.origin}: take it away there, or put someone else on call here too")
             self.db.execute("DELETE FROM dispatch_overrides WHERE id = ?", (override_id,))
             self.outbox.record(
                 "rota.restored", o.role, {"override_id": o.id, "role": o.role, "person": o.person, "by": by}, actor=by
             )
         return o
 
-    def work_for(self, person: str, roles: list[str] | None = None) -> list[Task]:
+    def work_for(self, person: str, roles: list[str] | None = None, *, copies: bool = True) -> list[Task]:
         """What's waiting on someone: their own tasks, unclaimed tasks in their roles' queues, and steps handed to them
         that they haven't accepted yet (``offer`` says by whom; claiming one accepts it).
 
-        Escalated first, then by priority, then by due date. An agent is a person named ``agent:<name>``.
+        Escalated first, then by priority, then by due date. An agent is a person named ``agent:<name>``. With ``copies``,
+        what waits on them at the sites this one has copies from too.
         """
         roles = roles if roles is not None else self.roles_of(person)
         queues = [person, *roles]
@@ -1332,6 +1400,8 @@ class DispatchService:
         have = {t.id for t in tasks}
         steps = [h.task_id for h in self.handovers.find(person, HandoverState.OFFERED, roles=[]) if h.person == person]
         tasks += [t for i in steps if i and i not in have and (t := self.task(i)).open]
+        if copies:
+            tasks += self.sites.work_for(person, roles)
         far = datetime.max.replace(tzinfo=now().tzinfo)
         return sorted(tasks, key=lambda t: (not t.escalated, t.priority.rank, t.due or far, t.created))
 
@@ -1340,7 +1410,11 @@ class DispatchService:
             "SELECT queue, COUNT(*) AS n, SUM(escalated) AS escalated FROM dispatch_tasks "
             "WHERE state = 'ready' AND assignee IS NULL GROUP BY queue ORDER BY queue"
         )
-        return [{"queue": r["queue"], "waiting": int(r["n"]), "escalated": int(r["escalated"] or 0)} for r in rows]
+        out = {r["queue"]: {"queue": r["queue"], "waiting": int(r["n"]), "escalated": int(r["escalated"] or 0)} for r in rows}
+        for q in self.sites.queues():
+            had = out.get(q["queue"], {"waiting": 0, "escalated": 0})
+            out[q["queue"]] = q | {k: q[k] + had[k] for k in ("waiting", "escalated")}
+        return [out[q] for q in sorted(out)]
 
     # -- changes ---------------------------------------------------------------------------------------------
     async def start_case(
@@ -2363,7 +2437,8 @@ class DispatchService:
     def triage_queue(self) -> list[Case]:
         """Open cases waiting in triage, oldest first."""
         rows = self.db.query("SELECT * FROM dispatch_cases WHERE state = 'open' AND triage = 'pending' ORDER BY opened")
-        return [_case(r) for r in rows]
+        copies = self.sites.cases(state=CaseState.OPEN, process=None, entity=None, triage=Triage.PENDING, decision_owed_by=None)
+        return sorted([*map(_case, rows), *copies], key=lambda c: c.opened)
 
     def sweep(self, at: datetime | None = None) -> list[str]:
         """Escalate every open task past its due time, once: raise its priority, and move it if its step says where."""
