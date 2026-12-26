@@ -44,7 +44,7 @@ ASK_S, PASS_S = 5.0, 10.0  # seconds to wait for each
 MOST = 50  # cases in one answer
 ROOM = 400_000  # bytes of cases in one answer: NATS carries a megabyte
 LATE = timedelta(seconds=15)  # an answer that took longer than this to arrive waited out a dead link, so it isn't used
-PASSED = re.compile(r"^/(cases|tasks)/(\w+)(/[a-z]+)?\Z", re.ASCII)  # the routes that change one case
+PASSED = re.compile(r"^/(cases|tasks)/(\w+)(/[a-z]+|/retrospective/skip)?\Z", re.ASCII)  # the routes that change one case
 
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_copies (
@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS dispatch_copies (
   triage  TEXT,
   process TEXT NOT NULL,
   owed_by TEXT,
+  asks    TEXT,
+  learned INTEGER,
   opened  TEXT NOT NULL,
   about   TEXT NOT NULL,
   tasks   TEXT NOT NULL,
@@ -80,6 +82,9 @@ CREATE TABLE IF NOT EXISTS dispatch_changed (
 CREATE INDEX IF NOT EXISTS dispatch_changed_case ON dispatch_changed (case_id)
 """
 
+# Columns added after the first release, for stores made before them.
+ADDED_COLUMNS = [("dispatch_copies", "asks", "TEXT"), ("dispatch_copies", "learned", "INTEGER")]
+
 # What a case shows is in these tables, by the column that names it. The database itself notes each change to one, since not
 # every change records an event about the case: an alert that clears after its case closed, or one page about several.
 SHOWN = {
@@ -87,6 +92,7 @@ SHOWN = {
     "dispatch_tasks": "case_id",
     "dispatch_alerts": "case_id",
     "dispatch_decisions": "case_id",
+    "dispatch_retrospectives": "case_id",
     "dispatch_pages": "case_id",
 }
 NOTE = "DELETE FROM dispatch_changed WHERE case_id = {c}; INSERT INTO dispatch_changed (case_id) VALUES ({c});"
@@ -146,6 +152,11 @@ class HubLink(Model):
         return v
 
 
+def _looked_back(case: dict[str, Any]) -> tuple[str | None, int]:
+    """Who is asked to look back on a case, and whether anyone has. A site with an older release says neither."""
+    return case.get("retrospective_owed_by"), int(bool(case.get("retrospective")))
+
+
 class Sites:
     """The hub's side: copies of the cases that sites work, and the way back to them."""
 
@@ -161,6 +172,14 @@ class Sites:
             self._roles[r["site"]] = loads(r["roles"])
             if heard := parse_time(r["heard"]):
                 self._heard[r["site"]] = heard
+
+    def fill(self) -> None:
+        """Copies that an older release took have what the newer columns say only in their body, and a site sends a case again
+        only when it changes."""
+        with self.db.transaction():
+            for r in self.db.query("SELECT id, body FROM dispatch_copies WHERE learned IS NULL"):
+                sql = "UPDATE dispatch_copies SET asks = ?, learned = ? WHERE id = ?"
+                self.db.execute(sql, (*_looked_back(loads(r["body"])), r["id"]))
 
     @property
     def names(self) -> list[str]:
@@ -219,6 +238,7 @@ class Sites:
                 self.db.execute("DELETE FROM dispatch_copies WHERE site = ?", (site,))
             for c in got["cases"]:
                 about = dict.fromkeys([*c["entities"], *(e for a in c["alerts"] for e in a["entities"])])
+                asks, learned = _looked_back(c)
                 row = {
                     "id": c["id"],
                     "site": site,
@@ -226,6 +246,8 @@ class Sites:
                     "triage": c["triage"],
                     "process": c["process"],
                     "owed_by": c["decision_owed_by"],
+                    "asks": asks,
+                    "learned": learned,
                     "opened": c["opened"],
                     "about": dumps(list(about)),
                     "tasks": dumps([t["id"] for t in c["tasks"]]),
@@ -299,11 +321,12 @@ class Sites:
         entity: str | None,
         triage: Triage | None,
         decision_owed_by: str | None,
+        retrospective_owed_by: str | None = None,
         site: str | None = None,
         limit: int = -1,
     ) -> list[Case]:
         by = {"state": state and state.value, "triage": triage and triage.value, "process": process, "site": site}
-        found = self._bodies(limit, **by, about=entity, owed_by=decision_owed_by)
+        found = self._bodies(limit, **by, about=entity, owed_by=decision_owed_by, asks=retrospective_owed_by)
         return [Case.model_validate(b) for b in found]
 
     def work_for(self, person: str, roles: list[str]) -> list[Task]:
@@ -334,6 +357,9 @@ class Sites:
 
     def decisions(self, *, entity: str | None, case_id: str | None, process: str | None) -> list[dict[str, Any]]:
         return [d for b in self._bodies(id=case_id, process=process, about=entity, decided=1) for d in b["decisions"]]
+
+    def retrospectives(self, *, entity: str | None, case_id: str | None, process: str | None) -> list[dict[str, Any]]:
+        return [b["retrospective"] for b in self._bodies(id=case_id, process=process, about=entity, learned=1)]
 
     # -- answering -------------------------------------------------------------------------------------------
     async def pass_on(self, site: str, asked: dict[str, Any]) -> tuple[int, Any]:

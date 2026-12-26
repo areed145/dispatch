@@ -509,3 +509,32 @@ async def test_a_step_asks_for_the_decision_and_a_case_shows_it() -> None:
         await pick(app, p, "cases", second.id)
         said = shown(app, "#cases-detail")
         assert "decision made: Nothing" in said and "It warmed up" in said and app.rows["cases"][0]["state"] != "undecided"
+
+
+async def test_a_big_case_that_is_over_is_looked_back_on(console: Make, svc: DispatchService) -> None:
+    """What happened is there to read, and the person adds the lesson (relay#59)."""
+    from dispatch.retrospectives import RetrospectiveRule
+
+    await svc.set_retrospective_rule(RetrospectiveRule(priority=Priority.HIGH), "adam", version=0)
+    case = next(c for c in svc.cases() if c.title == "Freezer is warm")
+    svc.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", ('{"_alerts": {"a-1": "open"}}', case.id))
+    await svc.accept(case.id, "adam")
+    await svc.update_case(case.id, "adam", close="fixed")
+    assert svc.case(case.id).retrospective_owed_by == "adam"
+    app = console(tab="cases")
+    async with app.run_test(size=(120, 50)) as p:
+        await settle(app, p)
+        assert [r["id"] for r in app.rows["cases"] if r["state"] == "look back"] == [case.id]
+        await pick(app, p, "cases", case.id)
+        assert {"b", "n"} <= offered_keys(app) and "adam is asked to look back on it" in shown(app, "#cases-detail")
+        await p.press("b")
+        await settle(app, p)
+        assert "adam accepted it after" in str(app.screen.query_one("#what", Static).content)
+        app.screen.query_one("#field-0", Input).value = "Shut the lid hard"
+        app.screen.query_one("#field-2", Input).value = "Buy a seal; ; Clean it"
+        await p.press("enter")
+        await settle(app, p)
+        await pick(app, p, "cases", case.id)
+        assert "Shut the lid hard" in shown(app, "#cases-detail") and "n" not in offered_keys(app)
+    r = svc.retrospectives.of(case.id)
+    assert r and [f.title for f in r.follow_ups] == ["Buy a seal", "Clean it"]

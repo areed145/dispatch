@@ -34,6 +34,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 - A trigger can send an alarm to whoever has the place it is in, such as a pumper's route: `areas` names places in a Lattice
   hierarchy and the role that has each. An alarm in none of them, or that Lattice doesn't answer for, goes where the process says
   (areed145/relay#343).
+- A big case asks for a short retrospective once it is over (areed145/relay#59): Dispatch writes what happened, and whoever worked it adds
+  the lesson, why, and what is left to do, each of which opens a case. `retrospectives` in the config file says which cases are big, and a
+  person can change it on a screen; without it nothing changes. `POST /cases/{id}/retrospective` and `/skip`, `GET /retrospectives`,
+  `GET`, `PUT` and `DELETE /api/retrospective-rule`, `retrospective_owed_by` on `GET /cases`, an MCP tool, and `b` and `n` in the
+  console. New events `work.retrospective.asked`, `.written`, `.skipped` and `.rule_changed`: register the kinds at the hub first. The
+  lake's file asks about high-priority cases that lasted an hour, cases with three alerts, and commands that weren't seen to work.
 - `apart` on a trigger with `group_by`: alarms that always open a case of their own, such as gas, whatever is failing upstream
   (areed145/relay#340).
 - A site can have a Dispatch of its own that works its cases with or without the hub (areed145/relay#351). The hub lists it under

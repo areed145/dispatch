@@ -124,6 +124,24 @@ on_call:
 
 Everyone whose shift covers the moment is on. `dispatch check` prints who that is now.
 
+## Retrospectives
+
+Which cases are [big](../explanation/cases.md#retrospectives) enough to ask for a retrospective once they are over. Any one of the three
+makes a case big. Without this section none are.
+
+```yaml
+retrospectives:
+  priority: high       # at this priority or above ...
+  lasted: 1h           # ... and open for at least this long; however short when left out
+  alerts: 3            # or it held at least this many alerts
+  unconfirmed: true    # or Helm never saw one of its commands take effect
+```
+
+A person can change it on a screen or with `PUT /api/retrospective-rule`, without a restart. That is kept in the store and wins over the
+file until it is taken back. With `unconfirmed`, Dispatch reads `control.*.command.unconfirmed` from Relay. It counts
+for a case only when the command was requested with the case's `correlation`, which a request made from Conn doesn't carry yet
+([conn#127](https://github.com/areed145/conn/issues/127)).
+
 ## Handover
 
 | Key | Means |
