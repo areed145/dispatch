@@ -91,26 +91,54 @@
       }, { token: true, bad: bad });
   }
 
+  // Where people sign in to the piece themselves: there, and back to this tab. A page nobody looks at waits.
+  function goSignIn(page) {
+    if (document.visibilityState === "hidden") {
+      card("Your sign-in ran out.", "Sign in", function () { goSignIn(page); });
+      return document.addEventListener("visibilitychange", function () { goSignIn(page); }, { once: true });
+    }
+    card("Signing in");
+    location.replace(page + "?next=" + encodeURIComponent(location.pathname + location.hash));
+  }
+
+  // Signing out, or in as someone else, in another tab ends this console too: it would go on as the person before.
+  var who = null;
+  function stillThem() {
+    if (!who) return;
+    fetch("terminal/session").then(function (r) {
+      if (r.status !== 401 && !r.ok) return;  // no telling now
+      return r.json().then(function (said) { if (said.name !== who) again(); });
+    }).catch(function () {});
+  }
+  setInterval(stillThem, 30000);
+  document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") stillThem(); });
+
   // -- connecting --
   function begin() {
     fetch("terminal/session").then(function (r) {
-      if (r.ok) return open();
+      if (r.ok) return r.json().then(function (said) { who = said.name; open(); });
       if (r.status !== 401) throw new Error(r.status);
-      var kept = localStorage.getItem(PIECE + "-token");  // the web page's, when this browser signed in there
-      if (!kept) return askToken(false);
-      return signIn(kept).then(function (ok) { if (ok) open(); else askToken(false); });
+      return r.json().then(function (said) { if (said.login) goSignIn(said.login); else askOrUseKept(); });
     }).catch(waitForServer);
+  }
+  function askOrUseKept() {
+    var kept = localStorage.getItem(PIECE + "-token");  // the web page's, when this browser signed in there
+    if (!kept) return askToken(false);
+    return signIn(kept).then(function (ok) { if (ok) open(); else askToken(false); }).catch(waitForServer);
   }
   function again() { location.reload(); }
   function waitForServer() {
     card("Lost the connection. Trying again.", "Try now", again);
     setTimeout(function () {
-      fetch("terminal/session").then(again).catch(waitForServer);
+      fetch("terminal/session").then(function (r) {
+        if (!r.ok && r.status !== 401) throw new Error(r.status);  // it answers, but can't tell who this is yet
+        again();
+      }).catch(waitForServer);
     }, Math.min(1000 * Math.pow(2, tries++), 15000));
   }
   function closed(code) {
     if (code === 1000) { sessionStorage.removeItem(SEEN); card("The console has closed.", "Open it again", again); }
-    else if (code === 4401) askToken(false);
+    else if (code === 4401) again();  // the page then finds out how to sign in
     else if (code === 4403) card("This page is at an address the server doesn't recognize as its own. If it is behind a proxy, the proxy must pass on the Host header.", null, null, { bad: true });
     else if (code === 4429) card("Too many consoles are open. Close one, then try again.", "Try again", again, { bad: true });
     else if (code === 4500) card("The console stopped. The server's log says why.", "Open it again", again, { bad: true });
