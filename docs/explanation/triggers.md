@@ -41,6 +41,11 @@ triggers:
     group_by: data.root_entity           # optional: a knock-on alert joins the open case about its root
     window: 4h                           # optional: if that case opened at most this long before the alert
     apart: [gas-high]                    # optional: alarms that always open a case of their own
+    areas:                               # optional: who hears by where it is (needs lattice.url)
+      hierarchy: routes                  # the Lattice hierarchy that says so; may be left out when there is only one
+      roles:                             # a place, by its Lattice id or a reference, and the role that has it
+        af_element=northfield/north: north-pumper
+        af_element=northfield/south: south-pumper
     impact:                              # optional: ask Lattice what the case affects (needs lattice.url)
       depth: 6                           # how many relations away to look (1 to 12)
       priority: {service: high}          # affecting this entity kind makes the case at least this urgent
@@ -117,6 +122,37 @@ triage, on its own SLA by leaving it out of `steps`.
 | `lattice.*.review.added` | Settle a suggested match, closed when the review item is decided |
 | A Home Assistant event, such as a door open for two hours | Check the door |
 | A request from a person or an agent | Any process, through `POST /cases` or the MCP server |
+
+## Who hears by where it is
+
+At a house one person is on call for all of it. A field is split into routes, each with its own pumper, and an alarm at a well should
+ring the one who has that well. `areas` on a trigger names places in Lattice and the role that has each. When a case is about to
+open, Dispatch asks Lattice for the path above the thing the alarm is about, and the first step that people do goes to the role
+of the nearest place on it. The later steps go where the process says, so one without a role stays with whoever accepted the case.
+
+```yaml
+areas:
+  hierarchy: routes
+  roles:
+    af_element=northfield/north: north-pumper     # everything under it, and what is added there later
+    af_element=northfield/GL-12: well-test        # the nearest place wins, and a thing can be its own
+```
+
+Someone always hears. The case goes where the process says, as it would without `areas`, when:
+
+- the thing is under none of the places, or Lattice doesn't know it
+- Lattice is slow, down or not configured; Dispatch then leaves it alone for a minute
+- nobody holds the area's role, or nobody is on call for it at that hour
+
+`GET /cases/{id}` says which it was in `area`: the place's `id` and `name` and the `role` that has it, or `why` it went elsewhere.
+
+- **Give each area's role an escalation**, as for any role that is paged. Its rota says which person has the route this week.
+- **One failure is still one case.** A knock-on on another route joins its root's case, which stays with whoever has the root.
+- **A [recipient rule](#who-hears-about-one-alarm) goes before an area**, since a person said it about that very alarm.
+- **A place that was merged into another in Lattice keeps its alarms.** Dispatch asks again every five minutes which thing each
+  place is.
+- Sending a setup answers with `warnings` about a place or hierarchy Lattice doesn't have, and a role that nobody holds.
+  `/healthz` names the same places and roles while it runs.
 
 ## Who hears about one alarm
 

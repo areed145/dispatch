@@ -29,6 +29,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A trigger can send an alarm to whoever has the place it is in, such as a pumper's route: `areas` names places in a Lattice
+  hierarchy and the role that has each. An alarm in none of them, or that Lattice doesn't answer for, goes where the process says
+  (areed145/relay#343).
 - `apart` on a trigger with `group_by`: alarms that always open a case of their own, such as gas, whatever is failing upstream
   (areed145/relay#340).
 - A site can have a Dispatch of its own that works its cases with or without the hub (areed145/relay#351). The hub lists it under
