@@ -17,6 +17,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- What a decision says about the steps it came under is labeled *steps*, in the terminal console, where it said *playbook* (#102).
 - The files every piece's terminal console shares are Relay's latest: a console can open with a person's own sign-in
   (areed145/relay#368). Nothing here uses it yet.
 - The files every piece's terminal console shares are Relay's latest: a console can have the browser keep a line of text
