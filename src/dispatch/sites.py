@@ -152,6 +152,11 @@ class HubLink(Model):
         return v
 
 
+def _looked_back(case: dict[str, Any]) -> tuple[str | None, int]:
+    """Who is asked to look back on a case, and whether anyone has. A site with an older release says neither."""
+    return case.get("retrospective_owed_by"), int(bool(case.get("retrospective")))
+
+
 class Sites:
     """The hub's side: copies of the cases that sites work, and the way back to them."""
 
@@ -167,6 +172,14 @@ class Sites:
             self._roles[r["site"]] = loads(r["roles"])
             if heard := parse_time(r["heard"]):
                 self._heard[r["site"]] = heard
+
+    def fill(self) -> None:
+        """Copies that an older release took have what the newer columns say only in their body, and a site sends a case again
+        only when it changes."""
+        with self.db.transaction():
+            for r in self.db.query("SELECT id, body FROM dispatch_copies WHERE learned IS NULL"):
+                sql = "UPDATE dispatch_copies SET asks = ?, learned = ? WHERE id = ?"
+                self.db.execute(sql, (*_looked_back(loads(r["body"])), r["id"]))
 
     @property
     def names(self) -> list[str]:
@@ -225,6 +238,7 @@ class Sites:
                 self.db.execute("DELETE FROM dispatch_copies WHERE site = ?", (site,))
             for c in got["cases"]:
                 about = dict.fromkeys([*c["entities"], *(e for a in c["alerts"] for e in a["entities"])])
+                asks, learned = _looked_back(c)
                 row = {
                     "id": c["id"],
                     "site": site,
@@ -232,8 +246,8 @@ class Sites:
                     "triage": c["triage"],
                     "process": c["process"],
                     "owed_by": c["decision_owed_by"],
-                    "asks": c.get("retrospective_owed_by"),  # a site with an older release says neither
-                    "learned": int(bool(c.get("retrospective"))),
+                    "asks": asks,
+                    "learned": learned,
                     "opened": c["opened"],
                     "about": dumps(list(about)),
                     "tasks": dumps([t["id"] for t in c["tasks"]]),

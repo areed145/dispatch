@@ -286,6 +286,7 @@ class DispatchService:
         self.rule_changes = RuleChanges(db)
         self.sites = Sites(self)
         migrate(db, COPY_COLUMNS)
+        self.sites.fill()
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
         self._heard: dict[str, str] = {}  # the consumers running now, and the pattern each reads

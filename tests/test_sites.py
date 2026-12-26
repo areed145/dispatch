@@ -21,8 +21,9 @@ from dispatch.console import copy_of
 from dispatch.db import Database, dumps, loads, now
 from dispatch.errors import Unreachable, WorkError
 from dispatch.models import CaseState
+from dispatch.retrospectives import RetrospectiveWritten
 from dispatch.service import DispatchService
-from dispatch.sites import COPIES, DDL, PASS
+from dispatch.sites import COPIES, PASS
 
 from .conftest import ALERTS, config
 from .natsutil import eventually, leaf_pair
@@ -607,10 +608,19 @@ async def test_nothing_to_learn_is_passed_on_too() -> None:
         assert r.status_code == 200 and p.site.case(case.id).retrospective_owed_by is None
 
 
-def test_a_hub_that_kept_copies_before_retrospectives_still_opens() -> None:
-    db = Database("memory")
-    old = DDL.replace("  asks    TEXT,\n  learned INTEGER,\n", "")
-    assert old != DDL
-    db.script(old)
-    svc = DispatchService(config(sites=QUICK), db, MemoryBus("dispatch", "lake"))
-    assert svc.cases(retrospective_owed_by="adam") == [] and svc.find_retrospectives() == []
+async def test_a_hub_that_took_copies_before_it_knew_retrospectives_has_them_after() -> None:
+    """The site was updated first, and doesn't send a case again until it changes."""
+    async with pair(site={"retrospectives": {"priority": "low"}}) as p:
+        for alert in ("a-1", "a-2"):
+            await p.alert(alert=alert)
+            await p.site.accept(p.site.cases()[0].id, "adam")
+            await p.alert("closed", alert)
+        [asked, learned] = [c.id for c in p.site.cases()]
+        await p.site.look_back(learned, "adam", RetrospectiveWritten(lesson="Check the pilot light"))
+        await p.copied()
+        db = p.hub.db
+        for column in ("asks", "learned"):
+            db.execute(f"ALTER TABLE dispatch_copies DROP COLUMN {column}")
+        after = DispatchService(p.hub.file, db, MemoryBus("dispatch", "lake"))
+        assert [c.id for c in after.cases(retrospective_owed_by="adam")] == [asked]
+        assert [r.case_id for r in after.find_retrospectives()] == [learned]

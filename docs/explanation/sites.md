@@ -68,5 +68,7 @@ ask, so its accounts are the guard.
 - **A page rule's `mark` is not put on a site's step.** The hub does page whoever has the step, such as when a command for it expires.
 - **Which cases are big is said at each site**, for its own cases. A case asks for a [retrospective](cases.md#retrospectives) at its
   site, and it can be written at the hub.
+- **A command that the hub's Helm never saw take effect may not make a site's case big.** The hub's Relay says so at the hub, and the
+  site's Dispatch works the case.
 - **The MCP server shows copies, and can't answer them.** Use the HTTP API, or the site's own server.
 - **The hub's Relay must not deliver a site's pages as well.** Give its pager the hub's own subject, `work.lake.page.*`, once a site pages by itself.

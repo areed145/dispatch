@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from typing import Any
 
@@ -130,6 +131,7 @@ async def test_a_command_not_seen_to_work_makes_a_case_big_also_once_it_is_over(
     chain = svc.case(case).correlation
 
     async def lost() -> None:
+        await asyncio.sleep(0.01)  # times are kept to the millisecond
         body = {"command_id": "cmd_1", "action": "climate.set_temperature"}
         for _ in range(2):  # Relay can say a thing twice
             await say(svc, "control.command.unconfirmed", "helm", chain, **body)
