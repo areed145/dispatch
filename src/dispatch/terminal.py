@@ -46,6 +46,9 @@ QUIT_S = 5.0
 KEEP = {"PATH", "HOME", "LANG", "LC_ALL", "TZ", "VIRTUAL_ENV", "PYTHONPATH", "PYTHONUNBUFFERED", "SSL_CERT_FILE", LINKS}
 SET_BY_TEXTUAL_SERVE = ("TEXTUAL", "TERM_PROGRAM", "COLUMNS", "ROWS")
 
+KEPT = "CONSOLE_KEPT"  # what a browser keeps for the console, in the console's environment
+KEPT_MOST = 6000  # characters of it in the socket's address, whose line a server takes up to 8 kB of (static/terminal.html)
+
 # Why the server closed the page's socket (static/terminal.html acts on these)
 QUIT, STOPPED, SIGN_IN, ELSEWHERE, FULL = 1000, 4500, 4401, 4403, 4429
 
@@ -152,6 +155,11 @@ def _zone(name: str | None) -> dict[str, str]:
         return {}
 
 
+def _kept(text: str | None) -> dict[str, str]:
+    """What the page kept for its console, if it can be put in an environment."""
+    return {KEPT: text} if text and len(text) <= KEPT_MOST and text.isprintable() else {}
+
+
 def mount(
     app: Starlette,
     *,
@@ -171,6 +179,11 @@ def mount(
 
     With a ``token``, a browser signs in with it first. With ``sign_in`` off, anyone who can reach the server can open
     the console, and read what it shows with the token in its ``env``; the HTTP API still asks for the token.
+
+    A browser can keep one line of text for its console, such as how a person arranged a screen, because the console's process
+    ends with the page and the piece may have nowhere of its own for it. ``app.open_url("#keep:" + quote(text), new_tab=False)``
+    keeps it, and the next console that browser opens has it in ``$CONSOLE_KEPT``. It is whatever the browser sends: the console
+    checks it, and shows nothing with it that it wouldn't show anyway.
 
     With ``$OPS_OS_LINKS`` set, the console can go to the other pieces (:mod:`.switcher`), and a phone's keys include that.
     """
@@ -212,7 +225,7 @@ def mount(
             args.append("--no-splash")
         if (tab := q.get("tab")) in tabs:
             args += ["--tab", str(tab)]
-        console = ConsoleProcess(args, {**env, **_zone(q.get("tz"))}, ws)
+        console = ConsoleProcess(args, {**env, **_zone(q.get("tz")), **_kept(q.get("kept"))}, ws)
         running.add(console)
         reading: asyncio.Task[None] | None = None
         try:
