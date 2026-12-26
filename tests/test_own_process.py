@@ -125,5 +125,6 @@ async def test_the_lake_has_steps_for_each_alarm_that_a_person_can_follow() -> N
         process = svc.processes.get(name)
         assert isinstance(process, StepsProcess) and process.close_on == ["cleared"] and process.description
         assert process.steps[-1].name == "watch", "the case closes after its last step, so that waits for the alarm to clear"
+        assert process.requires_decision, "nobody closes a case at home without saying what was decided"
         found, _ = svc._judged_change(name, process.steps)
         assert not found and all(len(s.title) <= 200 for s in process.steps)

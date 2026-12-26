@@ -57,13 +57,14 @@ class StepsProcess:
     """An ordered list of steps.
 
     A result with ``"close": "<outcome>"`` closes the case at that step. A message whose name is in ``close_on``
-    closes the case whatever step it is at; any other message is recorded and changes nothing.
+    closes the case whatever step it is at; any other message is recorded and changes nothing. With ``requires_decision``
+    nobody closes a case of it before a person has said what was decided (:mod:`dispatch.decisions`).
     """
 
     type = "steps"
 
     def __init__(self, name: str, steps: Sequence[dict[str, Any] | Step], close_on: list[str] | None = None,
-                 description: str = "") -> None:
+                 description: str = "", requires_decision: bool = False) -> None:
         self.name = name
         self.description = description
         self.steps = [s if isinstance(s, Step) else Step.model_validate(s) for s in steps]
@@ -73,6 +74,9 @@ class StepsProcess:
         if len(names) != len(set(names)):
             raise ValueError(f"process {name!r} has repeated step names")
         self.close_on = list(close_on or [])
+        self.requires_decision = requires_decision
+        if requires_decision and self.steps[-1].agent:
+            raise ValueError(f"process {name!r} needs a decision before it closes, so its last step can't be an agent's")
 
     def start(self, case: Case) -> NextSteps:
         return NextSteps(steps=[self.steps[0]])
@@ -91,6 +95,7 @@ class StepsProcess:
 
     def describe(self) -> dict[str, Any]:
         return {"name": self.name, "type": self.type, "description": self.description, "close_on": self.close_on,
+                "requires_decision": self.requires_decision,
                 "steps": [s.model_dump(exclude_none=True) for s in self.steps]}
 
 

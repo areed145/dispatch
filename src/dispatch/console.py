@@ -33,6 +33,7 @@ STATE = {
     "accepted": GOOD, "done": GOOD, "moved": GOOD, "cleared": GOOD,
     "urgent": BAD, "refused": BAD, "late": BAD,
     "high": WARN, "pending": WARN, "to triage": WARN, "nobody": BAD, "offered": WARN, "declined": WARN, "override": WARN,
+    "undecided": WARN,
     "claimed": ACCENT,
 }  # fmt: skip
 NARROW = 70  # columns: below this the tables drop what the detail below them repeats
@@ -296,6 +297,8 @@ def case_view(c: Row) -> RenderableType:
                 said.append(f"  {compact(t['result'])}", style=DIM)
             steps.append((str(t.get("state")), said))
         out.append(grid(*steps))
+    if c.get("decisions") or c.get("decision_owed_by"):
+        out += [Text(""), heading("Decided"), *decided(c)]
     if c.get("alerts"):
         out += [Text(""), heading(f"Alerts ({len(c['alerts'])})")]
         out.append(grid(*((str(a.get("state")), Text.assemble((str(a.get("title") or a.get("id")), INK),
@@ -313,11 +316,30 @@ def case_view(c: Row) -> RenderableType:
     return Group(*out)
 
 
+def decided(c: Row) -> list[RenderableType]:
+    """What was decided on a case, by whom and why, with what it rests on; and who still has to say."""
+    out: list[RenderableType] = []
+    for d in c.get("decisions") or []:
+        out.append(Text.assemble((str(d["decided"]), f"bold {INK}"), (f"  {d['by']}, {clock(d['at'])}", DIM)))
+        facts = [("why", str(d["why"]))] if d.get("why") else []
+        if rule := d.get("rule"):
+            how = "followed" if rule["followed"] else "not followed"
+            facts.append(("playbook", f"{rule['process']}, {rule['title']!r}: {how}"))
+        if others := [o for o in d.get("options") or [] if o != d["decided"]]:
+            facts.append(("instead of", ", ".join(others)))
+        facts += [("going by", f"{e['text']}  ({e['source']})") for e in d.get("evidence") or []]
+        out.append(grid(*facts))
+    if c.get("decision_owed_by"):
+        out.append(Text(f"It closed before {c['decision_owed_by']} said what they decided", style=WARN))
+    return out
+
+
 def happened(h: Row) -> str:
     """One event of a case in words: what it was, and the reason or name it carries."""
     d = h.get("data") or {}
     what = str(h.get("kind") or "").removeprefix("work.").replace(".", " ")
-    more = d.get("reason") or d.get("mark") or d.get("decision") or d.get("assignee") or d.get("step") or d.get("outcome")
+    said = ("reason", "mark", "decision", "decided", "assignee", "step", "outcome")
+    more = next((d[k] for k in said if d.get(k)), None)
     if h.get("kind") == "work.task.cancelled":  # which step matters more than why: several can end with one case
         more = f"{d.get('step')} ({d.get('reason')})"
     return f"{what}: {more}" if more else what
@@ -357,7 +379,11 @@ def process_view(p: Row) -> RenderableType:
         rows += [(k, str(s[v])) for k, v in (("time", "sla"), ("then to", "escalate_to")) if s.get(v)]
         if s.get("form"):
             rows.append(("form", ", ".join(s["form"].get("properties") or {})))
+        if s.get("decision"):
+            rows.append(("decide", ", ".join(s["decision"].get("options") or []) or "in your own words"))
         out += [Text(""), heading(f"{i} {s.get('title') or s.get('name')}"), grid(*rows)]
+    if p.get("requires_decision"):
+        out += [Text(""), dim("someone has to say what was decided before it is closed")]
     if p.get("close_on"):
         out += [Text(""), dim(f"closes on: {', '.join(p['close_on'])}")]
     return Group(*out)
@@ -384,6 +410,9 @@ def attention(info: Row, rows: dict[str, list[Row]]) -> list[tuple[str, Text]]:
         out.append(("triage", Text(many(n, "case waits for triage", "cases wait for triage"), style=WARN)))
     if n := sum(1 for h in rows["handovers"] if h.get("state") == "offered"):
         out.append(("handovers", Text(many(n, "handover waits for an answer", "handovers wait for an answer"), style=WARN)))
+    if n := info.get("owed"):
+        says = many(n, "case closed before you said what you decided", "cases closed before you said what you decided")
+        out.append(("cases", Text(says, style=WARN)))
     if n := len(rows["work"]):
         out.append(("work", Text(many(n, "task for you", "tasks for you"), style=WARN)))
     return out

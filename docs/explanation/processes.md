@@ -25,6 +25,26 @@ processes:
 A step goes to exactly one of `role` (a queue), `person` or `agent` (the `agent:<name>` queue). With none, it goes to
 the case's `queue`, or to `default_queue`.
 
+## Asking for a decision
+
+A step where a person makes a choice can ask what they [decided](cases.md#decisions), and list what was agreed to choose from:
+
+```yaml
+  kitchen-cold:
+    requires_decision: true
+    close_on: [cleared]
+    steps:
+      - {name: triage, title: Accept or decline it, role: on-call}
+      - name: go
+        title: Decide whether to drive out
+        decision: {options: [Drive out, Stay home and watch it]}
+      - {name: watch, title: Keep checking until it is warm}
+```
+
+`decision: {}` asks in their own words. A step for an agent can't have one. `requires_decision` on the process keeps anyone from
+closing a case that has none; its last step asks for it if no earlier one did, so that step can't be an agent's. It is the site's, like
+`close_on`: a change on a screen keeps it. A case that was open before it was turned on isn't held to it.
+
 ## Changing one on a screen
 
 A person who wants another step, or more time for one, shouldn't have to edit the site's setup. `PUT

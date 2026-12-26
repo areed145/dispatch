@@ -23,6 +23,7 @@ from . import __version__
 from .changes import ChangeStage, ProcessChange
 from .config import Config
 from .db import Database
+from .decisions import DecisionMade
 from .errors import WorkError
 from .handover import HandoverState, Note, Scope
 from .models import CaseState, Priority, Triage
@@ -77,6 +78,11 @@ class HandoverIn(BaseModel):
 class CompleteIn(BaseModel):
     by: str | None = Named
     result: dict[str, Any] = Field(default_factory=dict)
+    decision: DecisionMade | None = Field(None, description="Needed while the task's own `decision` is set")
+
+
+class DecisionIn(DecisionMade):
+    by: str | None = Named
 
 
 class MessageIn(BaseModel):
@@ -100,6 +106,7 @@ class CaseUpdate(BaseModel):
     priority: Priority | None = None
     close: str | None = None
     cancel: str | None = None
+    decision: DecisionMade | None = Field(None, description="Needed to end a case whose process requires one, if it has none")
 
 
 class OverrideIn(BaseModel):
@@ -336,11 +343,14 @@ def create_app(
         process: str | None = None,
         entity: str | None = None,
         triage: Triage | None = None,
+        decision_owed_by: str | None = None,
         limit: int = Query(100, ge=1, le=1000),
     ) -> list[dict[str, Any]]:
-        return [
-            c.model_dump(mode="json") for c in svc.cases(state=state, process=process, entity=entity, limit=limit, triage=triage)
-        ]
+        """Newest first. ``decision_owed_by`` keeps those that closed by themselves before that person said what they decided."""
+        rows = svc.cases(
+            state=state, process=process, entity=entity, limit=limit, triage=triage, decision_owed_by=decision_owed_by
+        )
+        return [c.model_dump(mode="json") for c in rows]
 
     @app.get("/cases/{case_id}")
     async def case(who: Reader, case_id: str) -> dict[str, Any]:
@@ -352,7 +362,26 @@ def create_app(
     @app.patch("/cases/{case_id}")
     async def update_case(who: Worker, case_id: str, body: CaseUpdate) -> dict[str, Any]:
         by = who.named(body.actor, "actor")
-        return await call(lambda: svc.update_case(case_id, by, priority=body.priority, close=body.close, cancel=body.cancel))
+        change = body.model_dump(include={"priority", "close", "cancel"})
+        return await call(lambda: svc.update_case(case_id, by, **change, decision=body.decision))
+
+    @app.post("/cases/{case_id}/decisions", status_code=201, summary="Say what was decided on a case")
+    async def decide(who: Worker, case_id: str, body: DecisionIn) -> dict[str, Any]:
+        """Open or ended. The case's alerts, reading and answers are kept with it as evidence. 409 when an agent asks."""
+        by, made = who.named(body.by, "by"), DecisionMade.model_validate(body.model_dump(exclude={"by"}))
+        return await call(lambda: svc.decide(case_id, by, made))
+
+    @app.get("/decisions", summary="What was decided before")
+    async def decisions(
+        who: Reader,
+        entity: str | None = None,
+        case_id: str | None = None,
+        process: str | None = None,
+        limit: int = Query(100, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        """Newest first. ``entity`` keeps those on cases about it, or that hold an alert about it."""
+        rows = svc.decisions.find(entity=entity, case_id=case_id, process=process, limit=limit)
+        return [d.model_dump(mode="json") for d in rows]
 
     @app.post("/cases/{case_id}/accept")
     async def accept(who: Worker, case_id: str, body: Who) -> dict[str, Any]:
@@ -435,7 +464,7 @@ def create_app(
 
     @app.post("/tasks/{task_id}/complete")
     async def complete(who: Worker, task_id: str, body: CompleteIn) -> dict[str, Any]:
-        return await call(lambda: svc.complete(task_id, who.named(body.by, "by"), body.result))
+        return await call(lambda: svc.complete(task_id, who.named(body.by, "by"), body.result, body.decision))
 
     @app.get("/handovers", summary="Handovers")
     async def handovers(

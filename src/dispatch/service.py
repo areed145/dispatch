@@ -36,11 +36,13 @@ from .changes import warnings as change_warnings
 from .config import Config
 from .consumers import Consumers, Wanted, owner
 from .db import Database, dumps, iso, loads, now, parse_time
+from .decisions import MOST as MOST_EVIDENCE
+from .decisions import Decision, DecisionMade, DecisionStore, followed, known_evidence
 from .errors import WorkError
 from .handover import Handovers, HandoverState
 from .helm import Helm
 from .lattice import Lattice
-from .models import ActorKind, Case, CaseState, Priority, Step, Task, TaskState, Triage
+from .models import ActorKind, Case, CaseState, Priority, Step, StepDecision, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging
 from .processes import NextSteps, Process, Processes, StepsProcess
@@ -71,7 +73,8 @@ CREATE TABLE IF NOT EXISTS dispatch_cases (
   closed      TEXT,
   triage      TEXT,
   accepted    TEXT,
-  steps       TEXT
+  steps       TEXT,
+  decision_owed_by TEXT
 );
 CREATE INDEX IF NOT EXISTS dispatch_cases_key ON dispatch_cases (key, state);
 CREATE TABLE IF NOT EXISTS dispatch_tasks (
@@ -142,6 +145,7 @@ ADDED_COLUMNS = [
     ("dispatch_cases", "triage", "TEXT"),
     ("dispatch_cases", "accepted", "TEXT"),
     ("dispatch_cases", "steps", "TEXT"),
+    ("dispatch_cases", "decision_owed_by", "TEXT"),
     ("dispatch_tasks", "mark", "TEXT"),
     ("dispatch_consumers", "lender", "TEXT"),
 ]
@@ -179,7 +183,8 @@ def follows(process: Process) -> str | None:
     """The steps a case of this process keeps. None for a plug-in's process, whose cases follow it by name."""
     if type(process) is not StepsProcess:
         return None
-    return dumps({"steps": plain(process.steps), "close_on": process.close_on})
+    kept = {"steps": plain(process.steps), "close_on": process.close_on}
+    return dumps(kept | ({"requires_decision": True} if process.requires_decision else {}))
 
 
 def stranger(cfg: Config, person: str) -> str | None:
@@ -213,6 +218,7 @@ def _case(r: dict[str, Any]) -> Case:
         occurrences=int(r["occurrences"]),
         triage=Triage(r["triage"]) if r.get("triage") else None,
         accepted=parse_time(r.get("accepted")),
+        decision_owed_by=r.get("decision_owed_by"),
         opened=parse_time(r["opened"]) or now(),
         closed=parse_time(r["closed"]),
     )
@@ -252,6 +258,7 @@ class DispatchService:
         self.handovers = Handovers(self, cfg.handover)
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
+        self.decisions = DecisionStore(db)
         self.changes = ChangeStore(db)
         self.rule_changes = RuleChanges(db)
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
@@ -413,7 +420,8 @@ class DispatchService:
             live = None
         close_on = live.close_on if isinstance(live, StepsProcess) else kept["close_on"]
         try:
-            return StepsProcess(case.process, kept["steps"], close_on)
+            needs = kept.get("requires_decision", False)
+            return StepsProcess(case.process, kept["steps"], close_on, requires_decision=needs)
         except ValueError as e:  # kept by another release, say
             if live is None:
                 raise
@@ -1088,24 +1096,29 @@ class DispatchService:
         r = self.db.one("SELECT * FROM dispatch_tasks WHERE id = ?", (task_id,))
         if r is None:
             raise LookupError(f"no task {task_id!r}")
-        return self._with_offers([_task(r)])[0]
+        return self._as_they_are([_task(r)])[0]
 
-    def _with_offers(self, tasks: list[Task]) -> list[Task]:
-        """The same tasks, each saying who it is offered to while they haven't answered."""
+    def _as_they_are(self, tasks: list[Task]) -> list[Task]:
+        """The same tasks, each saying who it is offered to while they haven't answered, and whether it needs a decision."""
         offers = self.handovers.offers() if tasks else {}
+        cases: dict[str, Case] = {}
         for t in tasks:
             t.offer = offers.get(t.id)
+            if t.open:
+                case = cases.get(t.case_id) or cases.setdefault(t.case_id, self.case(t.case_id))
+                t.decision = self._undecided(case, t)
         return tasks
 
     def case_detail(self, case_id: str) -> dict[str, Any]:
         c = self.case(case_id)
         rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (c.id,))
-        tasks = self._with_offers([_task(r) for r in rows])
+        tasks = self._as_they_are([_task(r) for r in rows])
         kept = self.db.one("SELECT steps FROM dispatch_cases WHERE id = ?", (c.id,))
         return c.model_dump(mode="json") | {
             "about": self.processes.get(c.process).description if c.process in self.processes else "",
             "steps": loads(kept["steps"])["steps"] if kept and kept["steps"] else [],  # those it opened with
             "tasks": [t.model_dump(mode="json") for t in tasks],
+            "decisions": [d.model_dump(mode="json") for d in self.decisions.of(c.id)],
             "alerts": self.alerts_of(c),
             "impact": c.data.get(IMPACT) or [],
             "pages": self.paging.of(c) if self.paging else [],
@@ -1144,12 +1157,16 @@ class DispatchService:
         entity: str | None = None,
         limit: int = 100,
         triage: Triage | None = None,
+        decision_owed_by: str | None = None,
     ) -> list[Case]:
         sql = "SELECT * FROM dispatch_cases WHERE 1=1"
         args: list[Any] = []
         if triage:
             sql += " AND triage = ?"
             args.append(triage.value)
+        if decision_owed_by:
+            sql += " AND decision_owed_by = ?"
+            args.append(decision_owed_by)
         if state:
             sql += " AND state = ?"
             args.append(state.value)
@@ -1276,7 +1293,7 @@ class DispatchService:
             f"OR (assignee IS NULL AND state = 'ready' AND queue IN ({marks}))",
             (person, *queues),
         )
-        tasks = self._with_offers([_task(r) for r in rows])
+        tasks = self._as_they_are([_task(r) for r in rows])
         have = {t.id for t in tasks}
         steps = [h.task_id for h in self.handovers.find(person, HandoverState.OFFERED, roles=[]) if h.person == person]
         tasks += [t for i in steps if i and i not in have and (t := self.task(i)).open]
@@ -1635,16 +1652,106 @@ class DispatchService:
         )
         self.db.execute("UPDATE dispatch_cases SET due = ? WHERE id = ?", (r["due"] if r else None, case_id))
 
+    # -- decisions -------------------------------------------------------------------------------------------
+    def _step_of(self, case: Case, task: Task) -> Step | None:
+        """A task's step as its case has it. None for a plug-in's process, which has its own idea of a step."""
+        try:
+            process = self.process_of(case)
+        except LookupError:
+            return None
+        steps = process.steps if isinstance(process, StepsProcess) else []
+        return next((s for s in steps if s.name == task.step), None)
+
+    def _lacks_decision(self, case: Case) -> bool:
+        """Whether nobody has said yet what was decided on a case that needs it before it closes."""
+        try:
+            needs = bool(getattr(self.process_of(case), "requires_decision", False))
+        except LookupError:
+            return False
+        return needs and not self.decisions.of(case.id)
+
+    def _undecided(self, case: Case, task: Task) -> StepDecision | None:
+        """What a person has to decide before a task can be done, or None when nothing is, or they have."""
+        step = self._step_of(case, task)
+        if step is None:
+            return None
+        if step.decision is not None:
+            return None if any(d.task_id == task.id for d in self.decisions.of(case.id)) else step.decision
+        process = self.process_of(case)
+        last = isinstance(process, StepsProcess) and process.steps[-1].name == step.name
+        return StepDecision() if last and self._lacks_decision(case) else None
+
+    def _decide(
+        self, case: Case, task: Task | None, by: str, made: DecisionMade, alerts: list[dict[str, Any]] | None = None
+    ) -> Decision:
+        """Keep what a person decided, with what the case had to go by then, and say so on Relay."""
+        if ActorKind.of(by) is not ActorKind.PERSON:
+            raise WorkError(f"what is decided on a case is a person's to say, and {by} is not one")
+        if not made.decided:
+            raise WorkError("say what was decided")
+        step = self._step_of(case, task) if task else None
+        offered = step.decision.options if step and step.decision else []
+        if not made.why and made.decided not in offered:
+            raise WorkError("say why: " + ("it isn't one of the step's own options" if offered else "that is worth keeping"))
+        rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (case.id,))
+        evidence = known_evidence(case, self.alerts_of(case) if alerts is None else alerts, [_task(r) for r in rows])
+        room = max(0, MOST_EVIDENCE - len(made.evidence))  # what they point at goes before what the case has anyway
+        d = Decision(
+            id=f"decision_{new_id()}",
+            case_id=case.id,
+            title=case.title,
+            process=case.process,
+            entities=case.entities,
+            task_id=task.id if task else None,
+            decided=made.decided,
+            why=made.why,
+            options=list(dict.fromkeys([*offered, *(x for o in made.options if (x := o.strip()))])),
+            evidence=evidence[:room] + made.evidence,
+            rule=followed(case, task, step, made.decided),
+            by=by,
+            at=now(),
+        )
+        self.decisions.add(d)
+        self.db.execute("UPDATE dispatch_cases SET decision_owed_by = NULL WHERE id = ?", (case.id,))
+        body = d.model_dump(mode="json", exclude_none=True, exclude={"id", "entities", "at"}) | {"decision_id": d.id}
+        self.outbox.record("decision.made", case.id, body, entities=case.entities, correlation=case.correlation, actor=by)
+        return d
+
+    async def decide(self, case_id: str, by: str, made: DecisionMade) -> dict[str, Any]:
+        """Say what was decided on a case, open or ended. On an open one it counts for the step it is at."""
+        with self.db.transaction():
+            case = self.case(case_id)
+            self._decide(case, self.open_step(case) if case.state is CaseState.OPEN else None, by, made)
+        return self.case_detail(case_id)
+
+    def _ready_to_close(self, case: Case) -> None:
+        if self._lacks_decision(case):
+            raise WorkError("say what was decided before the case closes")
+
+    def _on_it(self, case: Case) -> str | None:
+        """The person who was working a case: who has it, else the last one who took or did a step. None when nobody was."""
+        rows = self.db.query(
+            "SELECT assignee, state FROM dispatch_tasks WHERE case_id = ? AND state IN ('claimed', 'done') "
+            "AND assignee IS NOT NULL ORDER BY updated DESC",
+            (case.id,),
+        )
+        rows = [r for r in rows if ActorKind.of(r["assignee"]) is ActorKind.PERSON]
+        if not rows:
+            return None
+        has_it = next((r["assignee"] for r in rows if r["state"] == "claimed"), None)
+        return str(has_it or case.data.get("assignee") or rows[0]["assignee"])
+
     def _close(self, case: Case, outcome: str, state: CaseState, actor: str) -> None:
         t = now()
+        owed = self._on_it(case) if state is CaseState.CLOSED and self._lacks_decision(case) else None
         rows = self.db.query(
             "UPDATE dispatch_tasks SET state = 'cancelled', updated = ? WHERE case_id = ? AND state IN ('ready', 'claimed') "
             "RETURNING *",
             (iso(t), case.id),
         )
         self.db.execute(
-            "UPDATE dispatch_cases SET state = ?, outcome = ?, closed = ?, due = NULL WHERE id = ?",
-            (state.value, outcome, iso(t), case.id),
+            "UPDATE dispatch_cases SET state = ?, outcome = ?, closed = ?, due = NULL, decision_owed_by = ? WHERE id = ?",
+            (state.value, outcome, iso(t), owed, case.id),
         )
         if self.paging:
             alerts = case.data.get(ALERTS) or {}
@@ -1747,6 +1854,8 @@ class DispatchService:
                 self.handovers.offer_step(task, by, person, note)
             else:
                 new_queue = queue or f"agent:{(agent or '').removeprefix('agent:')}"
+                if new_queue.startswith("agent:") and self._undecided(case, task) is not None:
+                    raise WorkError(f"only a person decides, and {task.title!r} waits for a decision")
                 self.known_queue(new_queue, task.queue, case.data.get("queue"))
                 self.db.execute(
                     "UPDATE dispatch_tasks SET state = 'ready', assignee = NULL, queue = ?, updated = ? WHERE id = ?",
@@ -1758,8 +1867,11 @@ class DispatchService:
         self.page()
         return self.task(task_id)
 
-    async def complete(self, task_id: str, by: str, result: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Finish a task with its form's result. The process decides what opens next, or closes the case."""
+    async def complete(
+        self, task_id: str, by: str, result: dict[str, Any] | None = None, decision: DecisionMade | None = None
+    ) -> dict[str, Any]:
+        """Finish a task with its form's result, and the ``decision`` when its step asks for one. The process says what opens
+        next, or closes the case."""
         result = result or {}
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
@@ -1767,6 +1879,11 @@ class DispatchService:
                 errors = sorted(e.message for e in Draft202012Validator(task.form).iter_errors(result))
                 if errors:
                     raise WorkError("the result doesn't fit the task's form: " + "; ".join(errors))
+            if decision is not None:
+                self._decide(case, task, by, decision)
+            elif (asked := self._undecided(case, task)) is not None:
+                choose = f": {', '.join(asked.options)}, or something else and why" if asked.options else ", and why"
+                raise WorkError(f"say what was decided on {task.title!r}{choose}")
             self.db.execute(
                 "UPDATE dispatch_tasks SET state = 'done', assignee = COALESCE(assignee, ?), result = ?, "
                 "updated = ? WHERE id = ?",
@@ -1774,17 +1891,23 @@ class DispatchService:
             )
             self._event("completed", task, case, by, step=task.step, result=result)
             self._answered(task, by)
-            self._apply(case, self.process_of(case).advance(case, task, result), by)
+            out = self.process_of(case).advance(case, task, result)
+            if out.close is not None:
+                self._ready_to_close(case)
+            self._apply(case, out, by)
         self.page()
         return self.case_detail(case.id)
 
     async def message(self, case_id: str, name: str, data: dict[str, Any] | None = None, actor: str = "api") -> dict[str, Any]:
-        """Send a message into a running case, such as "cleared" when the alert that started it clears."""
+        """Send a message into a running case, such as "cleared" when the alert that started it clears. One that ends a case
+        needs its decision first, as closing it does. A trigger that hears the alarm clear uses :meth:`clear`, which doesn't."""
         data = data or {}
         with self.db.transaction():
             case = self.case(case_id)
             if case.state is not CaseState.OPEN:
                 raise WorkError(f"case {case_id} is {case.state.value}")
+            if self.process_of(case).message(case, name, data).close is not None:
+                self._ready_to_close(case)
             self._message(case, name, data, actor)
         self.page()
         return self.case_detail(case.id)
@@ -1878,7 +2001,14 @@ class DispatchService:
             self._clear_member(case, member, r["message"], loads(r["data"]), r["actor"])
 
     async def update_case(
-        self, case_id: str, actor: str, *, priority: Priority | None = None, close: str | None = None, cancel: str | None = None
+        self,
+        case_id: str,
+        actor: str,
+        *,
+        priority: Priority | None = None,
+        close: str | None = None,
+        cancel: str | None = None,
+        decision: DecisionMade | None = None,
     ) -> dict[str, Any]:
         with self.db.transaction():
             case = self.case(case_id)
@@ -1886,6 +2016,10 @@ class DispatchService:
                 raise WorkError(f"case {case_id} is {case.state.value}")
             if priority is not None:
                 self._set_priority(case, priority, actor)
+            if decision is not None:
+                self._decide(case, self.open_step(case), actor, decision)
+            if close is not None or cancel is not None:
+                self._ready_to_close(case)
             if close is not None:
                 self._close(case, close, CaseState.CLOSED, actor)
             elif cancel is not None:
@@ -1962,6 +2096,7 @@ class DispatchService:
             case = self._in_triage(case_id, by)
             self.db.execute("UPDATE dispatch_cases SET triage = ? WHERE id = ?", (Triage.DECLINED.value, case.id))
             self._triaged(case, Triage.DECLINED, by, reason=reason)
+            self._decide(case, None, by, self._triage_decision("Not a real problem", reason or "Declined in triage"))
             self._close(case, "declined", CaseState.CANCELLED, by)
             rows = self.db.query(
                 "SELECT * FROM dispatch_alerts WHERE case_id = ? AND joined = 'grouped' ORDER BY at, member", (case.id,)
@@ -1982,6 +2117,10 @@ class DispatchService:
                 )
         return self.case_detail(case_id)
 
+    @staticmethod
+    def _triage_decision(decided: str, why: str) -> DecisionMade:
+        return DecisionMade(decided=decided, why=why[:4000], options=["Accept it", "Not a real problem", "Part of another case"])
+
     def _still_here(self, process: str, group: Group | None, root: Case) -> str:
         """The process a knock-on would have started, or the nearest one left if that was taken away since."""
         trigger = next((t for t in self.triggers if group and t.name == group.trigger), None)
@@ -1997,6 +2136,7 @@ class DispatchService:
             target = self.case(into)
             if target.state is not CaseState.OPEN:
                 raise WorkError(f"case {into} is {target.state.value}")
+            had = self.alerts_of(case)  # they move to the target, and the decision is about this case
             self.db.execute("UPDATE dispatch_cases SET triage = ? WHERE id = ?", (Triage.MERGED.value, case.id))
             self.db.execute("UPDATE dispatch_cases SET occurrences = occurrences + ? WHERE id = ?", (case.occurrences, target.id))
             # the root now holds the merged case's alerts, and their closes find it through the merged case (#99)
@@ -2012,6 +2152,8 @@ class DispatchService:
             case.data.pop(ALERTS, None)
             self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
             self._triaged(case, Triage.MERGED, by, into=target.id)
+            why = f"The same problem as {target.title!r} ({target.id})"
+            self._decide(case, None, by, self._triage_decision("Part of another case", why), had)
             self.outbox.record(
                 "case.repeated",
                 target.id,

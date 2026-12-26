@@ -29,6 +29,38 @@ still in triage, the case closes as `cleared`.
 Triage is a person's decision. An agent (`agent:<name>`) can suggest accepting or declining, but the verbs refuse
 it until autonomy is earned per decision type.
 
+## Decisions
+
+An outcome says how a case ended. A **decision** says what a person chose to do about it, so that the next time it happens the last
+answer is there to read. It keeps:
+
+- what was `decided`, `why`, `by` whom and when
+- the `options` there were, from the step and from the person
+- the `evidence`: the case's alerts, the reading that set it off and what agents answered on it, which Dispatch adds by itself, and
+  anything the person points at, such as a cause Seer found. Each has the piece it is from and the record's id there
+- the `rule` it came under, when a step of the playbook offered the options, and whether it was `followed`
+
+Three things make one:
+
+| What | When |
+|---|---|
+| A step with [`decision`](processes.md#asking-for-a-decision) | It can't be done without one. Choosing one of its options needs no reason, because the playbook has it; anything else does |
+| A process with `requires_decision` | Nobody can close or cancel its case, or do its last step, until the case has one |
+| Declining or merging a case in triage | It is kept as a decision by itself, with the reason given |
+
+A person can add one at any time, also after the case has ended, with `POST /cases/{id}/decisions`. Decisions are only added: a
+change of mind is another one. Only a person makes them. An agent is refused, and so can't close such a case, and a step that waits for
+a decision can't be handed to one.
+
+**An alarm that clears closes its case all the same,** when a trigger hears it. The same message sent by hand is refused like any other
+close. Kept open, the case would take in the next alarm on its key without a page. If
+someone had taken the case and nobody had decided anything, it says who still has to (`decision_owed_by`), and their console asks
+them. If nobody had taken it, nothing was decided and nobody is asked. See
+[An alarm's case closes before its decision](decisions/0001-closes-before-its-decision.md).
+
+`GET /decisions?entity=<Lattice id>` lists what was decided about a thing before, as does `list_decisions` over
+[MCP](../reference/mcp.md). Each one goes out as `work.<site>.decision.made`.
+
 ## Tasks
 
 Each step of a process opens a task. A task is in a **queue** (a role, such as `ops`, or `agent:<name>` for an

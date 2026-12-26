@@ -120,7 +120,7 @@ class Running:
         for name, steps in (changes or {}).items():
             if site := self.sites.get(name):
                 try:
-                    self.processes.replace(StepsProcess(name, steps, site.close_on, site.description))
+                    self.processes.replace(StepsProcess(name, steps, site.close_on, site.description, site.requires_decision))
                 except ValueError as e:  # kept by another release, say: the site's own steps are better than not starting
                     self.set_aside[name] = str(e)
 
