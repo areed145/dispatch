@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import Field, field_validator
 
-from .db import dumps, iso, loads, now, parse_time
+from .db import Database, dumps, iso, loads, now, parse_time
 from .errors import Unreachable, WorkError
 from .models import Case, CaseState, Task, Triage
 from .oncall import Override
@@ -44,15 +44,22 @@ ASK_S, PASS_S = 5.0, 10.0  # seconds to wait for each
 MOST = 50  # cases in one answer
 ROOM = 400_000  # bytes of cases in one answer: NATS carries a megabyte
 LATE = timedelta(seconds=15)  # an answer that took longer than this to arrive waited out a dead link, so it isn't used
-PASSED = re.compile(r"^/(cases|tasks)/([^/]+)(/[a-z]+)?$")  # the routes that change one case
+PASSED = re.compile(r"^/(cases|tasks)/(\w+)(/[a-z]+)?\Z", re.ASCII)  # the routes that change one case
 
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_copies (
   id      TEXT PRIMARY KEY,
   site    TEXT NOT NULL,
   state   TEXT NOT NULL,
+  triage  TEXT,
+  process TEXT NOT NULL,
+  owed_by TEXT,
   opened  TEXT NOT NULL,
-  body    TEXT NOT NULL
+  about   TEXT NOT NULL,
+  tasks   TEXT NOT NULL,
+  decided INTEGER NOT NULL,
+  body    TEXT NOT NULL,
+  history TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS dispatch_copies_state ON dispatch_copies (state, opened);
 CREATE TABLE IF NOT EXISTS dispatch_sites (
@@ -64,8 +71,51 @@ CREATE TABLE IF NOT EXISTS dispatch_sites (
 );
 CREATE TABLE IF NOT EXISTS dispatch_store (
   id TEXT PRIMARY KEY
-)
+);
+CREATE TABLE IF NOT EXISTS dispatch_changed (
+  version {serial},
+  case_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dispatch_changed_case ON dispatch_changed (case_id)
 """
+
+# What a case shows is in these tables, by the column that names it. The database itself notes each change to one, since not
+# every change records an event about the case: an alert that clears after its case closed, or one page about several.
+SHOWN = {
+    "dispatch_cases": "id",
+    "dispatch_tasks": "case_id",
+    "dispatch_alerts": "case_id",
+    "dispatch_decisions": "case_id",
+    "dispatch_pages": "case_id",
+}
+NOTE = "DELETE FROM dispatch_changed WHERE case_id = {c}; INSERT INTO dispatch_changed (case_id) VALUES ({c});"
+FUNCTION = f"""CREATE OR REPLACE FUNCTION dispatch_note_change() RETURNS trigger AS $$
+DECLARE c TEXT := to_jsonb(NEW) ->> TG_ARGV[0];
+BEGIN IF c IS NOT NULL THEN {NOTE.format(c="c")} END IF; RETURN NULL; END $$ LANGUAGE plpgsql"""
+
+
+def note_changes(db: Database, tables: list[str]) -> None:
+    """Have the database keep the version at which each case last changed. A case from before that counts as changed now."""
+    with db.transaction() as cur:
+        if db.dialect == "postgres":
+            cur.execute(FUNCTION)
+        for table in tables:
+            column = SHOWN[table]
+            if db.dialect == "postgres":
+                cur.execute(
+                    f"CREATE OR REPLACE TRIGGER {table}_changed AFTER INSERT OR UPDATE ON {table} "
+                    f"FOR EACH ROW EXECUTE FUNCTION dispatch_note_change('{column}')"
+                )
+                continue
+            for on in ("INSERT", "UPDATE"):
+                cur.execute(
+                    f"CREATE TRIGGER IF NOT EXISTS {table}_changed_{on.lower()} AFTER {on} ON {table} "
+                    f"WHEN NEW.{column} IS NOT NULL BEGIN {NOTE.format(c=f'NEW.{column}')} END"
+                )
+        cur.execute(
+            "INSERT INTO dispatch_changed (case_id) SELECT id FROM dispatch_cases "
+            "WHERE id NOT IN (SELECT case_id FROM dispatch_changed) ORDER BY opened"
+        )
 
 
 class SiteLink(Model):
@@ -105,6 +155,7 @@ class Sites:
         self._heard: dict[str, datetime] = {}
         self._roles: dict[str, dict[str, list[str]]] = {}
         self._asking: dict[str, asyncio.Lock] = {}
+        self._problems: dict[str, list[str]] = {}  # what each site couldn't do with what it was told
         for r in self.db.query("SELECT * FROM dispatch_sites"):
             self._roles[r["site"]] = loads(r["roles"])
             if heard := parse_time(r["heard"]):
@@ -159,16 +210,33 @@ class Sites:
 
     def _take(self, site: str, store: str | None, version: int, got: dict[str, Any]) -> bool:
         self._heard[site], self._up[site] = now(), True
+        self._problems[site] = list(got.get("problems") or [])
         if (got["store"], got["version"], got["roles"]) == (store, version, self._roles.get(site)):
             return False
         with self.db.transaction():
             if got["store"] != store:  # its database was made anew, so nothing in the old one can change again
                 self.db.execute("DELETE FROM dispatch_copies WHERE site = ?", (site,))
             for c in got["cases"]:
+                about = dict.fromkeys([*c["entities"], *(e for a in c["alerts"] for e in a["entities"])])
+                row = {
+                    "id": c["id"],
+                    "site": site,
+                    "state": c["state"],
+                    "triage": c["triage"],
+                    "process": c["process"],
+                    "owed_by": c["decision_owed_by"],
+                    "opened": c["opened"],
+                    "about": dumps(list(about)),
+                    "tasks": dumps([t["id"] for t in c["tasks"]]),
+                    "decided": int(bool(c["decisions"])),
+                    "history": dumps(c.pop("history")),
+                    "body": dumps(c),
+                }
+                new = ", ".join(f"{k} = excluded.{k}" for k in row if k != "id")
                 self.db.execute(
-                    "INSERT INTO dispatch_copies (id, site, state, opened, body) VALUES (?, ?, ?, ?, ?) "
-                    "ON CONFLICT (id) DO UPDATE SET state = excluded.state, body = excluded.body",
-                    (c["id"], site, c["state"], c["opened"], dumps(c)),
+                    f"INSERT INTO dispatch_copies ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)}) "
+                    f"ON CONFLICT (id) DO UPDATE SET {new}",
+                    list(row.values()),
                 )
             self.db.execute(
                 "INSERT INTO dispatch_sites (site, store, version, heard, roles) VALUES (?, ?, ?, ?, ?) ON CONFLICT (site) "
@@ -182,29 +250,45 @@ class Sites:
     # -- reading them ----------------------------------------------------------------------------------------
     def status(self) -> list[dict[str, Any]]:
         """Each site with a Dispatch of its own: whether it answers, and when it last did."""
-        return [{"site": s, "reachable": self._up.get(s, False), "heard": iso(self._heard.get(s))} for s in self.names]
+        return [self._mark(s) | {"problems": self._problems.get(s, [])} for s in self.names]
 
     def _mark(self, site: str) -> dict[str, Any]:
         return {"site": site, "heard": iso(self._heard.get(site)), "reachable": self._up.get(site, False)}
 
-    def _bodies(self, where: str = "1=1", args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    def _bodies(self, limit: int = -1, **by: Any) -> list[dict[str, Any]]:
+        """Copies, newest first, whose columns are what ``by`` says. ``about`` and ``tasks`` take an id among theirs."""
         if not (names := self.names):  # a site that is no longer listed has its cases left alone, and not shown
             return []
         marks = ",".join("?" for _ in names)
-        rows = self.db.query(
-            f"SELECT site, body FROM dispatch_copies WHERE site IN ({marks}) AND {where} ORDER BY opened DESC", (*names, *args)
-        )
-        return [loads(r["body"]) | {"copied": self._mark(r["site"])} for r in rows]
+        sql, args = f"SELECT site, body FROM dispatch_copies WHERE site IN ({marks})", [*names]
+        for column, value in by.items():
+            if value is not None:
+                sql += f" AND {column} LIKE ?" if column in ("about", "tasks") else f" AND {column} = ?"
+                args.append(f'%"{value}"%' if column in ("about", "tasks") else value)
+        sql += " ORDER BY opened DESC" + (f" LIMIT {int(limit)}" if limit >= 0 else "")
+        return [loads(r["body"]) | {"copied": self._mark(r["site"])} for r in self.db.query(sql, args)]
 
     def detail(self, case_id: str) -> dict[str, Any] | None:
-        return next(iter(self._bodies("id = ?", (case_id,))), None)
+        for body in self._bodies(id=case_id):
+            kept = self.db.one("SELECT history FROM dispatch_copies WHERE id = ?", (case_id,)) or {}
+            return body | {"history": loads(kept.get("history") or "[]")}
+        return None
 
     def owner(self, what: str, ref: str) -> str | None:
         """The site that works a case, or the case a task is in."""
-        found = [d] if what == "cases" and (d := self.detail(ref)) else []
-        if what == "tasks":
-            found = [b for b in self._bodies("body LIKE ?", (f'%"{ref}"%',)) if any(t["id"] == ref for t in b["tasks"])]
+        found = self._bodies(1, **{"id" if what == "cases" else "tasks": ref})
         return str(found[0]["copied"]["site"]) if found else None
+
+    def step_of(self, correlation: str | None) -> dict[str, Any] | None:
+        """The open case at a site that a chain of messages is about, with the ``step`` a person has or can take."""
+        if not self.names or not correlation:
+            return None
+        body = next((b for b in self._bodies(state="open") if b["correlation"] == correlation), None)
+        if body is None:
+            return None
+        steps = [t for t in body["tasks"] if t["state"] in ("ready", "claimed")]
+        mine = [t for t in steps if not str(t["assignee"] or t["queue"] or "").startswith("agent:")]
+        return body | {"step": mine[-1] if mine else None}
 
     def cases(
         self,
@@ -214,24 +298,18 @@ class Sites:
         entity: str | None,
         triage: Triage | None,
         decision_owed_by: str | None,
+        site: str | None = None,
+        limit: int = -1,
     ) -> list[Case]:
-        def fits(b: dict[str, Any]) -> bool:
-            about = [*b["entities"], *(e for a in b["alerts"] for e in a["entities"])]
-            return (
-                (process is None or b["process"] == process)
-                and (entity is None or entity in about)
-                and (triage is None or b["triage"] == triage.value)
-                and (decision_owed_by is None or b["decision_owed_by"] == decision_owed_by)
-            )
-
-        bodies = self._bodies("state = ?", (state.value,)) if state else self._bodies()
-        return [Case.model_validate(b) for b in bodies if fits(b)]
+        by = {"state": state and state.value, "triage": triage and triage.value, "process": process, "site": site}
+        found = self._bodies(limit, **by, about=entity, owed_by=decision_owed_by)
+        return [Case.model_validate(b) for b in found]
 
     def work_for(self, person: str, roles: list[str]) -> list[Task]:
         """What waits on someone at the sites, by the roles each site says they hold there and the ones their sign-in gives."""
         signed_in = roles if self.svc.cfg.sign_in is not None else []
         out = []
-        for b in self._bodies("state = 'open'"):
+        for b in self._bodies(state="open"):
             queues = {person, *signed_in, *self._roles.get(b["copied"]["site"], {}).get(person, [])}
             for t in b["tasks"]:
                 if t["state"] not in ("ready", "claimed"):
@@ -244,7 +322,7 @@ class Sites:
     def queues(self) -> list[dict[str, Any]]:
         waiting = [
             (t["queue"], bool(t["escalated"]))
-            for b in self._bodies("state = 'open'")
+            for b in self._bodies(state="open")
             for t in b["tasks"]
             if t["state"] == "ready" and t["assignee"] is None
         ]
@@ -254,12 +332,7 @@ class Sites:
         ]
 
     def decisions(self, *, entity: str | None, case_id: str | None, process: str | None) -> list[dict[str, Any]]:
-        out = []
-        for b in self._bodies("id = ?", (case_id,)) if case_id else self._bodies("body LIKE ?", ('%"decided"%',)):
-            about = [*b["entities"], *(e for a in b["alerts"] for e in a["entities"])]
-            if (process is None or b["process"] == process) and (entity is None or entity in about):
-                out += b["decisions"]
-        return out
+        return [d for b in self._bodies(id=case_id, process=process, about=entity, decided=1) for d in b["decisions"]]
 
     # -- answering -------------------------------------------------------------------------------------------
     async def pass_on(self, site: str, asked: dict[str, Any]) -> tuple[int, Any]:
@@ -269,6 +342,9 @@ class Sites:
         except Unreachable:
             self._up[site] = False
             raise
+        except RuntimeError as e:  # it failed over there, maybe halfway
+            log.error("%s", e)
+            raise Unreachable(site, unsure=True) from e
         try:  # the answer is there: a copy that is a moment old is no reason to say it failed
             await self.refresh(site)
         except Exception as e:
@@ -287,7 +363,11 @@ class Hub:
             self.store = str(row["id"]) if row else secrets.token_hex(8)
             if row is None:
                 self.db.execute("INSERT INTO dispatch_store (id) VALUES (?)", (self.store,))
+        note_changes(self.db, [t for t in SHOWN if t != "dispatch_pages" or svc.paging])
         self.heard = now()  # it gets its full patience after a start
+        self.waiting: str | None = "it hasn't started yet"  # why the hub gets no answers
+        self._problems: list[str] = []
+        self._stuck: set[str] = set()  # agents' steps that can't be passed over
         self.do: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None  # the HTTP API, once there is one
 
     @property
@@ -295,28 +375,44 @@ class Hub:
         return now() - self.heard
 
     async def answer(self) -> None:
-        """Start answering the hub."""
-        await self.svc.bus.answer(COPIES, self.copies)
-        await self.svc.bus.answer(PASS, self.passed)
+        """Start answering the hub. When that fails it is said by the health check, and tried again with each sweep."""
+        try:
+            await self.svc.bus.answer(COPIES, self.copies)
+            await self.svc.bus.answer(PASS, self.passed)
+            self.waiting = None
+        except Exception as e:
+            self.waiting = str(e) or type(e).__name__
+            log.error("the hub gets no answers from here yet: %s", self.waiting)
 
-    async def copies(self, asked: dict[str, Any]) -> dict[str, Any]:
+    def _is_hub(self, site: str) -> None:
+        link = self.svc.file.hub
+        if link is None or site != link.site:
+            raise PermissionError(f"{site} is not this site's hub")
+
+    async def copies(self, asked: dict[str, Any], site: str) -> dict[str, Any]:
         """The cases that changed since the hub last asked, oldest change first, and who holds which role here now."""
+        self._is_hub(site)
         self.heard = now()
         self._on_call(asked.get("overrides") or [])
         since = int(asked.get("since") or 0) if asked.get("store") == self.store else 0
+        last = self.db.one("SELECT MAX(version) AS v FROM dispatch_changed") or {}
+        if since > int(last.get("v") or 0):  # an older database was put back, so the hub has cases from after it
+            self.store, since = secrets.token_hex(8), 0
+            self.db.execute("UPDATE dispatch_store SET id = ?", (self.store,))
         rows = self.db.query(
-            "SELECT ref, MAX(seq) AS version FROM dispatch_events WHERE seq > ? AND ref LIKE ? GROUP BY ref "
-            "ORDER BY MAX(seq) LIMIT ?",
-            (since, "case_%", MOST + 1),
+            "SELECT case_id, MAX(version) AS version FROM dispatch_changed WHERE version > ? GROUP BY case_id "
+            "ORDER BY MAX(version) LIMIT ?",
+            (since, MOST + 1),
         )
         cases: list[dict[str, Any]] = []
         room, version = ROOM, since
         for r in rows[:MOST]:
-            body = self.svc.case_detail(r["ref"])
+            body = self.svc.case_detail(r["case_id"])
             size = len(dumps(body))
-            if size > ROOM:  # the hub has every event on Relay as well
-                body["history"] = []
-                size = len(dumps(body))
+            for part in ("history", "pages", "alerts", "impact", "data"):  # the hub has every event on Relay as well
+                if size > ROOM:
+                    body[part] = type(body[part])()
+                    size = len(dumps(body))
             if cases and size > room:
                 break
             cases.append(body)
@@ -328,6 +424,7 @@ class Hub:
             "more": len(cases) < len(rows),
             "cases": cases,
             "roles": {p: self.svc.roles_of(p) for p in sorted(people)},
+            "problems": self._problems,
         }
 
     def _on_call(self, given: list[dict[str, Any]]) -> None:
@@ -335,6 +432,18 @@ class Hub:
         link = self.svc.file.hub
         assert link is not None
         want = {o.id: o for x in given if (o := Override.model_validate(x)).role in link.roles}
+        # nobody here could page them, and in place of the rota they would keep everyone else from being paged
+        problems = []
+        for o in list(want.values()):
+            try:
+                self.svc.known(o.person)
+            except LookupError as e:
+                del want[o.id]
+                problems.append(f"{o.role} still goes by the rota here, not by the override made at {link.site}: {e}")
+        if problems != self._problems:
+            self._problems = problems
+            for p in problems:
+                log.warning("%s", p)
         have = {o.id for o in self.svc.overrides() if o.origin == link.site}
         if set(want) == have:  # an override is never changed, only made and taken away
             return
@@ -348,8 +457,9 @@ class Hub:
                     (o.id, o.role, o.person, iso(o.starts), iso(o.ends), o.by, link.site),
                 )
 
-    async def passed(self, asked: dict[str, Any]) -> dict[str, Any]:
+    async def passed(self, asked: dict[str, Any], site: str) -> dict[str, Any]:
         """Do what someone at the hub asked for, by this site's own rules."""
+        self._is_hub(site)
         at = parse_time(asked.get("at"))
         if at is None or abs(now() - at) > LATE:
             return {"status": 409, "body": {"detail": "this took too long to arrive, or the two sites' clocks differ"}}
@@ -373,5 +483,7 @@ class Hub:
                 await self.svc.complete(r["id"], "service:dispatch", {"passed_over": f"{link.site} can't be reached"})
                 done.append(r["id"])
             except WorkError as e:  # its form asks for more than that, so it stays for a person to take over
-                log.warning("the step %s waits for its agent: %s", r["id"], e)
+                if r["id"] not in self._stuck:
+                    self._stuck.add(r["id"])
+                    log.warning("the step %s waits for its agent: %s", r["id"], e)
         return done

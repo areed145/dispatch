@@ -184,9 +184,12 @@ def _with_sites(app: FastAPI, svc: DispatchService) -> None:
         key = secrets.token_urlsafe(24)
         try:
             door.vouched[key] = await sent_by_hub(door, asked.get("who") or {})
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://hub") as http:
+            inside = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+            async with httpx.AsyncClient(transport=inside, base_url="http://hub") as http:
                 headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
                 r = await http.request(asked["method"], asked["path"], content=str(asked.get("body") or ""), headers=headers)
+            if r.status_code >= 500:  # it broke on the way, so nobody can say what was done
+                raise RuntimeError(f"{asked['path']} answered {r.status_code}")
             return {"status": r.status_code, "body": r.json()}
         except HTTPException as e:
             return {"status": e.status_code, "body": {"detail": e.detail}}

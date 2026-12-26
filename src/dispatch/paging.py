@@ -484,6 +484,11 @@ class Paging:
         about = {"entities": env.entities, "correlation": env.correlation or env.id, "site": env.source.site}
         if rule.quiet:
             about["quiet"] = True
+        if case is None and not rule.to and (there := self.svc.sites.step_of(env.correlation)):  # a site works that case
+            step = there["step"] or {}
+            words["title"] = there["title"]
+            person = step.get("assignee") or (None if step else there["data"].get("assignee"))
+            queue = None if person else step.get("queue")
         kept = {k: v for k, v in (env.data if isinstance(env.data, dict) else {}).items() if k.endswith("_id")}
         self._add(
             ref,

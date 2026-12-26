@@ -265,7 +265,6 @@ class DispatchService:
         self.changes = ChangeStore(db)
         self.rule_changes = RuleChanges(db)
         self.sites = Sites(self)
-        self.hub = Hub(self) if cfg.hub else None
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
         self._heard: dict[str, str] = {}  # the consumers running now, and the pattern each reads
@@ -274,6 +273,7 @@ class DispatchService:
         self.processes: Processes
         self.triggers: list[Trigger]
         self.paging = Paging(self, cfg.paging) if cfg.paging else None
+        self.hub = Hub(self) if cfg.hub else None
         sound, self.left_out = self._sound(self.setups.rows())
         self._use(self._running(sound))
         self._keep_steps()
@@ -1043,6 +1043,8 @@ class DispatchService:
             except Exception:
                 log.exception("SLA sweep failed")
             if self.hub:
+                if self.hub.waiting and self._reading.is_set():
+                    await self.hub.answer()
                 try:
                     await self.hub.pass_over_agents()
                 except Exception:
@@ -1075,6 +1077,8 @@ class DispatchService:
         wrong += self._lost_rules()
         wrong += self._lost_words()
         wrong += self._lost_steps()
+        if self.hub and self.hub.waiting and self._reading.is_set():
+            wrong.append(f"the hub gets no answers from here: {self.hub.waiting}")
         wrong += [
             f"{t.name} works {alarm!r} by process {p!r}, which isn't here, so it starts {t.cfg.process!r}"
             for t in self.triggers
@@ -1205,10 +1209,18 @@ class DispatchService:
         sql += " ORDER BY opened DESC LIMIT ?"
         args.append(limit)
         own = [_case(r) for r in self.db.query(sql, args)] if site in (None, self.cfg.site) else []
-        copies = self.sites.cases(state=state, process=process, entity=entity, triage=triage, decision_owed_by=decision_owed_by)
+        copies = self.sites.cases(
+            state=state,
+            process=process,
+            entity=entity,
+            triage=triage,
+            decision_owed_by=decision_owed_by,
+            site=site,
+            limit=limit,
+        )
         if not copies:
             return own
-        return sorted([*own, *(c for c in copies if site in (None, c.site))], key=lambda c: c.opened, reverse=True)[:limit]
+        return sorted([*own, *copies], key=lambda c: c.opened, reverse=True)[:limit]
 
     def find_decisions(
         self, *, entity: str | None = None, case_id: str | None = None, process: str | None = None, limit: int = 100

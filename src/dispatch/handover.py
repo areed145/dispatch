@@ -635,6 +635,8 @@ class Handovers:
             "accepted_by": h.settled_by if h.state is HandoverState.ACCEPTED else None,
             "reason": h.reason or None,
         }
+        for t in h.tasks:  # who a step is offered to is on the step, and isn't kept there
+            self.svc.db.execute("UPDATE dispatch_tasks SET state = state WHERE id = ?", (t.id,))
         self.svc.outbox.record(
             f"handover.{event}",
             h.id,

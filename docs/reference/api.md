@@ -38,7 +38,7 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `PUT /api/standing-rules/{id}?version=&dry_run=&by=` | Change one: `{"on", "to", "quiet", "title", "message"}`, in place of the change before. What is left out stays the site's. `version` is needed, 0 when nobody ever changed it. Answers `{"changed", "rule", "warnings"}`. 409 when someone changed it since or for an agent, 422 when nobody would hear or it can't be changed that way |
 | `DELETE /api/standing-rules/{id}?version=&by=` | Put one back as the site has it |
 | `GET /queues` | Unclaimed tasks per queue |
-| `GET /api/sites` | At a hub, each site whose own Dispatch works its cases: `site`, `reachable` and when it was last `heard`. A change to such a case goes to that site, and is `503` when it can't be reached (nothing was changed) or `504` when it stopped answering (it may have been done) |
+| `GET /api/sites` | At a hub, each site whose own Dispatch works its cases: `site`, `reachable`, when it was last `heard`, and `problems` with what the hub sent. A change to such a case goes to that site, and is `503` when it can't be reached (nothing was changed) or `504` when it stopped answering (it may have been done) |
 | `POST /tasks/{id}/claim` | `{"person": ...}` |
 | `POST /tasks/{id}/release` | `{"person": ...}` |
 | `POST /tasks/{id}/handoff` | `{"by": ..., "person" \| "queue" \| "agent": ..., "note": ...}`. A queue or an agent has it at once, and a queue that no role, process, trigger or escalation here names is refused (`404`), unless people [sign in](../how-to/sign-in.md); a person is offered it (the task's `offer`) and accepts by claiming it. See [Handover](../explanation/handover.md) |

@@ -26,7 +26,7 @@ once, however often it changed. A hub that lost its store, or a site that did, s
 
 A copy has `copied`: which `site` works the case, whether it is `reachable`, and when it was last `heard`. `GET /cases`,
 `/work`, `/queues` and `/decisions` include the copies. What waits on someone at a site goes by the roles that the site says
-they hold there.
+they hold there. A very large case comes without its history, and then without its pages and alerts.
 
 ## Answering at the hub
 
@@ -44,7 +44,8 @@ name the hub gives, as it does for its own requests.
 
 A person who is put on call at the hub is put on call at a site too, for the roles in the site's `hub.roles`. While it is
 cut off the site goes by the last it heard, and anyone there can put someone else on as well: then both are paged. What was
-made at the hub is taken away at the hub. The people, rotas and page rules themselves come with the [site's
+made at the hub is taken away at the hub. Someone the site doesn't know is left out, since they would take the rota's place and nobody
+would be paged: `GET /api/sites` at the hub says so under `problems`. The people, rotas and page rules themselves come with the [site's
 setup](../how-to/set-up-a-site.md), sent to the site's own Dispatch.
 
 ## Agents
@@ -56,11 +57,14 @@ can't come. Its result says so. A step whose form needs an answer stays, and a p
 ## What it uses
 
 Two requests over Relay, `work.copy.read` and `work.answer.pass`. The site's NATS makes the connection to the hub, so the
-hub needs no way in and no address at the site. They are live only: nothing about them is stored.
+hub needs no way in and no address at the site. They are live only: nothing about them is stored. The site answers only what says
+it comes from its `hub.site`. That stops a mistake, not an attacker: who may publish on the deployment's NATS decides who can
+ask, so its accounts are the guard.
 
 ## What it doesn't do
 
 - **A handover at the hub covers the hub's own cases.** Hand over a site's cases at the site.
 - **An alarm's steps and who hears of it are changed at the site**, on its own Dispatch.
+- **A page rule's `mark` is not put on a site's step.** The hub does page whoever has the step, such as when a command for it expires.
 - **The MCP server shows copies, and can't answer them.** Use the HTTP API, or the site's own server.
 - **The hub's Relay must not deliver a site's pages as well.** Give its pager the hub's own subject, `work.lake.page.*`, once a site pages by itself.

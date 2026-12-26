@@ -31,7 +31,7 @@ log = logging.getLogger("dispatch.bus")
 DROPPED = "dropped: "  # starts the error of a refused event that isn't sent again as it was
 
 Handler = Callable[[Envelope], Awaitable[None]]
-Answer = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+Answer = Callable[[dict[str, Any], str], Awaitable[dict[str, Any]]]  # what is asked, and which site asks
 
 # The message being handled, while a handler runs: the cause of the first event it writes (Relay's causation rule).
 _CAUSE: ContextVar[str | None] = ContextVar("dispatch_cause", default=None)
@@ -166,7 +166,10 @@ class MemoryBus:
         other = self.links.get(site)
         if other is None or kind not in other._answers:
             raise Unreachable(site)
-        return dict(loads(dumps(await other._answers[kind](loads(dumps(data))))))
+        try:
+            return dict(loads(dumps(await other._answers[kind](loads(dumps(data)), self.site))))
+        except Exception as e:
+            raise RuntimeError(f"{site} failed to answer: {e}") from e
 
     async def answer(self, kind: str, handler: Answer) -> None:
         self._answers[kind] = handler
@@ -243,7 +246,7 @@ class RelayBus:
 
     async def answer(self, kind: str, handler: Answer) -> None:
         async def on(env: Envelope) -> dict[str, Any]:
-            return await handler(env.data)
+            return await handler(env.data, env.source.site)
 
         await self.relay.serve(kind, on)
 

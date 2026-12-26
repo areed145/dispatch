@@ -18,11 +18,11 @@ from dispatch.app import create_app
 from dispatch.bus import MemoryBus, RelayBus
 from dispatch.config import Config
 from dispatch.console import copy_of
-from dispatch.db import Database, now
+from dispatch.db import Database, dumps, loads, now
 from dispatch.errors import Unreachable, WorkError
 from dispatch.models import CaseState
 from dispatch.service import DispatchService
-from dispatch.sites import PASS
+from dispatch.sites import COPIES, PASS
 
 from .conftest import ALERTS, config
 from .natsutil import eventually, leaf_pair
@@ -67,8 +67,8 @@ class Pair:
 @contextlib.asynccontextmanager
 async def pair(hub: dict[str, Any] | None = None, site: dict[str, Any] | None = None, **both: Any) -> AsyncIterator[Pair]:
     both = {"roles": ROLES, "triggers": CASES, "paging": PAGING} | both
-    at_hub = config(**both, sites=QUICK, **(hub or {}))
-    at_site = config(**both, **{"site": "hewie", "hub": HUB} | (site or {}))
+    at_hub = config(**both | {"sites": QUICK} | (hub or {}))
+    at_site = config(**both | {"site": "hewie", "hub": HUB} | (site or {}))
     a = DispatchService(at_hub, Database("memory"), MemoryBus("dispatch", "lake"))
     b = DispatchService(at_site, Database("memory"), MemoryBus("dispatch", "hewie"))
     apps = [create_app(at_hub, a, start=False), create_app(at_site, b, start=False)]
@@ -183,14 +183,21 @@ async def test_an_answer_that_waited_out_a_dead_link_is_not_used() -> None:
         [case] = p.site.cases()
         late = {"method": "POST", "path": f"/cases/{case.id}/accept", "body": '{"person": "adam"}', "who": {"name": None}}
         assert p.site.hub
-        got = await p.site.hub.passed(late | {"at": (now() - timedelta(minutes=5)).isoformat()})
+        got = await p.site.hub.passed(late | {"at": (now() - timedelta(minutes=5)).isoformat()}, "lake")
         assert got["status"] == 409 and p.site.case(case.id).triage == "pending"
 
 
 async def test_the_hub_passes_on_answers_and_nothing_else() -> None:
     async with pair() as p:
         hub = p.wires[0]
-        for path in ("/api/setups/hewie", "/api/recipients/x", "/cases", "/cases/x/../../api/setups/hewie"):
+        for path in (
+            "/api/setups/hewie",
+            "/api/recipients/x",
+            "/cases",
+            "/cases/x/../../api/setups/hewie",
+            "/cases/../sweep",
+            "/tasks/a%2Fb/claim",
+        ):
             asked = {"method": "POST", "path": path, "body": "{}", "who": {"name": None}, "at": now().isoformat()}
             assert (await hub.ask(PASS, "hewie", asked, 1))["status"] == 403
 
@@ -236,12 +243,13 @@ async def test_many_cases_come_over_in_parts_and_only_what_changed_after(monkeyp
             await p.alert(alert=f"a-{n}")
         monkeypatch.setattr("dispatch.sites.MOST", 3)
         assert len(await p.copied()) == 7
-        monkeypatch.setattr("dispatch.sites.ROOM", 1)  # smaller than one case: each goes alone, without its history
+        monkeypatch.setattr("dispatch.sites.ROOM", 1)  # smaller than one case: each goes alone, and only what it can't do without
         await p.alert("closed", alert="a-3")
         assert p.site.hub
         had = p.hub.db.one("SELECT store, version FROM dispatch_sites") or {}
-        got = await p.site.hub.copies({"store": had["store"], "since": had["version"], "overrides": []})
-        assert [c["data"]["alert_id"] for c in got["cases"]] == ["a-3"] and got["cases"][0]["history"] == []
+        got = await p.site.hub.copies({"store": had["store"], "since": had["version"], "overrides": []}, "lake")
+        [alone] = got["cases"]
+        assert alone["state"] == "closed" and alone["tasks"] and not (alone["history"] or alone["alerts"] or alone["data"])
         assert sum(c["state"] == "closed" for c in await p.copied()) == 1
 
 
@@ -290,6 +298,176 @@ async def test_where_people_sign_in_the_hubs_word_is_not_enough() -> None:
         [case] = await p.copied()
         r = await p.api.post(f"/cases/{case['id']}/accept", json={"person": "adam"})
         assert r.status_code == 401 and p.site.case(case["id"]).triage == "pending"
+
+
+async def test_a_site_that_loses_its_connection_while_starting_still_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def lost(kind: str, handler: Any) -> None:
+        raise ConnectionError("no connection")
+
+    async with pair() as p:
+        svc = DispatchService(p.site.file, Database("memory"), bus := MemoryBus("dispatch", "hewie"))
+        with monkeypatch.context() as m:
+            m.setattr(bus, "answer", lost)
+            await svc.connect()
+        assert svc.hub and svc._reading.is_set()
+        assert "no connection" in svc.health()["detail"]
+        await svc.hub.answer()  # as each sweep does
+        assert svc.hub.waiting is None and svc.health()["ok"]
+        await svc.stop()
+
+
+async def test_someone_the_site_does_not_know_does_not_silence_its_rota() -> None:
+    async with pair(hub={"roles": ROLES | {"lee": ["ops"]}}) as p:
+        await p.hub.override("ops", "lee", "adam", ends=now() + timedelta(hours=8))
+        before = p.site.on_call("ops").people
+        await p.copied()
+        assert p.site.on_call("ops").people == before and p.site.overrides() == []
+        [said] = (await p.api.get("/api/sites")).json()[0]["problems"]
+        assert "lee" in said and "ops" in said
+
+
+async def test_a_change_without_an_event_about_the_case_reaches_the_copy() -> None:
+    async with pair() as p:
+        await p.alert()
+        [own] = p.site.cases()
+        await p.site.accept(own.id, "adam")
+        await p.site.claim(p.site.work_for("kim")[0].id, "kim")
+        await p.copied()
+        h = await p.site.handovers.offer("kim", person="adam")
+        [copy] = await p.copied()
+        assert [t["offer"]["person"] for t in p.hub.sites.detail(own.id)["tasks"] if t.get("offer")] == ["adam"]  # type: ignore[index]
+        await p.site.handovers.withdraw(h.id, "kim")
+        await p.copied()
+        assert not any(t.get("offer") for t in p.hub.sites.detail(own.id)["tasks"])  # type: ignore[index]
+        await p.site.complete(p.site.work_for("kim")[0].id, "kim", {"note": "new filter"})
+        assert p.site.case(own.id).state is CaseState.CLOSED
+        await p.copied()
+        await p.alert("closed")  # the alert clears after a person closed its case
+        await p.copied()
+        there, here = p.hub.sites.detail(own.id), p.site.case_detail(own.id)
+        assert there and there["alerts"] == here["alerts"] and copy["id"] == own.id
+
+
+async def test_a_copy_is_the_same_as_the_case() -> None:
+    """The last change is there too, and nothing is asked for twice."""
+    async with pair() as p:
+        for n in range(3):
+            await p.alert(alert=f"a-{n}")
+            await p.copied()
+            for case in p.site.cases():
+                there = p.hub.sites.detail(case.id)
+                assert there and there | {"copied": None} == loads(dumps(p.site.case_detail(case.id)))
+        had = p.hub.db.one("SELECT store, version FROM dispatch_sites") or {}
+        assert p.site.hub
+        got = await p.site.hub.copies({"store": had["store"], "since": had["version"], "overrides": []}, "lake")
+        assert got["cases"] == [] and not got["more"]
+
+
+async def test_a_site_put_back_from_a_backup_starts_again() -> None:
+    async with pair() as p:
+        await p.alert()
+        await p.copied()
+        p.hub.db.execute("UPDATE dispatch_sites SET version = 9999")  # the hub is ahead of what the site has now
+        p.hub.db.execute("UPDATE dispatch_copies SET state = 'closed'")
+        before = p.site.hub and p.site.hub.store
+        assert [c["state"] for c in await p.copied()] == ["open"]
+        assert p.site.hub and p.site.hub.store != before
+
+
+async def test_only_the_hub_is_answered() -> None:
+    async with pair() as p:
+        other = MemoryBus("dispatch", "tyler")
+        other.links["hewie"] = p.wires[1]
+        for kind in (COPIES, PASS):
+            with pytest.raises(RuntimeError, match="is not this site's hub"):
+                await other.ask(kind, "hewie", {}, 1)
+
+
+async def test_an_answer_that_breaks_at_the_site_is_not_said_to_have_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    async with pair() as p:
+        await p.alert()
+        [case] = await p.copied()
+
+        async def broken(*a: Any, **kw: Any) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(p.site, "accept", broken)
+        r = await p.api.post(f"/cases/{case['id']}/accept", json={"person": "adam"})
+        assert r.status_code == 504 and "disk full" not in r.text
+
+
+async def test_the_key_an_answer_comes_with_works_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    callers = {"http": {"callers": [{"name": "kim", "token": "k"}]}}
+    async with pair(hub=callers, site=callers) as p:
+        await p.alert()
+        [case] = await p.copied()
+        keys: list[str] = []
+
+        def token(size: int) -> str:
+            keys.append(f"key-{len(keys)}")
+            return keys[-1]
+
+        monkeypatch.setattr("dispatch.app.secrets.token_urlsafe", token)
+        path = f"/cases/{case['id']}/accept"
+        assert (await p.api.post(path, json={}, headers={"authorization": "Bearer k"})).status_code == 200
+        again = await p.site_api.get("/cases", headers={"authorization": f"Bearer {keys[0]}"})
+        assert len(keys) == 1 and again.status_code == 401
+
+
+async def test_a_callers_token_stays_at_the_hub(monkeypatch: pytest.MonkeyPatch) -> None:
+    async with pair(hub={"http": {"callers": [{"name": "kim", "token": "secret-k"}]}}) as p:
+        await p.alert()
+        [case] = await p.copied()
+        sent: list[dict[str, Any]] = []
+        ask = p.wires[0].ask
+
+        async def seen(kind: str, site: str, data: dict[str, Any], timeout: float) -> dict[str, Any]:
+            sent.append(data)
+            return await ask(kind, site, data, timeout)
+
+        monkeypatch.setattr(p.wires[0], "ask", seen)
+        path = f"/cases/{case['id']}/accept"
+        assert (await p.api.post(path, json={}, headers={"authorization": "Bearer secret-k"})).status_code == 200
+        assert sent and "secret-k" not in str(sent)
+
+
+async def test_the_hubs_draft_handover_is_of_its_own_work() -> None:
+    async with pair() as p:
+        await p.alert()
+        await p.copied()
+        assert p.hub.work_for("adam")
+        draft = await p.hub.handovers.draft("adam")
+        assert draft["cases"] == draft["tasks"] == draft["queued"] == []
+
+
+EXPIRED = {"name": "expired", "match": "control.*.command.expired", "title": "A command expired"}
+WAITS = {"name": "approve", "match": "control.*.command.requested", "to": "ops", "about": "command", "title": "Approve it"}
+
+
+async def test_the_hub_pages_whoever_has_the_step_when_a_command_for_a_sites_case_expires() -> None:
+    paging = PAGING | {"escalation": {"ops": [{"to": "ops"}], "eng": [{"to": "eng"}]}}
+    async with pair(hub={"paging": paging | {"events": [EXPIRED]}}) as p:
+        await p.alert()
+        [case] = p.site.cases()
+        await p.site.accept(case.id, "adam")
+        await p.copied()
+        env = Envelope(source=Source(service="helm", site="lake"), kind="control.command.expired",
+                       correlation=case.correlation, data={"id": "cmd-1"})  # fmt: skip
+        await p.wires[0].deliver(env)
+        await p.hub.outbox.flush()
+        [page] = [e for e in pages(p.hub) if e.kind == "work.page.requested"]
+        assert page.data["role"] == "eng"
+
+
+async def test_the_hub_leaves_what_a_site_says_to_the_site() -> None:
+    """Page rules and every trigger: the site has its own."""
+    async with pair(paging=PAGING | {"events": [WAITS]}) as p:
+        env = Envelope(source=Source(service="helm", site="hewie"), kind="control.command.requested", data={"id": "cmd-1"})
+        for bus in p.wires:
+            await bus.deliver(env)
+        for svc in (p.hub, p.site):
+            await svc.outbox.flush()
+        assert pages(p.site) and not pages(p.hub)
 
 
 def test_the_console_says_whose_case_it_is() -> None:
@@ -343,5 +521,3 @@ async def test_across_a_real_link_that_drops(tmp_path: Path) -> None:
         finally:
             await hub.stop()
             await site.stop()
-
-
