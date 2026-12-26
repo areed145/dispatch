@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
+from relay import Envelope, Source
 
+from dispatch.bus import MemoryBus
+from dispatch.config import Config
+from dispatch.db import Database
 from dispatch.errors import WorkError
+from dispatch.processes import StepsProcess
 from dispatch.service import DispatchService
+from dispatch.triggers import RuleTrigger
 
 from .test_changes import walk
 from .test_recipients import ALARMS, NODE, deliver, node, rule, went_off
@@ -91,3 +99,31 @@ async def test_a_screen_can_tell_which_alarms_start_it() -> None:
     assert [t["alarms"] for t in svc.process("alarm")["started_by"]] == [None]
     own = {"kitchen-cold": {"process": "cold", "to": "on-call", "person": None}}
     assert [t["alarms"] for t in svc.triggers_for()] == [own] and svc.standing_rule("trigger:sigint-alarms").alarms == own
+
+
+async def test_the_lake_has_steps_for_each_alarm_that_a_person_can_follow() -> None:
+    lake = yaml.safe_load((Path(__file__).parents[1] / "deploy" / "dispatch.lake.yaml").read_text())
+    svc = DispatchService(
+        Config.model_validate(lake | {"store": "memory", "relay": {}, "nats": {}}),
+        Database("memory"),
+        MemoryBus("dispatch", "lake"),
+    )
+    await svc.connect()
+    [alarms] = [t for t in svc.triggers if isinstance(t, RuleTrigger) and t.name == "sigint-alarms"]
+    assert set(alarms.cfg.processes) == {
+        "kitchen-cold", "wall-power-out", "power-out", "door-left-open", "sensor-silent",
+    }
+    for record in alarms.cfg.processes:
+        await deliver(svc, went_off(record, record=record))
+        case = case_of(svc, record)
+        assert case.process == record and [t.queue for t in svc.work_for("adam") if t.case_id == case.id] == ["on-call"]
+    quiet = Envelope(source=Source(service="relay", site="lake"), kind="relay.site.quiet", data={"site": "hewie"})
+    await deliver(svc, quiet)
+    names = {c.process for c in svc.cases()}
+    assert names == {*alarms.cfg.processes, "house-quiet"}
+    for name in names:
+        process = svc.processes.get(name)
+        assert isinstance(process, StepsProcess) and process.close_on == ["cleared"] and process.description
+        assert process.steps[-1].name == "watch", "the case closes after its last step, so that waits for the alarm to clear"
+        found, _ = svc._judged_change(name, process.steps)
+        assert not found and all(len(s.title) <= 200 for s in process.steps)

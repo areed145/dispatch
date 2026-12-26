@@ -23,6 +23,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The lake's six common alarms open cases with steps of their own (#87): a cold kitchen, wall power out, the UPS on battery, a door left
+  open, a silent kitchen sensor and a house that went quiet. A change that a person made to the steps of `alarm` on a screen
+  doesn't reach them.
 - The lake's file opens a case, and pages whoever is on call, when a piece of Ops OS stops: the trigger `stopped-pieces` hears
   Relay's `relay.*.piece.stopped` and `.back` (areed145/relay#37). It needs a build with a Relay client that knows those kinds:
   an older one refuses them. Relay pages by itself when Dispatch is what stopped.
