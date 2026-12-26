@@ -313,6 +313,25 @@ async def test_a_step_nobody_was_paged_for_rings_its_role_until_someone_takes_it
     assert [p["to"] for p in rung(s, n)] == [["sue"]]
 
 
+async def test_a_released_step_that_waits_where_nobody_looks_rings_whoever_is_on_call() -> None:
+    s, step = await _accepted()
+    await s.release(step, "kate")  # it has no role, so it waits in `default`, which nobody holds
+    n = len(pages(s))
+    await deliver(s, alert(*GAS_ALARM, **GAS))
+    assert [p["to"] for p in rung(s, n)] == [["adam"], ["adam"], ["sue"]]
+
+
+async def test_no_page_rule_or_bad_row_keeps_the_others_from_going() -> None:
+    rule = {"name": "raised", "match": "control.*.command.requested", "ref": "data.command_id", "to": "owner", "title": "Approve"}
+    s = await _svc({"events": [rule]})
+    asked = Envelope(source=HELM, kind="control.command.requested", data={"command_id": "c-1"})
+    await deliver(s, asked)
+    assert [p["to"] for p in pages(s)] == [["sue"]]
+    s.db.execute("UPDATE dispatch_pages SET id = 'raised_x', state = 'waiting', next_at = ?", (now().isoformat(),))
+    await deliver(s, alert("opened", "a-9", "ent_9", priority="high"))
+    assert pages(s)[-1]["title"] == "Alarm a-9"
+
+
 async def test_with_an_agent_at_work_it_rings_whoever_accepted_or_else_climbs_the_first_role() -> None:
     steps = looks({"name": "look", "role": "on-call"}, {"name": "brief", "agent": "seer"}, {"name": "fix"})
     s = await _svc(**steps)

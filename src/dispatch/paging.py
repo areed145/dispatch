@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS dispatch_rings (
 # A page's states: waiting to go out, sent and unanswered, clearing (its alarm cleared; the note is still to go), then
 # how it ended.
 OPEN_STATES = "('waiting', 'sent')"
-RAISED = "raised:"  # starts the ref of a page about a knock-on more urgent than its case
+RAISED = "raised_"  # starts the id of a page about a knock-on more urgent than its case, which no rule can name
 
 TEMPLATES: dict[str, dict[str, str]] = {
     "new": {"title": "{title}", "message": "{urgency}{situation}. Tap to respond."},
@@ -292,6 +292,7 @@ class Paging:
         priority: Priority = Priority.NORMAL,
         cause: str | None = None,
         published: datetime | None = None,
+        prefix: str = "page_",
     ) -> None:
         t = now()
         first = parse_duration(self.levels(queue)[0].after) if queue else timedelta(0)
@@ -301,7 +302,7 @@ class Paging:
             "INSERT INTO dispatch_pages (id, ref, case_id, task_id, reason, queue, person, about, title, message, data, "
             "cause, priority, state, next_at, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)",
             (
-                f"page_{new_id()}",
+                f"{prefix}{new_id()}",
                 ref,
                 case.id if case else None,
                 task.id if task else None,
@@ -362,20 +363,22 @@ class Paging:
         A case can only be raised a few times, so a flood of knock-ons still rings once."""
         source = start.get("source") or {}
         self._add(
-            f"{RAISED}{case.id}:{alert}",
+            f"raised:{case.id}:{alert}",
             "event",
             case=case,
             title=start["title"],
             message=f"{priority.value.capitalize()} priority. At {source.get('site') or case.site}. "
             f"It joined an open case: {case.title}.",
-            data={"alert": alert, "queue": start.get("to") or start.get("queue")},
+            data={"alert": alert, "queues": [start.get("to"), start.get("queue")]},
             priority=priority,
             published=parse_time(source.get("sent")),
+            prefix=RAISED,
         )
 
-    def _on_it(self, r: dict[str, Any]) -> tuple[list[str], str | None]:
+    def _on_it(self, r: dict[str, Any], at: datetime) -> tuple[list[str], str | None]:
         """Who a raised page goes to: whoever has the case's step, else everyone paged about it and not answered yet, else
-        the role it waits for, which then climbs its levels like any other."""
+        the first role that someone holds now, which then climbs its levels like any other: the one the step waits for,
+        where the alarm would have gone by itself, then those of the process."""
         case = self.svc.case(r["case_id"])
         task = self.svc.open_step(case)
         if task and task.assignee:
@@ -390,13 +393,19 @@ class Paging:
             return people, None
         known = case.process in self.svc.processes  # a setup may have taken it away since
         steps = self.svc.processes.get(case.process).describe().get("steps") or [] if known else []
-        role = next((x["role"] for x in steps if isinstance(x, dict) and x.get("role")), None)
-        queue = (task.queue if task else None) or loads(r["data"]).get("queue") or role or self.svc.cfg.default_queue
-        return [], queue
+        roles = [
+            task.queue if task else None,
+            *loads(r["data"])["queues"],
+            *(x.get(k) for k in ("role", "escalate_to") for x in steps if isinstance(x, dict)),
+            self.svc.cfg.default_queue,
+        ]
+        named = [q for q in dict.fromkeys(roles) if q and not q.startswith("agent:")]
+        held = (q for q in named if any(self.svc.on_call(x.to, at).people for x in self.levels(q)))
+        return [], next(held, named[0])
 
     def _over(self, r: dict[str, Any]) -> bool:
         """Whether a raised page has nothing left to say: its alarm cleared, or its case is closed."""
-        if not r["ref"].startswith(RAISED):
+        if not r["id"].startswith(RAISED):
             return False
         case = self.svc.case(r["case_id"])
         alerts = case.data.get("_alerts") or {}
@@ -408,7 +417,7 @@ class Paging:
         if ActorKind.of(by) is ActorKind.PERSON:
             self.db.execute(
                 "UPDATE dispatch_pages SET state = 'answered', by = ?, settled = ?, next_at = NULL "
-                "WHERE case_id = ? AND state = 'sent' AND ref LIKE ?",
+                "WHERE case_id = ? AND state = 'sent' AND id LIKE ?",
                 (by, iso(now()), case_id, f"{RAISED}%"),
             )
 
@@ -443,7 +452,7 @@ class Paging:
         note instead, or nothing when the policy is ``drop`` and the page never left. A page about other cases too
         is brought up to date rather than replaced by a note."""
         rows = self.db.query(  # an event's page to a role, such as a command to approve, outlives the case
-            f"SELECT * FROM dispatch_pages WHERE case_id = ? AND (task_id IS NOT NULL OR ref LIKE ?) "
+            f"SELECT * FROM dispatch_pages WHERE case_id = ? AND (task_id IS NOT NULL OR id LIKE ?) "
             f"AND state IN {OPEN_STATES}",
             (case.id, f"{RAISED}%"),
         )
@@ -573,10 +582,14 @@ class Paging:
         steps: list[Callable[[], int]] = []
         groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
         for r in rows:
-            if self._over(r):
+            try:
+                over, to = self._over(r), self._recipients(r, at)
+            except Exception:  # one that can't be worked out never keeps the others from going
+                log.exception("can't tell who page %s goes to", r["ref"])
+                continue
+            if over:
                 steps.append(partial(self._drop, r))
                 continue
-            to = self._recipients(r, at)
             if to is None:
                 steps.append(partial(self._unrouted, r))
                 continue
@@ -614,8 +627,8 @@ class Paging:
             return loads(r["paged"]), None, 0
         if r["person"]:
             return [r["person"]], None, 0
-        if r["ref"].startswith(RAISED) and not r["queue"]:
-            people, r["queue"] = self._on_it(r)
+        if r["id"].startswith(RAISED) and not r["queue"]:
+            people, r["queue"] = self._on_it(r, at)
             if people:
                 return people, None, 0
         if r["queue"]:
