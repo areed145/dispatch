@@ -120,7 +120,7 @@ async def test_a_queue_belongs_to_whoever_is_on_call() -> None:
     with pytest.raises(WorkError, match="a person's"):
         await s.override("ops", "kate", "agent:seer", ends=now() + timedelta(hours=1))
     s.db.execute(
-        "INSERT INTO dispatch_overrides VALUES ('o', 'ops', 'kate', ?, ?, 'adam')",
+        "INSERT INTO dispatch_overrides (id, role, person, starts, ends, by) VALUES ('o', 'ops', 'kate', ?, ?, 'adam')",
         ((now() - timedelta(hours=9)).isoformat(), (now() - timedelta(hours=3)).isoformat()),
     )
     assert s.on_call("ops", now() - timedelta(hours=5)).people == ["kate"]  # who was on, not who the rota says

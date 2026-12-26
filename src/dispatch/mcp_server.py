@@ -119,7 +119,7 @@ def build_server(svc: DispatchService) -> Any:
     def list_decisions(entity: str | None = None, process: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
         """What people decided on past cases, newest first: what, why, on what evidence, by whom, and the playbook step it came
         under. entity is a Lattice id."""
-        return [d.model_dump(mode="json") for d in svc.decisions.find(entity=entity, process=process, limit=limit)]
+        return [d.model_dump(mode="json") for d in svc.find_decisions(entity=entity, process=process, limit=limit)]
 
     @mcp.tool
     async def hand_off_task(

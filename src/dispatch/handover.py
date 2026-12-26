@@ -298,7 +298,7 @@ class Handovers:
         commands, problems = await self._commands(person)
         with self.db.transaction():
             h = self._scoped(person, None, commands, problems)
-            waiting = [t for t in self.svc.work_for(person) if t.assignee is None]
+            waiting = [t for t in self.svc.work_for(person, copies=False) if t.assignee is None]
             queued = [self._item(t).model_dump(mode="json") | {"queue": t.queue} for t in waiting]
             to = self._next(person)
         h.note.summary = self._summary(h)

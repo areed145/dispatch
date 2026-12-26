@@ -48,3 +48,13 @@ against that file, which ships with it, before sending.
 
 An event refused by that check is parked so the rest keep moving. `GET /api/info` counts it as `refused_events`,
 `/healthz` says `"ok": false`, and Dispatch tries it again at the next start; a page rings again only if nobody has answered it since.
+
+## Requests between sites
+
+A hub asks a site's Dispatch two things over Relay's request and reply. They are never stored. See [Several
+sites](../explanation/sites.md).
+
+| Kind | Asks |
+|---|---|
+| `work.copy.read` | For the cases that changed since the version the hub has. It carries who the hub put on call |
+| `work.answer.pass` | To do what someone at the hub asked for on one of the site's cases |

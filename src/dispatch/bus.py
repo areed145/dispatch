@@ -18,16 +18,20 @@ from contextvars import ContextVar
 from importlib.resources import as_file, files
 from typing import Any, Protocol
 
+from nats.errors import Error as NatsError
 from nats.js.errors import NotFoundError
 from relay import Envelope, Kind, Registry, Relay, Source, SubjectError, ValidationFailed, matches, new_id
+from relay.client import RelayError, RemoteError
 
 from .db import Database, dumps, iso, loads, now
+from .errors import Unreachable
 
 log = logging.getLogger("dispatch.bus")
 
 DROPPED = "dropped: "  # starts the error of a refused event that isn't sent again as it was
 
 Handler = Callable[[Envelope], Awaitable[None]]
+Answer = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 # The message being handled, while a handler runs: the cause of the first event it writes (Relay's causation rule).
 _CAUSE: ContextVar[str | None] = ContextVar("dispatch_cause", default=None)
@@ -95,6 +99,14 @@ class Bus(Protocol):
         """Stop a consumer for good: one of the same name later starts with what is new then."""
         ...
 
+    async def ask(self, kind: str, site: str, data: dict[str, Any], timeout: float) -> dict[str, Any]:
+        """Ask the Dispatch at another site, and wait for its answer. :class:`Unreachable` when none comes."""
+        ...
+
+    async def answer(self, kind: str, handler: Answer) -> None:
+        """Answer what other sites ask of this one."""
+        ...
+
     @property
     def connected(self) -> bool: ...
 
@@ -107,6 +119,8 @@ class MemoryBus:
         self.site = site
         self.published: list[Envelope] = []
         self._consumers: dict[str, tuple[str, Handler]] = {}
+        self._answers: dict[str, Answer] = {}
+        self.links: dict[str, MemoryBus] = {}  # the other sites that can be reached now
 
     async def start(self) -> None:
         return None
@@ -147,6 +161,15 @@ class MemoryBus:
 
     async def forget(self, durable: str) -> None:
         self._consumers.pop(durable, None)
+
+    async def ask(self, kind: str, site: str, data: dict[str, Any], timeout: float) -> dict[str, Any]:
+        other = self.links.get(site)
+        if other is None or kind not in other._answers:
+            raise Unreachable(site)
+        return dict(loads(dumps(await other._answers[kind](loads(dumps(data))))))
+
+    async def answer(self, kind: str, handler: Answer) -> None:
+        self._answers[kind] = handler
 
     @property
     def durables(self) -> list[str]:
@@ -205,6 +228,24 @@ class RelayBus:
         for stream in await self.relay.js.streams_info():
             with contextlib.suppress(NotFoundError):
                 await self.relay.js.delete_consumer(stream.config.name, durable)
+
+    async def ask(self, kind: str, site: str, data: dict[str, Any], timeout: float) -> dict[str, Any]:
+        if not self.connected:  # else NATS keeps it, and sends it when it is back
+            raise Unreachable(site)
+        try:
+            return dict((await self.relay.request(kind, data, site=site, timeout=timeout)).data)
+        except RemoteError as e:
+            raise RuntimeError(f"{site} failed to answer: {e}") from e
+        except RelayError as e:  # nobody there answers this
+            raise Unreachable(site) from e
+        except (NatsError, TimeoutError) as e:
+            raise Unreachable(site, unsure=True) from e
+
+    async def answer(self, kind: str, handler: Answer) -> None:
+        async def on(env: Envelope) -> dict[str, Any]:
+            return await handler(env.data)
+
+        await self.relay.serve(kind, on)
 
     async def _stop(self, durable: str) -> None:
         task = self._consumers.pop(durable, None)

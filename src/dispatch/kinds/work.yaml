@@ -132,3 +132,11 @@ kinds:
     description: A person said what was decided on a case, why, and on what evidence
     versions:
       1: {type: object, required: [decision_id, case_id, title, process, decided, why, options, evidence, by], properties: {decision_id: {type: string}, case_id: {type: string}, title: {type: string, description: "The case's title"}, process: {type: string}, task_id: {type: string}, decided: {type: string}, why: {type: string}, options: {type: array, items: {type: string}, description: "What there was to choose from"}, evidence: {type: array, items: {type: object, required: [kind, source, text], properties: {kind: {type: string}, source: {type: string, description: "The piece that has the record"}, ref: {type: string, description: "The record's id there"}, text: {type: string}}}}, rule: {type: object, required: [process, step, title, followed], description: "The playbook step that offered the options, and whether one of them was chosen", properties: {process: {type: string}, step: {type: string}, title: {type: string}, followed: {type: boolean}}}, by: {type: string}}}
+  - kind: work.copy.read
+    description: A request, never stored. A hub asks a site's Dispatch for the cases that changed since the version it has, and says who it put on call
+    versions:
+      1: {type: object, required: [since, overrides], properties: {store: {type: [string, "null"]}, since: {type: integer}, overrides: {type: array, items: {type: object}}}}
+  - kind: work.answer.pass
+    description: A request, never stored. A hub passes what someone asked for on a site's case to that site's Dispatch
+    versions:
+      1: {type: object, required: [method, path, body, who, at], properties: {method: {enum: [POST, PATCH]}, path: {type: string}, body: {type: string}, who: {type: object}, at: {type: string}}}
