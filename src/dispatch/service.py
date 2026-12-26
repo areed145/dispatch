@@ -1869,12 +1869,18 @@ class DispatchService:
         command = str(data.get("command_id") or env.id)
         with caused_by(env.id), self.db.transaction():
             r = env.correlation and self.db.one(
-                "SELECT * FROM dispatch_cases WHERE correlation = ? AND state != 'cancelled' ORDER BY opened DESC LIMIT 1",
+                "SELECT * FROM dispatch_cases WHERE correlation = ? ORDER BY state = 'cancelled', opened DESC LIMIT 1",
                 (env.correlation,),
             )
             if not r:
                 return
             case = _case(r)
+            for _ in range(16):  # a case merged into another handed its command over too
+                if not (into := case.data.get(MERGED_INTO)):
+                    break
+                case = self.case(into)
+            if case.state is CaseState.CANCELLED:
+                return
             had = case.data.get(UNCONFIRMED) or []
             if any(c["id"] == command for c in had):
                 return

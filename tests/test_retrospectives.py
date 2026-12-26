@@ -143,7 +143,17 @@ async def test_a_command_not_seen_to_work_makes_a_case_big_also_once_it_is_over(
     assert done.retrospective_owed_by == "adam" and done.retrospective_because == ["a command wasn't seen to work"]
     facts = [f["text"] for f in svc.case_detail(case)["facts"]]
     assert facts.count("A command wasn't seen to work: climate.set_temperature") == 1
+    assert facts[-1].startswith("A command wasn't seen" if late else "It was over"), "in order"
     await say(svc, "control.command.unconfirmed", "helm", "somebody-else", command_id="cmd_2")
+
+
+async def test_a_command_from_a_merged_case_counts_for_the_one_it_joined(svc: DispatchService) -> None:
+    kept, gone = await alert(svc, "a-1", "low"), await alert(svc, "b-1", "low")
+    await svc.merge(gone, kept, "adam")
+    await say(svc, "control.command.unconfirmed", "helm", svc.case(gone).correlation, command_id="cmd_1")
+    await svc.accept(kept, "adam")
+    await over(svc, kept, "10m")
+    assert svc.case(kept).retrospective_owed_by == "adam" and svc.case(gone).retrospective_owed_by is None
 
 
 async def test_what_happened_is_written_already_and_the_person_adds_the_lesson(svc: DispatchService) -> None:

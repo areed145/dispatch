@@ -257,6 +257,8 @@ def facts(
     out += [Fact(at=parse_time(c.get("at")), text=f"A command wasn't seen to work: {c.get('action') or c.get('id')}")
             for c in unconfirmed]  # fmt: skip
     out.sort(key=lambda f: f.at or case.opened)
+    after = [f for f in out if case.closed and f.at and f.at > case.closed]
+    out = out[: len(out) - len(after)]
     if case.triage and case.accepted is None:
         out.append(Fact(text="Nobody accepted it"))
     out += [Fact(text=f"This step ran late: {title}") for title in late]
@@ -264,4 +266,4 @@ def facts(
         how = f": {case.outcome}" if case.outcome else ""
         ended = "It was over" if case.state is CaseState.CLOSED else "It was cancelled"
         out.append(Fact(at=case.closed, text=f"{ended} after {span(case.closed - case.opened)}{how}"))
-    return out
+    return out + after

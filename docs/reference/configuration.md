@@ -122,7 +122,9 @@ retrospectives:
 ```
 
 A person can change it on a screen or with `PUT /api/retrospective-rule`, without a restart. That is kept in the store and wins over the
-file until it is taken back. With `unconfirmed`, Dispatch reads `control.*.command.unconfirmed` from Relay.
+file until it is taken back. With `unconfirmed`, Dispatch reads `control.*.command.unconfirmed` from Relay. It counts
+for a case only when the command was requested with the case's `correlation`, which a request made from Conn doesn't carry yet
+([conn#127](https://github.com/areed145/conn/issues/127)).
 
 ## Handover
 
