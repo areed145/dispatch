@@ -36,7 +36,7 @@ resolves it to whoever holds the role when the page goes out (:mod:`dispatch.onc
 
 One page row is one thing somebody has to answer: a task waiting in a queue, a task that ran late, or an event. It
 climbs its levels until someone answers (claims, completes or triages it), and one case has one page: a knock-on that
-joins it quietly updates the page its root sent.
+joins it quietly updates the page its root sent. One that is more urgent than the case rings.
 """
 
 from __future__ import annotations
@@ -354,6 +354,32 @@ class Paging:
             "AND reason != 'event'",
             (iso(now() + self.batch), case.id),
         )
+
+    def raised(self, case: Case, alert: str, priority: Priority, start: dict[str, Any]) -> None:
+        """A knock-on more urgent than the case it joined rings whoever has the case, or whoever was paged about it while
+        nobody does (relay#340). It is a page of its own, named for the alarm: the root's is answered, or was heard as less
+        urgent. A case can only be raised a few times, so a flood of knock-ons still rings once."""
+        task = self.svc.open_step(case)
+        person = (task.assignee if task else None) or case.data.get("assignee")
+        unanswered = self.db.query(
+            "SELECT paged FROM dispatch_pages WHERE case_id = ? AND state = 'sent' AND reason != 'event' ORDER BY created, id",
+            (case.id,),
+        )
+        people = [person] if person else list(dict.fromkeys(p for r in unanswered for p in loads(r["paged"])))
+        source = start.get("source") or {}
+        for p in people:
+            self._add(
+                f"raised:{case.id}:{alert}:{p}",
+                "event",
+                case=case,
+                task=task,
+                person=p,
+                title=start["title"],
+                message=f"{priority.value.capitalize()} priority. At {source.get('site') or case.site}. "
+                f"It joined {'a case you have' if person else 'an open case'}: {case.title}.",
+                priority=priority,
+                published=parse_time(source.get("sent")),
+            )
 
     def tell(
         self,

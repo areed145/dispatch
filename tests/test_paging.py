@@ -234,6 +234,54 @@ async def test_knock_ons_update_the_roots_page_without_a_sound() -> None:
     assert update["tag"] == first["tag"] and "with 24 knock-on alarms" in update["message"]
 
 
+def rung(s: DispatchService, since: int) -> list[dict[str, Any]]:
+    """What made a sound after the first ``since`` pages, once every level has had its time."""
+    for minutes in (1, 10, 40):
+        s.page(after(minutes=minutes))
+    return [p for p in pages(s)[since:] if p["event"] == "requested" and not p["quiet"] and p["reason"] == "event"]
+
+
+GAS: dict[str, Any] = {"root_entity": "ent_ROOT", "priority": "urgent", "summary": "Gas at GL-12"}
+
+
+async def test_a_more_urgent_knock_on_rings_whoever_accepted_the_case() -> None:
+    s = await _svc()
+    await deliver(s, alert("opened", "a-0", "ent_ROOT", priority="high"))
+    [case] = s.cases()
+    await s.accept(case.id, "kate")
+    n = len(pages(s))
+    await deliver(s, alert("opened", "a-1", "ent_1", root_entity="ent_ROOT", priority="high"))
+    await deliver(s, alert("opened", "a-2", "ent_2", **GAS))
+    await deliver(s, alert("opened", "a-2", "ent_2", **GAS))  # delivered twice
+    await deliver(s, alert("opened", "a-3", "ent_3", root_entity="ent_ROOT", priority="urgent"))  # as urgent as the case is now
+    [p] = rung(s, n)
+    assert p["to"] == ["kate"] and p["title"] == "Gas at GL-12" and p["case_id"] == case.id and p["priority"] == "urgent"
+    assert p["message"] == "Urgent priority. At hewie. It joined a case you have: Alarm a-0."
+    assert len(s.cases()) == 1
+
+
+async def test_a_more_urgent_knock_on_rings_who_was_paged_while_nobody_has_the_case() -> None:
+    s = await _svc()
+    await deliver(s, alert("opened", "a-0", "ent_ROOT"))
+    await deliver(s, alert("opened", "a-1", "ent_1", **GAS))
+    [p] = rung(s, 1)
+    assert p["to"] == ["adam"] and "It joined an open case: Alarm a-0" in p["message"]
+
+
+async def test_an_alarm_kept_apart_has_its_own_case_and_page() -> None:
+    s = await _svc(triggers=[RULE | {"apart": ["gas-high"]}])
+    await deliver(s, alert("opened", "a-0", "ent_ROOT", priority="urgent"))
+    await s.accept(s.cases()[0].id, "kate")
+    await deliver(
+        s, alert("opened", "a-1", "ent_1", record="gas-high", **GAS), alert("opened", "a-2", "ent_2", record="x", **GAS)
+    )
+    assert sorted((c.title, c.occurrences) for c in s.cases()) == [("Alarm a-0", 2), ("Gas at GL-12", 1)]
+    s.page(after(seconds=31))
+    assert pages(s)[-1]["title"] == "Gas at GL-12" and pages(s)[-1]["to"] == ["adam"]
+    await deliver(s, alert("closed", "a-1", "ent_1"))
+    assert [c.title for c in s.cases(state=CaseState.OPEN)] == ["Alarm a-0"]
+
+
 async def test_an_alarm_that_cleared_before_its_page_went_out_is_a_quiet_note() -> None:
     s = await _svc()
     await deliver(s, alert("closed", "a-1"), alert("opened", "a-1"))  # after a backlog: over before it was heard of
