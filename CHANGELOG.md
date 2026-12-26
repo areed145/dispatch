@@ -5,6 +5,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Fixed
+
+- An alarm more urgent than the open case it joins rings whoever has the case's step, else whoever was paged for it, else a role
+  of the case that someone holds. It only raised the case, so once somebody had accepted it nobody heard (areed145/relay#340).
+
 ### Changed
 
 - The project pages say what is built and what is on at the lake house (areed145/relay#290).
@@ -24,6 +29,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `apart` on a trigger with `group_by`: alarms that always open a case of their own, such as gas, whatever is failing upstream
+  (areed145/relay#340).
 - A site can have a Dispatch of its own that works its cases with or without the hub (areed145/relay#351). The hub lists it under
   `sites`, opens no cases and pages nobody for it, keeps a copy of each of its cases (`copied`), and passes answers on. While the site
   can't be reached the hub refuses them. The site names its `hub`, takes the on-call overrides made there for the roles it lists, and passes over an
