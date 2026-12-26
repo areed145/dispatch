@@ -33,7 +33,7 @@ STATE = {
     "accepted": GOOD, "done": GOOD, "moved": GOOD, "cleared": GOOD,
     "urgent": BAD, "refused": BAD, "late": BAD,
     "high": WARN, "pending": WARN, "to triage": WARN, "nobody": BAD, "offered": WARN, "declined": WARN, "override": WARN,
-    "undecided": WARN,
+    "undecided": WARN, "look back": WARN,
     "claimed": ACCENT,
 }  # fmt: skip
 NARROW = 70  # columns: below this the tables drop what the detail below them repeats
@@ -301,6 +301,8 @@ def case_view(c: Row) -> RenderableType:
         out.append(grid(*steps))
     if c.get("decisions") or c.get("decision_owed_by"):
         out += [Text(""), heading("Decided"), *decided(c)]
+    if c.get("retrospective") or c.get("retrospective_owed_by"):
+        out += [Text(""), heading("Retrospective"), *looked_back(c)]
     if c.get("alerts"):
         out += [Text(""), heading(f"Alerts ({len(c['alerts'])})")]
         out.append(grid(*((str(a.get("state")), Text.assemble((str(a.get("title") or a.get("id")), INK),
@@ -341,6 +343,19 @@ def decided(c: Row) -> list[RenderableType]:
         out.append(grid(*facts))
     if c.get("decision_owed_by"):
         out.append(Text(f"It closed before {c['decision_owed_by']} said what they decided", style=WARN))
+    return out
+
+
+def looked_back(c: Row) -> list[RenderableType]:
+    """What a person learned from a case, and who is still asked to say."""
+    out: list[RenderableType] = []
+    if r := c.get("retrospective"):
+        out.append(Text.assemble((str(r["lesson"]), f"bold {INK}"), (f"  {r['by']}, {clock(r['at'])}", DIM)))
+        facts = [("why", str(r["why"]))] if r.get("why") else []
+        out.append(grid(*facts, *(("to do", f["title"]) for f in r.get("follow_ups") or [])))
+    if who := c.get("retrospective_owed_by"):
+        because = ", and ".join(c.get("retrospective_because") or [])
+        out.append(Text(f"{who} is asked to look back on it: {because}", style=WARN))
     return out
 
 
@@ -423,6 +438,8 @@ def attention(info: Row, rows: dict[str, list[Row]]) -> list[tuple[str, Text]]:
     if n := info.get("owed"):
         says = many(n, "case closed before you said what you decided", "cases closed before you said what you decided")
         out.append(("cases", Text(says, style=WARN)))
+    if n := info.get("look_back"):
+        out.append(("cases", Text(many(n, "big case to look back on", "big cases to look back on"), style=WARN)))
     if n := len(rows["work"]):
         out.append(("work", Text(many(n, "task for you", "tasks for you"), style=WARN)))
     return out

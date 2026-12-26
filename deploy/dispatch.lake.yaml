@@ -67,6 +67,14 @@ paging:
       title: "A sensor went quiet at {site}"
       message: "{data[summary]}"
 
+# Which cases are big enough to look back on once they are over: whoever worked it is asked what they learned, without a page.
+# Any one of these. A person can change it in Conn.
+retrospectives:
+  priority: high                    # the major alarms, such as a cold kitchen or a power cut ...
+  lasted: 1h                        # ... unless it was over quickly
+  alerts: 3
+  unconfirmed: true
+
 processes:
   # Release 1: an alarm is triaged by whoever is on call (paged through the notify bridge), then responded to by
   # whoever accepted it, and closes when Sigint clears the alarm.

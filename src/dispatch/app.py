@@ -30,6 +30,7 @@ from .handover import HandoverState, Note, Scope
 from .models import CaseState, Priority, Triage
 from .node import make_bus, mount_basics
 from .recipients import RecipientRule
+from .retrospectives import RetrospectiveRule, RetrospectiveWritten
 from .rules import RuleChange
 from .service import DispatchService
 from .setups import Setup
@@ -85,6 +86,15 @@ class CompleteIn(BaseModel):
 
 class DecisionIn(DecisionMade):
     by: str | None = Named
+
+
+class RetrospectiveIn(RetrospectiveWritten):
+    by: str | None = Named
+
+
+class SkipIn(BaseModel):
+    by: str | None = Named
+    reason: str = Field("", max_length=1000)
 
 
 class MessageIn(BaseModel):
@@ -390,13 +400,22 @@ def create_app(
         entity: str | None = None,
         triage: Triage | None = None,
         decision_owed_by: str | None = None,
+        retrospective_owed_by: str | None = None,
         site: str | None = None,
         limit: int = Query(100, ge=1, le=1000),
     ) -> list[dict[str, Any]]:
-        """Newest first. ``decision_owed_by`` keeps those that closed by themselves before that person said what they decided.
-        ``copied`` is set on a case that another site's Dispatch works: which site, whether it answers, and when it last did."""
+        """Newest first. ``decision_owed_by`` keeps those that closed by themselves before that person said what they decided,
+        and ``retrospective_owed_by`` the big ones that person hasn't looked back on. ``copied`` is set on a case that another
+        site's Dispatch works: which site, whether it answers, and when it last did."""
         rows = svc.cases(
-            state=state, process=process, entity=entity, limit=limit, triage=triage, decision_owed_by=decision_owed_by, site=site
+            state=state,
+            process=process,
+            entity=entity,
+            limit=limit,
+            triage=triage,
+            decision_owed_by=decision_owed_by,
+            retrospective_owed_by=retrospective_owed_by,
+            site=site,
         )
         return [c.model_dump(mode="json") for c in rows]
 
@@ -430,6 +449,49 @@ def create_app(
         """Newest first. ``entity`` keeps those on cases about it, or that hold an alert about it."""
         rows = svc.find_decisions(entity=entity, case_id=case_id, process=process, limit=limit)
         return [d.model_dump(mode="json") for d in rows]
+
+    @app.post("/cases/{case_id}/retrospective", status_code=201, summary="Look back on a case that has ended")
+    async def look_back(who: Worker, case_id: str, body: RetrospectiveIn) -> dict[str, Any]:
+        """Why it happened and the lesson, beside what Dispatch knows of it. Each follow-up opens a case for who wrote it.
+        409 while the case is open, and when an agent asks."""
+        by, said = who.named(body.by, "by"), RetrospectiveWritten.model_validate(body.model_dump(exclude={"by"}))
+        return await call(lambda: svc.look_back(case_id, by, said))
+
+    @app.post("/cases/{case_id}/retrospective/skip", summary="Say that a big case has nothing to teach")
+    async def skip_retrospective(who: Worker, case_id: str, body: SkipIn) -> dict[str, Any]:
+        return await call(lambda: svc.skip_retrospective(case_id, who.named(body.by, "by"), body.reason))
+
+    @app.get("/retrospectives", summary="What was learned from past cases")
+    async def retrospectives(
+        who: Reader,
+        entity: str | None = None,
+        case_id: str | None = None,
+        process: str | None = None,
+        limit: int = Query(100, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        """The newest of each case, newest first. ``entity`` keeps those on cases about it, or that hold an alert about it."""
+        rows = svc.find_retrospectives(entity=entity, case_id=case_id, process=process, limit=limit)
+        return [r.model_dump(mode="json") for r in rows]
+
+    @app.get("/api/retrospective-rule", summary="Which cases are big enough to look back on")
+    async def retrospective_rule(who: Reader) -> dict[str, Any]:
+        """The rule in use, what the config file says, and the ``version`` to send back with a change."""
+        return svc.retrospective_rule().model_dump(mode="json")
+
+    @app.put("/api/retrospective-rule", summary="Say which cases are big enough to look back on")
+    async def set_retrospective_rule(
+        who: Installer, body: RetrospectiveRule, version: int, by: str | None = None, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """For the cases that end from now on, in place of the config file's. ``{}`` asks about none. 409 when someone changed it
+        since."""
+        named = who.named(by, "by", "api")
+        seen = await call(lambda: svc.set_retrospective_rule(body, named, version=version, dry_run=dry_run))
+        return seen.model_dump(mode="json")
+
+    @app.delete("/api/retrospective-rule", summary="Go by the config file again")
+    async def restore_retrospective_rule(who: Installer, version: int, by: str | None = None) -> dict[str, Any]:
+        named = who.named(by, "by", "api")
+        return (await call(lambda: svc.set_retrospective_rule(None, named, version=version))).model_dump(mode="json")
 
     @app.post("/cases/{case_id}/accept")
     async def accept(who: Worker, case_id: str, body: Who) -> dict[str, Any]:

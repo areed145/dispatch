@@ -25,7 +25,7 @@ has whole cases, and the hub replaces its copy. After a link drop the first answ
 once, however often it changed. A hub that lost its store, or a site that did, starts from nothing again.
 
 A copy has `copied`: which `site` works the case, whether it is `reachable`, and when it was last `heard`. `GET /cases`,
-`/work`, `/queues` and `/decisions` include the copies. What waits on someone at a site goes by the roles that the site says
+`/work`, `/queues`, `/decisions` and `/retrospectives` include the copies. What waits on someone at a site goes by the roles that the site says
 they hold there. A very large case comes without its history, and then without its pages and alerts.
 
 ## Answering at the hub
@@ -66,5 +66,9 @@ ask, so its accounts are the guard.
 - **A handover at the hub covers the hub's own cases.** Hand over a site's cases at the site.
 - **An alarm's steps and who hears of it are changed at the site**, on its own Dispatch.
 - **A page rule's `mark` is not put on a site's step.** The hub does page whoever has the step, such as when a command for it expires.
+- **Which cases are big is said at each site**, for its own cases. A case asks for a [retrospective](cases.md#retrospectives) at its
+  site, and it can be written at the hub.
+- **A command that the hub's Helm never saw take effect may not make a site's case big.** The hub's Relay says so at the hub, and the
+  site's Dispatch works the case.
 - **The MCP server shows copies, and can't answer them.** Use the HTTP API, or the site's own server.
 - **The hub's Relay must not deliver a site's pages as well.** Give its pager the hub's own subject, `work.lake.page.*`, once a site pages by itself.

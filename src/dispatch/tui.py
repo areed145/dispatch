@@ -72,6 +72,7 @@ THEME = Theme(
 W = TypeVar("W", bound=Widget)
 HOME = "home"
 TO_TRIAGE = "to triage"
+LOOK_BACK = "look back"
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,7 @@ class Action:
     method: str = "POST"
     body: Callable[[dict[str, str]], Row] = dict
     step: bool = False  # on a case: it is for one of the case's open steps, not the case
+    facts: bool = False  # on a case that is over: ask with what happened in view
 
 
 def _handoff(got: dict[str, str]) -> Row:
@@ -130,6 +132,11 @@ def _decision(decision: Row | None, got: dict[str, str]) -> Row:
     return {"decided": options.get(said, said), "why": got.pop(WHY, "")}
 
 
+def _follow_ups(got: dict[str, str]) -> Row:
+    """What is left to do, apart by semicolons."""
+    return got | {"follow_ups": [x.strip() for x in got.pop("left_to_do", "").split(";") if x.strip()]}
+
+
 REASON = Field("reason", "what was it? the source learns from this")
 TRIAGE = (
     Action("a", "accept", "accept", "Accept this case: you're on it?", "/cases/{id}/accept", "person"),
@@ -148,6 +155,11 @@ CASE = (
            (Field("priority", "low, normal, high or urgent", True),), "PATCH", lambda got: {"priority": got["priority"].lower()}),
     Action("v", "decide", "decide", "What was decided on this case?", "/cases/{id}/decisions", "by",
            tuple(_decision_fields(None)), body=lambda got: _decision(None, got)),
+    Action("b", "look_back", "look back", "What did you learn from this case?", "/cases/{id}/retrospective", "by",
+           (Field("lesson", "what to do or check first next time", True), Field("why", "what made it happen, if you know"),
+            Field("left_to_do", "each becomes a case of yours; put ; between them")), body=_follow_ups, facts=True),
+    Action("n", "skip", "nothing to learn", "Nothing to learn from this case?", "/cases/{id}/retrospective/skip", "by",
+           (Field("reason", "why not, if you like"),)),
     Action("e", "close", "close", "Close this case?", "/cases/{id}", "actor", (Field("close", "how it ended", True),), "PATCH"),
 )  # fmt: skip
 TASK = (
@@ -180,6 +192,9 @@ def takes(tid: str, name: str, row: Row, person: str | None) -> bool:
         return row.get("by") != person and row.get("person") in (None, person)
     if tid == "cases" and name == "decide":  # also on one that has ended
         return bool(row["state"] != TO_TRIAGE)
+    if tid == "cases" and name in ("look_back", "skip"):
+        owed = bool(row.get("retrospective_owed_by"))
+        return owed or (name == "look_back" and row["state"] not in (TO_TRIAGE, "open") and row.get("triage") != "merged")
     if tid == "cases":
         return row["state"] == TO_TRIAGE if name in {a.name for a in TRIAGE} else row["state"] in (TO_TRIAGE, "open")
     if name == "claim":  # one that someone hands to them is still that person's: claiming it accepts it
@@ -187,11 +202,13 @@ def takes(tid: str, name: str, row: Row, person: str | None) -> bool:
     return name != "release" or (bool(row.get("assignee")) and row["assignee"] == person)
 
 
-def _cases(pending: list[Row], newest: list[Row], owed: list[Row]) -> list[Row]:
-    """Every case once: those waiting for triage, those that closed before this person said what they decided, then the open ones,
-    then the closed, each as Dispatch orders them."""
+def _cases(pending: list[Row], newest: list[Row], owed: list[Row], big: list[Row]) -> list[Row]:
+    """Every case once: those waiting for triage, those that closed before this person said what they decided, the big ones they
+    haven't looked back on, then the open ones, then the closed, each as Dispatch orders them."""
     waiting = [c | {"state": TO_TRIAGE} for c in pending] + [c | {"state": "undecided"} for c in owed]
     ids = {c["id"] for c in waiting}
+    waiting += [c | {"state": LOOK_BACK} for c in big if c["id"] not in ids]
+    ids |= {c["id"] for c in big}
     rest = [c for c in newest if c["id"] not in ids]
     return waiting + [c for c in rest if c["state"] == "open"] + [c for c in rest if c["state"] != "open"]
 
@@ -327,6 +344,8 @@ ACTS = f"""
        [b]m[/] part of another case
        [b]o[/] hand off its step, whoever has it,
        [b]v[/] say what was decided,
+       [b]b[/] look back on one that is over,
+       [b]n[/] nothing to learn from it,
        [b]p[/] priority, [b]e[/] close
 [b]On call, a handover[/]
        [b]a[/] accept, [b]x[/] decline,
@@ -582,11 +601,11 @@ class DispatchConsole(Switching[None]):
             if not self.info:
                 await self._read_who()
             if tid == HOME:
-                info, owed, *lists = await asyncio.gather(
-                    self.server.get("/api/info"), self._owed(), *map(self._ask, AT_HOME.values())
+                info, owed, big, *lists = await asyncio.gather(
+                    self.server.get("/api/info"), self._owed(), self._owed("retrospective"), *map(self._ask, AT_HOME.values())
                 )
                 self.at_home = dict(zip(AT_HOME, lists, strict=True))
-                self.home = info | {"owed": len(owed)}
+                self.home = info | {"owed": len(owed), "look_back": len(big)}
                 self._draw_home()
             else:
                 self.rows[tid] = await self._list(tid)
@@ -606,17 +625,19 @@ class DispatchConsole(Switching[None]):
 
     async def _list(self, tid: str) -> list[Row]:
         if tid == "cases":
-            return _cases(*await asyncio.gather(self._ask(AT_HOME["triage"]), self._ask(LISTS["cases"]), self._owed()))
+            lists = (self._ask(AT_HOME["triage"]), self._ask(LISTS["cases"]), self._owed(), self._owed("retrospective"))
+            return _cases(*await asyncio.gather(*lists))
         if tid == "on_call":
             return _on_call(*await asyncio.gather(self._ask(AT_HOME["roles"]), self._ask(AT_HOME["handovers"])))
         return await self._ask(LISTS[tid])
 
-    async def _owed(self) -> list[Row]:
-        """The cases that closed by themselves before this person said what they decided."""
+    async def _owed(self, what: str = "decision") -> list[Row]:
+        """The cases that closed by themselves before this person said what they decided, or the big ones they haven't looked
+        back on (``retrospective``)."""
         if not self.person:
             return []
-        rows = await self.server.get("/cases", decision_owed_by=self.person, limit=200)
-        return [c for c in rows if c.get("decision_owed_by") == self.person]  # an older Dispatch gives them all
+        rows = await self.server.get("/cases", **{f"{what}_owed_by": self.person, "limit": 200})
+        return [c for c in rows if c.get(f"{what}_owed_by") == self.person]  # an older Dispatch gives them all
 
     async def _ask(self, spec: List) -> list[Row]:
         if spec is LISTS["work"]:
@@ -750,6 +771,9 @@ class DispatchConsole(Switching[None]):
         if action.step:
             self._ask_step(action, tid, str(row["id"]))
             return
+        if action.facts:
+            self._ask_back(action, tid, str(row["id"]))
+            return
         fields = _form(row) if name == "complete" else list(action.fields)
         asked = row.get("decision") if name == "complete" else None
         if asked:
@@ -800,6 +824,24 @@ class DispatchConsole(Switching[None]):
             self._send(action, action.path.format(id=step["id"]), action.body(got), step)
 
         self.push_screen(Ask(action.question, about, action.says, fields), answered)
+
+    @work(group="act")
+    async def _ask_back(self, action: Action, tid: str, case_id: str) -> None:
+        """Ask what a case taught, under what happened in it. The list has only the case, so that is read first."""
+        try:
+            case = await self.server.get(f"/cases/{case_id}")
+        except Unreachable as e:
+            return self.notify(str(e), severity="warning", markup=False)
+        if len(self.screen_stack) > 1 or self.tab != tid:  # they went on to something else meanwhile
+            return
+        facts = [f"{C.clock(f['at'])}  {f['text']}".strip() for f in case.get("facts") or []]
+
+        def answered(got: dict[str, str] | None) -> None:
+            if got is not None:
+                self._send(action, action.path.format(id=case_id), action.body(got))
+
+        about = "\n".join(facts or [str(case.get("title"))])
+        self.push_screen(Ask(action.question, about, action.says, list(action.fields)), answered)
 
     @work(group="act")
     async def _send(self, action: Action, path: str, body: Row, step: Row | None = None) -> None:

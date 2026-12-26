@@ -47,9 +47,20 @@ from .oncall import OnCall, Override, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging
 from .processes import NextSteps, Process, Processes, StepsProcess
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
+from .retrospectives import (
+    FollowUp,
+    Retrospective,
+    RetrospectiveRule,
+    RetrospectiveStore,
+    RetrospectiveWritten,
+    RuleSeen,
+    alarm_of,
+    facts,
+)
 from .rules import WORDS, KeptChange, RuleChange, RuleChanges, RulePlan, StandingRule, rule_id
 from .settings import TOKEN, parse_duration
 from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warnings
+from .sites import ADDED_COLUMNS as COPY_COLUMNS
 from .sites import Hub, Sites
 from .triggers import Group, RuleTrigger, Trigger, covering
 
@@ -75,7 +86,9 @@ CREATE TABLE IF NOT EXISTS dispatch_cases (
   triage      TEXT,
   accepted    TEXT,
   steps       TEXT,
-  decision_owed_by TEXT
+  decision_owed_by TEXT,
+  retrospective_owed_by TEXT,
+  retrospective_because TEXT
 );
 CREATE INDEX IF NOT EXISTS dispatch_cases_key ON dispatch_cases (key, state);
 CREATE TABLE IF NOT EXISTS dispatch_tasks (
@@ -141,6 +154,8 @@ IMPACT = "_impact"
 RESPOND = "_respond"
 # The role a recipient rule sends the first step to, whoever the process names.
 TO = "_to"
+# The commands for the case that Helm never saw take effect: [{id, action, at}].
+UNCONFIRMED = "_unconfirmed"
 
 # Columns added after the first release, for stores made before them.
 ADDED_COLUMNS = [
@@ -148,6 +163,8 @@ ADDED_COLUMNS = [
     ("dispatch_cases", "accepted", "TEXT"),
     ("dispatch_cases", "steps", "TEXT"),
     ("dispatch_cases", "decision_owed_by", "TEXT"),
+    ("dispatch_cases", "retrospective_owed_by", "TEXT"),
+    ("dispatch_cases", "retrospective_because", "TEXT"),
     ("dispatch_tasks", "mark", "TEXT"),
     ("dispatch_consumers", "lender", "TEXT"),
     ("dispatch_overrides", "origin", "TEXT"),
@@ -157,9 +174,9 @@ ADDED_COLUMNS = [
 LABELS = {"accepted": "true", "declined": "false", "merged": "consequential"}
 
 
-def migrate(db: Database) -> None:
+def migrate(db: Database, columns: list[tuple[str, str, str]] = ADDED_COLUMNS) -> None:
     """Add the columns newer releases need to a store made by an older one."""
-    for table, column, kind in ADDED_COLUMNS:
+    for table, column, kind in columns:
         if db.dialect == "postgres":
             db.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {kind}")
             continue
@@ -222,6 +239,8 @@ def _case(r: dict[str, Any]) -> Case:
         triage=Triage(r["triage"]) if r.get("triage") else None,
         accepted=parse_time(r.get("accepted")),
         decision_owed_by=r.get("decision_owed_by"),
+        retrospective_owed_by=r.get("retrospective_owed_by"),
+        retrospective_because=loads(r["retrospective_because"]) if r.get("retrospective_because") else [],
         opened=parse_time(r["opened"]) or now(),
         closed=parse_time(r["closed"]),
     )
@@ -262,9 +281,12 @@ class DispatchService:
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
         self.decisions = DecisionStore(db)
+        self.retrospectives = RetrospectiveStore(db)
         self.changes = ChangeStore(db)
         self.rule_changes = RuleChanges(db)
         self.sites = Sites(self)
+        migrate(db, COPY_COLUMNS)
+        self.sites.fill()
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
         self._heard: dict[str, str] = {}  # the consumers running now, and the pattern each reads
@@ -332,6 +354,9 @@ class DispatchService:
             for i, pattern in enumerate(covering(rule.patterns())):
                 name = f"dispatch-page-{rule.name}-{i}-{_mark(pattern)}"
                 out[rule.name, name] = Wanted("page", rule.name, pattern, name, sites.get(("page", rule.name), ""), twin)
+        if self.retrospective_rule().rule.unconfirmed:
+            name = "dispatch-unconfirmed"
+            out["", name] = Wanted("command", "unconfirmed", "control.*.command.unconfirmed", name)
         return list(out.values())
 
     def _from_setups(self, *, aside: bool) -> list[tuple[str, str, str]]:
@@ -375,7 +400,13 @@ class DispatchService:
                     if name in stale:
                         await self.bus.forget(name)
                         self.consumers.cleared(name)
-                    handler = self._handler(w.of) if w.kind == "trigger" else self._page_on(w.of, w.pattern)
+                    handler = (
+                        self._handler(w.of)
+                        if w.kind == "trigger"
+                        else self._page_on(w.of, w.pattern)
+                        if w.kind == "page"
+                        else self._unconfirmed
+                    )
                     self._heard.pop(name, None)  # changing it stops it first, so until it is back nothing reads there
                     await self.bus.consume(w.pattern, name, handler)
                     self.consumers.reads(name, w.pattern)
@@ -1146,6 +1177,9 @@ class DispatchService:
             "steps": loads(kept["steps"])["steps"] if kept and kept["steps"] else [],  # those it opened with
             "tasks": [t.model_dump(mode="json") for t in tasks],
             "decisions": [d.model_dump(mode="json") for d in self.decisions.of(c.id)],
+            "retrospective": found.model_dump(mode="json") if (found := self.retrospectives.of(c.id)) else None,
+            # what one would start from, so that a person sees it before they write
+            "facts": [f.model_dump(mode="json") for f in self._facts(c)] if c.state is not CaseState.OPEN else [],
             "alerts": self.alerts_of(c),
             "impact": c.data.get(IMPACT) or [],
             "pages": self.paging.of(c) if self.paging else [],
@@ -1185,6 +1219,7 @@ class DispatchService:
         limit: int = 100,
         triage: Triage | None = None,
         decision_owed_by: str | None = None,
+        retrospective_owed_by: str | None = None,
         site: str | None = None,
     ) -> list[Case]:
         """Newest first, with the copies of what other sites work. ``site`` keeps one site's."""
@@ -1196,6 +1231,9 @@ class DispatchService:
         if decision_owed_by:
             sql += " AND decision_owed_by = ?"
             args.append(decision_owed_by)
+        if retrospective_owed_by:
+            sql += " AND retrospective_owed_by = ?"
+            args.append(retrospective_owed_by)
         if state:
             sql += " AND state = ?"
             args.append(state.value)
@@ -1215,6 +1253,7 @@ class DispatchService:
             entity=entity,
             triage=triage,
             decision_owed_by=decision_owed_by,
+            retrospective_owed_by=retrospective_owed_by,
             site=site,
             limit=limit,
         )
@@ -1229,6 +1268,15 @@ class DispatchService:
         own = self.decisions.find(entity=entity, case_id=case_id, process=process, limit=limit)
         copies = [Decision.model_validate(d) for d in self.sites.decisions(entity=entity, case_id=case_id, process=process)]
         return sorted([*own, *copies], key=lambda d: d.at, reverse=True)[:limit] if copies else own
+
+    def find_retrospectives(
+        self, *, entity: str | None = None, case_id: str | None = None, process: str | None = None, limit: int = 100
+    ) -> list[Retrospective]:
+        """What people learned, the newest of each case, newest first, here and at the sites this one has copies from."""
+        own = self.retrospectives.find(entity=entity, case_id=case_id, process=process, limit=limit)
+        found = self.sites.retrospectives(entity=entity, case_id=case_id, process=process)
+        copies = [Retrospective.model_validate(r) for r in found]
+        return sorted([*own, *copies], key=lambda r: r.at, reverse=True)[:limit] if copies else own
 
     def open_case_by_key(self, key: str) -> Case | None:
         r = self.db.one("SELECT * FROM dispatch_cases WHERE key = ? AND state = ?", (key, CaseState.OPEN.value))
@@ -1836,6 +1884,166 @@ class DispatchService:
         )
         for task in sorted(map(_task, rows), key=lambda x: (x.created, x.id)):  # after the case's own event
             self._event("cancelled", task, case, actor, step=task.step, assignee=task.assignee, queue=task.queue, reason=outcome)
+        if state is CaseState.CLOSED:
+            self._ask_to_look_back(self.case(case.id), actor)
+
+    # -- retrospectives --------------------------------------------------------------------------------------
+    def retrospective_rule(self) -> RuleSeen:
+        """Which cases are big: what a person said on a screen, else the config file."""
+        return self.retrospectives.rule(self.file.retrospectives)
+
+    async def set_retrospective_rule(
+        self, rule: RetrospectiveRule | None, by: str, *, version: int, dry_run: bool = False
+    ) -> RuleSeen:
+        """Say which cases are big from now on, or None to go by the config file again. Cases that ended before keep what they
+        ask. ``dry_run`` only checks it."""
+        self._not_an_agent(by, "which cases are looked back on")
+        async with self._setting_up:
+            old = self.retrospective_rule()
+            if (rule is None and not old.changed) or (old.changed and rule == old.rule):
+                return old
+            if version != old.version:
+                raise WorkError(f"the retrospective rule was changed since: it is at version {old.version}, not {version}")
+            if dry_run:
+                return old.model_copy(update={"rule": rule or old.own, "changed": rule is not None})
+            with self.db.transaction():
+                self.retrospectives.set_rule(rule, by)
+                new = self.retrospective_rule()
+                said = {"by": by, **new.rule.model_dump(mode="json", exclude_none=True)}
+                self.outbox.record("retrospective.rule_changed", "retrospective_rule", said, actor=by)
+            if self._reading.is_set():
+                await self._subscribe()  # it may listen for commands now, or not any more
+            return new
+
+    def _ask_to_look_back(self, case: Case, actor: str) -> None:
+        """Ask whoever worked a big case to look back on it, now that it is over. Only one that an alert opened: what a person
+        started, such as a follow-up, is theirs to judge."""
+        if (
+            not case.data.get(ALERTS)
+            or case.closed is None
+            or case.retrospective_owed_by
+            or self.retrospectives.answered(case.id)
+        ):
+            return
+        lost = case.data.get(UNCONFIRMED) or []
+        because = self.retrospective_rule().rule.because(case, len(case.data[ALERTS]), len(lost), case.closed)
+        who = self._on_it(case) or self._was_to_have_it(case) if because else None
+        if who is None:
+            return
+        self.db.execute(
+            "UPDATE dispatch_cases SET retrospective_owed_by = ?, retrospective_because = ? WHERE id = ?",
+            (who, dumps(because), case.id),
+        )
+        body = {"case_id": case.id, "title": case.title, "person": who, "because": because}
+        self.outbox.record(
+            "retrospective.asked", case.id, body, entities=case.entities, correlation=case.correlation, actor=actor
+        )
+
+    def _was_to_have_it(self, case: Case) -> str | None:
+        """Who holds the role a case last waited for, when nobody took it: a big one that nobody answered is worth a look too."""
+        rows = self.db.query("SELECT queue FROM dispatch_tasks WHERE case_id = ? ORDER BY created DESC", (case.id,))
+        queues = [r["queue"] for r in rows if r["queue"] and not r["queue"].startswith("agent:")]
+        return next((p for q in dict.fromkeys(queues) for p in self.on_call(q).people), None)
+
+    async def _unconfirmed(self, env: Envelope) -> None:
+        """Helm never saw a command take effect: remember it on its case, which can have ended by now."""
+        data = env.data if isinstance(env.data, dict) else {}
+        command = str(data.get("command_id") or env.id)
+        with caused_by(env.id), self.db.transaction():
+            r = env.correlation and self.db.one(
+                "SELECT * FROM dispatch_cases WHERE correlation = ? ORDER BY state = 'cancelled', opened DESC LIMIT 1",
+                (env.correlation,),
+            )
+            if not r:
+                return
+            case = _case(r)
+            for _ in range(16):  # a case merged into another handed its command over too
+                if not (into := case.data.get(MERGED_INTO)):
+                    break
+                case = self.case(into)
+            if case.state is CaseState.CANCELLED:
+                return
+            had = case.data.get(UNCONFIRMED) or []
+            if any(c["id"] == command for c in had):
+                return
+            case.data[UNCONFIRMED] = [*had, {"id": command, "action": data.get("action"), "at": iso(env.time)}]
+            self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
+            if case.state is CaseState.CLOSED:
+                self._ask_to_look_back(case, "helm")
+
+    def _facts(self, case: Case) -> list[Any]:
+        rows = self.db.query("SELECT title FROM dispatch_tasks WHERE case_id = ? AND escalated = 1 ORDER BY created", (case.id,))
+        made = [
+            (d.at, f"{d.by} decided: {d.decided}" + (f", because {d.why}" if d.why else "")) for d in self.decisions.of(case.id)
+        ]
+        told = [h for h in self.outbox.history(case.id) if h["kind"] == "work.case.triaged"] if case.accepted else []
+        by = next((h["data"].get("by") for h in told if h["data"].get("decision") == Triage.ACCEPTED.value), None)
+        return facts(case, self.alerts_of(case), [r["title"] for r in rows], made, by, case.data.get(UNCONFIRMED) or [])
+
+    def _over(self, case_id: str, by: str) -> Case:
+        if ActorKind.of(by) is not ActorKind.PERSON:
+            raise WorkError(f"looking back on a case is a person's to do, and {by} is not one")
+        case = self.case(case_id)
+        if case.state is CaseState.OPEN:
+            raise WorkError("the case is still open: look back on it once it is over")
+        return case
+
+    async def look_back(self, case_id: str, by: str, said: RetrospectiveWritten) -> dict[str, Any]:
+        """Write a case's retrospective, once it has ended. Written again, the new one counts. Each follow-up opens a case for who
+        wrote it, except one that an earlier version opened already."""
+        with self.db.transaction():
+            case = self._over(case_id, by)
+            old = self.retrospectives.of(case.id)
+            follow_ups = list(old.follow_ups) if old else []
+            for title in said.follow_ups:
+                if title not in {f.title for f in follow_ups}:
+                    about = {"follow_up_of": case.id}
+                    new = await self.start_case("task", title, entities=case.entities, data=about, assignee=by, actor=by)
+                    follow_ups.append(FollowUp(title=title, case_id=new.id))
+            r = Retrospective(
+                id=f"retrospective_{new_id()}",
+                case_id=case.id,
+                title=case.title,
+                process=case.process,
+                alarm=alarm_of(case),
+                entities=case.entities,
+                because=case.retrospective_because,
+                facts=self._facts(case),
+                why=said.why,
+                lesson=said.lesson,
+                follow_ups=follow_ups,
+                by=by,
+                at=now(),
+            )
+            self.retrospectives.add(r)
+            self._no_longer_owed(case)
+            body = r.model_dump(mode="json", exclude_none=True, exclude={"id", "entities", "at", "facts"})
+            self.outbox.record(
+                "retrospective.written",
+                case.id,
+                body | {"retrospective_id": r.id},
+                entities=case.entities,
+                correlation=case.correlation,
+                actor=by,
+            )
+        return self.case_detail(case_id)
+
+    async def skip_retrospective(self, case_id: str, by: str, reason: str = "") -> dict[str, Any]:
+        """Say that a big case has nothing to teach. It isn't asked about again, and a person can still write one."""
+        with self.db.transaction():
+            case = self._over(case_id, by)
+            if case.retrospective_owed_by is None:
+                raise WorkError("nobody is asked to look back on this case")
+            self.retrospectives.skip(f"retrospective_{new_id()}", case.id, by)
+            self._no_longer_owed(case)
+            body = {"case_id": case.id, "title": case.title, "by": by, "reason": reason}
+            self.outbox.record(
+                "retrospective.skipped", case.id, body, entities=case.entities, correlation=case.correlation, actor=by
+            )
+        return self.case_detail(case_id)
+
+    def _no_longer_owed(self, case: Case) -> None:
+        self.db.execute("UPDATE dispatch_cases SET retrospective_owed_by = NULL WHERE id = ?", (case.id,))
 
     def _open_task_or_fail(self, task_id: str) -> tuple[Task, Case]:
         task = self.task(task_id)

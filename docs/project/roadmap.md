@@ -12,6 +12,7 @@ Dispatch's work is tracked in Relay's milestones for [phase 3](https://github.co
 | On call, pages, handovers | Built, tested |
 | Processes changed on a screen, and steps of their own for an alarm | Built, tested |
 | Decisions kept on a case | Built, tested; not installed at the lake |
+| Retrospectives on big cases | Built, tested; not installed at the lake |
 | `steps` process type, `task` and `queue_item` built in | Built, tested |
 | `rule` triggers with dedupe keys, open and close patterns | Built, tested, including over a real NATS |
 | SLAs and escalation sweep | Built, tested |
