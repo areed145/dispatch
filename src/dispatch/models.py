@@ -6,7 +6,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .settings import parse_duration
 
@@ -63,6 +63,22 @@ class TaskState(StrEnum):
     CANCELLED = "cancelled"
 
 
+class StepDecision(BaseModel):
+    """A step that can't be done until a person says what they decided, and what they can choose from, if that was agreed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    options: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("options")
+    @classmethod
+    def _options(cls, v: list[str]) -> list[str]:
+        v = [x.strip() for x in v]
+        if not all(v) or len(v) != len(set(v)) or any(len(x) > 300 for x in v):
+            raise ValueError("a step's options are different words of at most 300 characters")
+        return v
+
+
 class Step(BaseModel):
     """One step of a process: who it goes to, how long they have, and the form they fill in.
 
@@ -80,6 +96,13 @@ class Step(BaseModel):
     sla: str | None = None
     escalate_to: str | None = None
     form: dict[str, Any] | None = None
+    decision: StepDecision | None = None
+
+    @model_validator(mode="after")
+    def _decides(self) -> Step:
+        if self.decision is not None and self.agent:
+            raise ValueError(f"step {self.name!r} asks for a decision, and that is a person's to make, not an agent's")
+        return self
 
     @field_validator("sla")
     @classmethod
@@ -113,6 +136,7 @@ class Task(BaseModel):
     escalated: bool = False
     mark: str | None = None  # something its holder should know, such as a command that wasn't approved in time
     offer: Offer | None = None  # who it is offered to, while they haven't answered
+    decision: StepDecision | None = None  # set while the task can't be done without a decision
     created: datetime
     updated: datetime
 
@@ -137,5 +161,6 @@ class Case(BaseModel):
     occurrences: int = 1
     triage: Triage | None = None
     accepted: datetime | None = None
+    decision_owed_by: str | None = None  # it closed by itself before they said what they decided
     opened: datetime
     closed: datetime | None = None

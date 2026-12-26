@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .decisions import DecisionMade
 from .errors import WorkError
 from .handover import HandoverState
 from .models import ActorKind, CaseState, Priority
@@ -23,6 +24,8 @@ INSTRUCTIONS = """Dispatch is the work system: cases (one per thing that needs h
 person, a role's queue or an agent), each with an SLA. Typical flow: list_processes -> my_work for a person or
 'agent:<name>' -> get_case for context -> claim_task -> complete_task with a result that fits the task's form.
 Cases opened by alerts start in triage (triage_queue); a person accepts, declines or merges them, never an agent.
+Before advising on a thing, list_decisions says what people decided about it before, and why.
+A task whose 'decision' is set can't be done without one, and only a person makes it.
 Dispatch decides who does what and by when; it never acts on equipment (that is Helm) or judges data (Sigint)."""
 
 
@@ -96,9 +99,27 @@ def build_server(svc: DispatchService) -> Any:
         return (await svc.claim(task_id, me(person))).model_dump(mode="json")
 
     @mcp.tool
-    async def complete_task(task_id: str, by: str, result: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Finish a task. result must fit the task's form; {"close": "<outcome>"} closes the case early."""
-        return await svc.complete(task_id, me(by), result)
+    async def complete_task(
+        task_id: str, by: str, result: dict[str, Any] | None = None, decided: str = "", why: str = ""
+    ) -> dict[str, Any]:
+        """Finish a task. result must fit the task's form; {"close": "<outcome>"} closes the case early. When the task's
+        decision is set, a person also says what they decided, and why unless it is one of its options."""
+        made = DecisionMade(decided=decided, why=why) if decided or why else None
+        return await svc.complete(task_id, me(by), result, made)
+
+    @mcp.tool
+    async def decide_case(
+        case_id: str, person: str, decided: str, why: str = "", options: list[str] | None = None
+    ) -> dict[str, Any]:
+        """Keep what a person decided on a case, open or ended, and why. options are what else they considered. Agents propose; a
+        person decides."""
+        return await svc.decide(case_id, me(person), DecisionMade(decided=decided, why=why, options=options or []))
+
+    @mcp.tool(annotations={"readOnlyHint": True})
+    def list_decisions(entity: str | None = None, process: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        """What people decided on past cases, newest first: what, why, on what evidence, by whom, and the playbook step it came
+        under. entity is a Lattice id."""
+        return [d.model_dump(mode="json") for d in svc.decisions.find(entity=entity, process=process, limit=limit)]
 
     @mcp.tool
     async def hand_off_task(

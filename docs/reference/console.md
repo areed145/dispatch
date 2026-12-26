@@ -10,7 +10,7 @@ person: whoever the token names, else `--person`, or `http.console_person` in th
 |---|---|---|
 | Home | `1` | What needs a look (late and escalated work, triage, handovers, Relay away), then the first rows of the lists |
 | My work | `2` | What is waiting on you: your tasks, then unclaimed ones in your roles' queues |
-| Cases | `3` | The cases an alert opened that nobody has accepted yet (`to triage`), then the other open ones, then the closed, from the newest 200 |
+| Cases | `3` | The cases an alert opened that nobody has accepted yet (`to triage`), those that closed before you said what you decided (`undecided`), then the other open ones, then the closed, from the newest 200 |
 | On call | `4` | [Work offered](../explanation/handover.md) from one person to another and not answered yet, who holds each role now, until when and who is next, then the handovers already answered |
 | Processes | `5` | Each process with its steps |
 
@@ -32,6 +32,7 @@ the bottom are the ones the highlighted row takes.
 | `a`, `x`, `m` | On a case in triage: accept it, decline it as a false alarm, or merge it into another |
 | `o` | On a case: hand off its open step, whoever has it. To `queue:NAME` or `agent:NAME` it goes at once, which frees a step whose assignee is away; only who has it can offer it to a person |
 | `p`, `e` | On a case: change its priority, or close it with an outcome |
+| `v` | On a case, open or ended: say what was [decided](../explanation/cases.md#decisions) and why. On a task whose step asks for it, `d` (done) asks at the same time: type an option's number, or your own words |
 | `a`, `x`, `w` | On a handover: accept it, decline it, or withdraw your own |
 | `o` | On On call: offer everything you have to a person or `role:NAME`, with a note |
 

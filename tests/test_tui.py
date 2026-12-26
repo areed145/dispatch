@@ -307,7 +307,7 @@ async def test_priority_and_a_refusal_in_dispatchs_words(console: Make, svc: Dis
         await p.press("p", *"urgent", "enter")
         await settle(app, p)
         assert "urgent" in {c.priority for c in svc.cases()}
-        assert offered_keys(app) == {"o", "p", "e"}  # it isn't in triage
+        assert offered_keys(app) == {"o", "p", "v", "e"}  # it isn't in triage
         [waits] = svc.triage_queue()
         await pick(app, p, "cases", waits.id)
         await svc.accept(waits.id, "kate")  # after it was read
@@ -467,3 +467,45 @@ async def test_a_step_someone_hands_you_is_yours_to_claim_and_not_to_release(con
         await settle(app, p)
         await pick(app, p, "on_call", next(r["id"] for r in app.rows["on_call"] if r["state"] == "offered"))
         assert offered_keys(app) == {"w", "o"}  # it is adam's own offer
+
+
+async def test_a_step_asks_for_the_decision_and_a_case_shows_it() -> None:
+    from dispatch.bus import MemoryBus
+    from dispatch.db import Database
+
+    steps = [{"name": "go", "title": "Drive out?", "role": "ops", "decision": {"options": ["Drive out", "Stay home"]}}]
+    steps.append({"name": "w"})
+    cold = {"close_on": ["cleared"], "requires_decision": True, "steps": steps}
+    svc = DispatchService(config(processes={"cold": cold, "triage": cold}), Database("memory"), MemoryBus("dispatch", "lake"))
+    first, second = await svc.start_case("cold", "Kitchen is cold"), await svc.start_case("cold", "Bath is cold")
+    server = Server("http://dispatch", None, httpx.ASGITransport(app=create_app(svc.cfg, svc, start=False)))
+    app = DispatchConsole(server, person="adam", splash=False, tab="work")
+    async with app.run_test(size=(120, 60)) as p:
+        await settle(app, p)
+        await pick(app, p, "work", svc.case_detail(first.id)["tasks"][0]["id"])
+        await p.press("d")
+        await p.pause(0.2)
+        assert isinstance(app.screen, Ask) and "\n1 Drive out\n2 Stay home" in app.screen.about
+        app.screen.query_one("#field-0", Input).value = "2"
+        await p.press("enter")
+        await settle(app, p)
+        assert [d.decided for d in svc.decisions.of(first.id)] == ["Stay home"]
+        await svc.claim(svc.case_detail(second.id)["tasks"][0]["id"], "adam")
+        await svc.message(second.id, "cleared")  # it closed by itself, so adam still has to say
+        await p.press("1")
+        await settle(app, p)
+        assert "1 case closed before you said what you decided" in shown(app, "#home-view")
+        await p.press("3")
+        await settle(app, p)
+        assert app.rows["cases"][0]["id"] == second.id and app.rows["cases"][0]["state"] == "undecided"
+        await pick(app, p, "cases", second.id)
+        assert "It closed before adam said what they decided" in shown(app, "#cases-detail")
+        await p.press("v")
+        await p.pause(0.2)
+        app.screen.query_one("#field-0", Input).value = "Nothing"
+        app.screen.query_one("#field-1", Input).value = "It warmed up"
+        await p.press("enter")
+        await settle(app, p)
+        await pick(app, p, "cases", second.id)
+        said = shown(app, "#cases-detail")
+        assert "decision made: Nothing" in said and "It warmed up" in said and app.rows["cases"][0]["state"] != "undecided"

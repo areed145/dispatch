@@ -23,6 +23,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- What a person decided on a case is kept, with why, the options, the evidence and the playbook step it came under (areed145/relay#52).
+  A step can ask for it (`decision`, with `options`), and a process can need one before anyone closes its case
+  (`requires_decision`); the lake's alarms do. A case whose alarm clears still closes, and says who has yet to say what they decided.
+  Declining and merging are kept as decisions too. `POST /cases/{id}/decisions`, `GET /decisions?entity=`, `decision_owed_by` on
+  `GET /cases`, two MCP tools, and `v` in the console. New event `work.decision.made`; register the kind at the hub before this
+  Dispatch sends it.
 - The lake's six common alarms open cases with steps of their own (#87): a cold kitchen, wall power out, the UPS on battery, a door left
   open, a silent kitchen sensor and a house that went quiet. A change that a person made to the steps of `alarm` on a screen
   doesn't reach them.

@@ -244,6 +244,9 @@ def problems(steps: list[Step], site: StepsProcess, starts: list[dict[str, Any]]
             out.append((s.name, f"nobody holds {s.escalate_to!r}, who gets {said!r} when time runs out"))
         if s.person and (why := here.stranger(s.person)):
             out.append((s.name, f"{said!r} would wait for no one: {why}"))
+    if site.requires_decision and steps[-1].agent:
+        said = steps[-1].title or steps[-1].name
+        out.append((steps[-1].name, f"a person has to say what was decided before the case closes, so {said!r} can't be last"))
     for t in starts:
         if t["triage"] and steps[0].agent:
             out.append(

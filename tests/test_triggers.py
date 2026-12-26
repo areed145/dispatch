@@ -8,6 +8,7 @@ import yaml
 from relay import Envelope, Source
 
 from dispatch.bus import MemoryBus
+from dispatch.decisions import DecisionMade
 from dispatch.models import CaseState, Priority, Triage
 from dispatch.service import DispatchService
 
@@ -429,15 +430,16 @@ async def test_a_site_that_goes_again_soon_after_a_person_ended_its_case_opens_o
 
     await _deliver(s, say(low))
     [first] = s.cases()
+    made = DecisionMade(decided="Leave it", why="It is known")
     if ends == "decline":
         await s.decline(first.id, "adam", "known")
     elif ends == "close":
-        await s.update_case(first.id, "adam", close="done")
+        await s.update_case(first.id, "adam", close="done", decision=made)
     else:
         await _deliver(s, say(low, "barn"))
         [root] = [c for c in s.cases() if c.id != first.id]
         await s.merge(first.id, root.id, "adam")
-        await s.update_case(root.id, "adam", close="done")
+        await s.update_case(root.id, "adam", close="done", decision=made)
     was = {c.id for c in s.cases()}
     await _deliver(s, say(ok), say(low))
     [second] = [c for c in s.cases() if c.id not in was]
