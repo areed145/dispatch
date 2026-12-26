@@ -162,5 +162,7 @@ class Case(BaseModel):
     triage: Triage | None = None
     accepted: datetime | None = None
     decision_owed_by: str | None = None  # it closed by itself before they said what they decided
+    retrospective_owed_by: str | None = None  # it was big, and they haven't looked back on it yet
+    retrospective_because: list[str] = Field(default_factory=list)  # why it was big
     opened: datetime
     closed: datetime | None = None

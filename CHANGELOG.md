@@ -24,6 +24,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A big case asks for a short retrospective once it is over (areed145/relay#59): Dispatch writes what happened, and whoever worked it adds
+  the lesson, why, and what is left to do, each of which opens a case. `retrospectives` in the config file says which cases are big, and a
+  person can change it on a screen; without it nothing changes. `POST /cases/{id}/retrospective` and `/skip`, `GET /retrospectives`,
+  `GET`, `PUT` and `DELETE /api/retrospective-rule`, `retrospective_owed_by` on `GET /cases`, an MCP tool, and `b` and `n` in the
+  console. New events `work.retrospective.asked`, `.written`, `.skipped` and `.rule_changed`: register the kinds at the hub first. The
+  lake's file asks about high-priority cases that lasted an hour, cases with three alerts, and commands that weren't seen to work.
 - What a person decided on a case is kept, with why, the options, the evidence and the playbook step it came under (areed145/relay#52).
   A step can ask for it (`decision`, with `options`), and a process can need one before anyone closes its case
   (`requires_decision`); the lake's alarms do. A case whose alarm clears still closes, and says who has yet to say what they decided.

@@ -61,6 +61,34 @@ them. If nobody had taken it, nothing was decided and nobody is asked. See
 `GET /decisions?entity=<Lattice id>` lists what was decided about a thing before, as does `list_decisions` over
 [MCP](../reference/mcp.md). Each one goes out as `work.<site>.decision.made`.
 
+## Retrospectives
+
+Most cases end and that is all. A **big** one asks whoever worked it to look back once it is over, so that the next one like it goes
+better. It is short, and about what happened rather than who did what:
+
+| Part | Who writes it |
+|---|---|
+| What happened: when it started, who took it and how fast, what joined it, what was decided, which steps ran late, which command wasn't seen to work, when it was over | Dispatch, from the case |
+| `lesson`: what to do or check first the next time | The person |
+| `why` it happened | The person, if anyone knows |
+| `follow_ups`: what is left to do | The person. Each opens a case of its own, given to them |
+
+**A small case asks for nothing.** `retrospectives` in the [config file](../reference/configuration.md#retrospectives) says which cases
+are big: by priority and how long they lasted, by how many alerts they held, or because Helm never saw one of their commands take
+effect. Without it, none are. A person can change that on a screen, for the cases that end from then on. Only a case that an alert
+opened can be big, and never one that was declined, merged or cancelled.
+
+The case closes all the same. It names who is asked in `retrospective_owed_by`: whoever last worked it, or, when nobody took it, whoever
+was on call for it. Their console lists it until they write a retrospective or say that there is nothing to learn. Nobody is paged about
+it. A command that turns out not to have worked after the case is over can still make it big. See
+[A big case is asked about once it is over](decisions/0002-big-cases-are-looked-back-on.md).
+
+A person can look back on any other case that has ended, too. Writing one again replaces what counts, and the first is kept. An agent
+is refused.
+
+`GET /retrospectives?entity=<Lattice id>` lists them, as does `list_retrospectives` over [MCP](../reference/mcp.md). Seer reads them there,
+remembers each lesson, and shows it on the next case like it.
+
 ## Tasks
 
 Each step of a process opens a task. A task is in a **queue** (a role, such as `ops`, or `agent:<name>` for an

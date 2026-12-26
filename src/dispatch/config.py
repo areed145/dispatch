@@ -13,6 +13,7 @@ from .lattice import LatticeLink
 from .oncall import OnCallConfig
 from .paging import PagingConfig
 from .processes import ProcessConfig
+from .retrospectives import RetrospectiveRule
 from .settings import HttpConfig, Model, NodeConfig, load
 from .signin import Caller, SignInConfig
 
@@ -53,6 +54,8 @@ class Config(NodeConfig):
     handover: HandoverConfig = Field(default_factory=HandoverConfig)
     # where the commands that wait on someone are; without it a handover holds none
     helm: HelmLink = Field(default_factory=HelmLink)
+    # which cases ask whoever worked them to look back once they are over; none without it
+    retrospectives: RetrospectiveRule = Field(default_factory=RetrospectiveRule)
 
 
 def load_config(path: str | Path | None = None, **overrides: Any) -> Config:
