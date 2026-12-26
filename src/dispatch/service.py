@@ -804,6 +804,7 @@ class DispatchService:
                 can += ["title", "message"]
             row = now_ | {k: getattr(new, k) for k in WORDS}
             row |= {"match": [r.match for r in rules], "when": [r.when for r in rules], "note": unread or note}
+            row["named"] = first.person
         else:
             t = next(t for t in self.triggers if t.name == name)
             to = starts.get(name, {})

@@ -187,6 +187,12 @@ paging:
       quiet: true
       title: "{data[new_state][attributes][friendly_name]} opened"
       message: "At {site}, {time}"
+    - name: hold-overridden            # tell whoever is working on the equipment
+      match: control.*.hold.overridden
+      person: data.placed_by
+      to: supervisor
+      title: "{data[by]} lifted your hold"
+      message: "On {data[target]}: {data[reason]}. Don't go back to work on it before you have placed a new one"
 ```
 
 | Key | Means |
@@ -202,6 +208,7 @@ paging:
 | `events[].ref` | What makes two messages the same page (default: the message's id) |
 | `events[].answered_by` | Events with the same `ref` that end it. They must be in `match`'s domain, so both are read in order |
 | `events[].to` | A role, paged through that queue's levels. Left out: whoever has the open step of the case with the event's correlation |
+| `events[].person` | The event's field that names one person to page, such as `data.placed_by`. They get one page, with no more levels. Needs `to`, whose levels are paged when the field names nobody here, or an agent |
 | `events[].quiet` | `true` for something to know and not to answer: one page to the first level, without a sound, and no more levels. One about something more than 10 minutes ago isn't sent. Needs `to`; takes no `answered_by` or `mark` |
 | `events[].about` | `case` or `command`: what a tap opens |
 | `events[].title`, `message`, `mark` | Templates with `{site}`, `{kind}`, `{time}`, `{title}` (the case's) and `{data[...]}`. `mark` is put on the open step |

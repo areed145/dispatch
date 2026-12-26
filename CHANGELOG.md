@@ -5,6 +5,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Added
+
+- A page rule can page the person an event names: `person: data.placed_by`, such as whose hold for work on equipment someone else lifted
+  (#100). Its `to` hears when that names nobody here. `GET /api/standing-rules` gives the field as `named`.
+
 ### Fixed
 
 - An alarm more urgent than the open case it joins rings whoever has the case's step, else whoever was paged for it, else a role

@@ -745,6 +745,39 @@ async def test_a_quiet_page_about_old_news_isnt_sent() -> None:
     assert pages(s) == []
 
 
+OVERRIDDEN = {"name": "overridden", "match": "control.*.hold.overridden", "person": "data.placed_by", "to": "on-call",
+              "title": "{data[by]} lifted your hold"}  # fmt: skip
+
+
+def overridden(by: str = "adam", **data: Any) -> Envelope:
+    return Envelope(source=HELM, kind="control.hold.overridden", entities=["ent_BOILER"], data={"by": by} | data)
+
+
+async def test_an_event_pages_the_person_it_names_once() -> None:
+    s = await _svc({"events": [OVERRIDDEN]})
+    await deliver(s, overridden(placed_by="sue"))
+    s.page()
+    s.page(after(hours=1))
+    [p] = pages(s)
+    assert (p["to"], p["title"], p["quiet"]) == (["sue"], "adam lifted your hold", False)
+    [rule] = [r for r in s.standing_rules() if r.name == "overridden"]
+    assert (rule.named, rule.to) == ("data.placed_by", "on-call")
+
+
+@pytest.mark.parametrize("named", [{}, {"placed_by": "nobody-here"}, {"placed_by": "agent:seer"}, {"placed_by": ["sue"]}])
+async def test_an_event_that_names_nobody_here_pages_the_rules_role(named: dict[str, Any]) -> None:
+    s = await _svc({"events": [OVERRIDDEN]})
+    await deliver(s, overridden(**named))
+    s.page()
+    [p] = pages(s)
+    assert p["to"] == s.on_call("on-call").people and p["role"] == "on-call"
+
+
+def test_a_rule_that_pages_a_named_person_says_who_else() -> None:
+    with pytest.raises(ValueError, match="needs a `to`"):
+        PagingConfig.model_validate({"events": [OVERRIDDEN | {"to": None}]})
+
+
 @pytest.mark.parametrize("bad", [{"to": None}, {"mark": "x"}, {"answered_by": ["ha.*.state.changed"]}])
 def test_a_quiet_rule_has_nothing_to_answer(bad: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="quiet"):

@@ -199,6 +199,7 @@ class PageRule(Model):
     answered_by: list[str] = Field(default_factory=list)
     ref: str = "id"
     to: str | None = None
+    person: str | None = None  # the field that names the one person to page, such as data.placed_by
     about: Literal["case", "command"] = "case"
     title: str
     message: str = ""
@@ -209,6 +210,8 @@ class PageRule(Model):
     def _nothing_to_answer(self) -> PageRule:
         if self.quiet and (not self.to or self.answered_by or self.mark):
             raise ValueError(f"page rule {self.name!r} is quiet: it needs a `to`, and takes no answered_by or mark")
+        if self.person and not self.to:
+            raise ValueError(f"page rule {self.name!r} pages a person the event names: it needs a `to` for when it names nobody")
         return self
 
     @field_validator("match")
@@ -549,6 +552,8 @@ class Paging:
         person = None
         if case and not rule.to and queue is None:  # while an agent has the step, whoever accepted the case
             person = task.assignee if task else case.data.get("assignee")
+        if rule.person and (named := self._named(rule, env)):
+            queue, person = None, named
         priority = case.priority if case else Priority.NORMAL
         about = {"entities": env.entities, "correlation": env.correlation or env.id, "site": env.source.site}
         if rule.quiet:
@@ -575,6 +580,18 @@ class Paging:
             cause=env.id,
             published=env.sent,
         )
+
+    def _named(self, rule: PageRule, env: Envelope) -> str | None:
+        """The person an event names. None when that is nobody here, and the rule's role hears instead."""
+        said = lookup(env, str(rule.person))
+        if not isinstance(said, str) or ActorKind.of(said) is not ActorKind.PERSON:
+            return None
+        try:
+            self.svc.known(said)
+        except LookupError as e:
+            log.warning("page rule %s goes to %s: %s", rule.name, rule.to, e)
+            return None
+        return said
 
     # -- sending -----------------------------------------------------------------------------------------------
     def tick(self, at: datetime | None = None) -> int:
