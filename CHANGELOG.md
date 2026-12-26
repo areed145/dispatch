@@ -7,6 +7,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The project pages say what is built and what is on at the lake house (areed145/relay#290).
 - The terminal console's Home starts with what needs a look, without the banner, and a click or tap on a line opens the tab that has its
   rows. The footer has only the keys the highlighted row takes, and a column with nothing in it isn't shown (#85).
 - The terminal console has 5 tabs instead of 8: Home, My work, Cases, On call and Processes. Cases lists what waits for triage first,

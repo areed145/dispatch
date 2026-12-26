@@ -9,6 +9,9 @@ Dispatch's work is tracked in Relay's milestones for [phase 3](https://github.co
 | Piece | State |
 |---|---|
 | Cases, tasks, queues, claims, hand-offs, forms | Built, tested |
+| On call, pages, handovers | Built, tested |
+| Processes changed on a screen, and steps of their own for an alarm | Built, tested |
+| Decisions kept on a case | Built, tested; not installed at the lake |
 | `steps` process type, `task` and `queue_item` built in | Built, tested |
 | `rule` triggers with dedupe keys, open and close patterns | Built, tested, including over a real NATS |
 | SLAs and escalation sweep | Built, tested |
@@ -16,26 +19,19 @@ Dispatch's work is tracked in Relay's milestones for [phase 3](https://github.co
 | HTTP API, MCP server, CLI (`serve`, `mcp`, `demo`, `check`), console | Built, tested; the console is a terminal one, also in the browser |
 | SQLite and Postgres storage | SQLite tested; Postgres written against the same SQL, not yet run in CI |
 | BPMN process type | Not started |
-| Running at the houses | Deploy files in `deploy/`, checked end to end against Relay's hub config; not yet started on the NUC |
+| Running at the houses | On at the lake house since December 22, 2026, for both houses' alarms |
 
 ## Next steps
 
-1. **The alert-to-case flow at home** ([relay#15](https://github.com/areed145/relay/issues/15)): register
-   `src/dispatch/kinds/work.yaml` at the Relay hub, run Dispatch on the lake NUC with the `sigint-alerts` trigger, and
-   watch it in Relay's console. See [Run at home](../how-to/run-at-home.md). This waits on Sigint publishing its
-   alerts on Relay ([relay#10](https://github.com/areed145/relay/issues/10)).
-2. **The correlation rule** ([relay#12](https://github.com/areed145/relay/issues/12)): copy `correlation` from the
-   alert to the case, and on to its tasks and commands.
+1. **Playbooks** ([relay#53](https://github.com/areed145/relay/issues/53)): the lake's common alarms have steps agreed ahead of time. What is left is Seer citing them.
+2. **Case lifecycle** ([relay#85](https://github.com/areed145/relay/issues/85)): statuses, timestamps and what happens after a case is over.
 3. **A BPMN process type** ([relay#16](https://github.com/areed145/relay/issues/16)): person, agent and automated
    steps, exclusive gateways, timers, messages and called processes; drafts, checks and publishing. Port Fuzer's
    engine tests as the acceptance suite.
-4. **The web page** ([relay#17](https://github.com/areed145/relay/issues/17)): what the
-   [terminal console](../reference/console.md) already does (claim, complete with a form, hand off, a case with its history), in
-   the house style.
-5. **Approvals as tasks** ([relay#23](https://github.com/areed145/relay/issues/23)): a pending Helm command becomes
+4. **Approvals as tasks** ([relay#23](https://github.com/areed145/relay/issues/23)): a pending Helm command becomes
    a task for the right role.
-6. **Fuzer onto Dispatch** ([relay#18](https://github.com/areed145/relay/issues/18), phase 4): Fuzer's Work pages
+5. **Fuzer onto Dispatch** ([relay#18](https://github.com/areed145/relay/issues/18), phase 4): Fuzer's Work pages
    call Dispatch's API, and its processes become a process pack.
-7. **Shared foundations** ([milestone 8](https://github.com/areed145/relay/milestone/8)): people and roles from the
-   shared sign-in ([relay#35](https://github.com/areed145/relay/issues/35)) instead of `roles:` in config, and
+6. **Shared foundations** ([milestone 8](https://github.com/areed145/relay/milestone/8)): the shared sign-in
+   turned on ([relay#35](https://github.com/areed145/relay/issues/35)), so that roles don't come from config, and
    connectors to systems of record ([relay#39](https://github.com/areed145/relay/issues/39)).
