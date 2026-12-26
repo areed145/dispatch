@@ -40,6 +40,7 @@ triggers:
       scale: 1.0                         # optional: for drills that compress time
     group_by: data.root_entity           # optional: a knock-on alert joins the open case about its root
     window: 4h                           # optional: if that case opened at most this long before the alert
+    apart: [gas-high]                    # optional: alarms that always open a case of their own
     impact:                              # optional: ask Lattice what the case affects (needs lattice.url)
       depth: 6                           # how many relations away to look (1 to 12)
       priority: {service: high}          # affecting this entity kind makes the case at least this urgent
@@ -81,7 +82,10 @@ one page, and the case stays open until the last alert clears.
 
 - If its root has no open case (it cleared, or never needed one), or that case is older than `window`, the alert opens
   its own, and the next knock-on of the same root joins that one.
-- A more urgent knock-on raises the case and its open tasks to its priority.
+- A more urgent knock-on raises the case and its open tasks to its priority, and [rings](paging.md#one-page-per-case)
+  whoever has it.
+- An alarm that `apart` names, as `record` finds it, never joins another's case, whatever is failing upstream. Use it where a
+  coincidence would cost too much, such as gas at a well during a compressor trip. It can still be the root of others.
 - If a person merges the root's case into another, later knock-ons follow it there.
 - If a person declines the root as a false alarm, its knock-ons weren't its consequences: those still open get a new
   case together, back in triage.

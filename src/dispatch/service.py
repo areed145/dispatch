@@ -1525,10 +1525,13 @@ class DispatchService:
             correlation=case.correlation,
             actor=actor,
         )
-        if priority.rank < case.priority.rank:
+        raised = priority.rank < case.priority.rank
+        if raised:
             self._set_priority(case, priority, actor)
         if self.paging:
             self.paging.joined(case)
+            if raised:
+                self.paging.raised(case, member, priority, start)
         self._take_held(case, key, member)
 
     def _set_priority(self, case: Case, priority: Priority, actor: str) -> None:

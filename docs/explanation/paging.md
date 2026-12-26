@@ -42,7 +42,9 @@ a case.
 ## One page per case
 
 - **Knock-ons** that join a case don't page. They update the page its root sent, without a sound: *with 24 knock-on
-  alarms*.
+  alarms*. One that is more urgent than the case rings whoever has it, or whoever was paged while nobody does, with a
+  page of its own that names the alarm. An alarm that must never wait on another's case, such as gas, goes under the
+  trigger's [`apart`](triggers.md).
 - **A burst** of separate cases rings once. After a page, further ones to the same person for the same reason wait
   until `batch` is over and go as one that counts them and opens the triage queue. A more urgent one doesn't wait.
 - **A step that is one person's** has a page of its own, which opens its case.

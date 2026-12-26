@@ -24,6 +24,7 @@ Every rule lives in configuration; nothing about Sigint, Lattice or Home Assista
           scale: 1.0                          # for drills that compress time: a night in minutes
         group_by: data.root_entity            # an alert that names its root joins the root's open case
         window: 4h                            # when that case opened at most this long before the alert
+        apart: [gas-high]                     # alarms, by that name, that always open a case of their own
         impact:                               # ask Lattice what the case affects (needs ``lattice.url``)
           depth: 6                            # how many relations away to look
           priority: {service: high}           # affecting an entity of this kind makes the case at least this urgent
@@ -37,8 +38,8 @@ which then opens already cleared.
 With ``group_by``, one failure is one case. An alert that carries the field (Sigint's ``root_entity``, on an alert that
 is a knock-on of another) joins the open case of the same trigger about that entity: it becomes one of the case's alerts,
 with no triage, task or page of its own. With no such case, it opens its own, and the next knock-on of the same root
-joins that one. If the root's case is declined as a false alarm, the alerts grouped under it that are still open get a
-case again.
+joins that one. An alarm listed under ``apart`` never joins another's case. If the root's case is declined as a false
+alarm, the alerts grouped under it that are still open get a case again.
 
 A triaged case publishes ``work.<site>.case.triaged`` with the decision, a label for the source (``true`` when
 accepted, ``false`` when declined, ``consequential`` when merged into another case) and the ``source`` it came from:
@@ -138,6 +139,7 @@ class RuleConfig(BaseModel):
     sla_from: SlaFrom | None = None
     group_by: str | None = None
     window: str = "4h"
+    apart: list[str] = Field(default_factory=list)
     impact: ImpactRule | None = None
 
 
@@ -279,7 +281,8 @@ class RuleTrigger:
             key = self.key(env, env.kind)
             group = None
             if self.cfg.group_by:
-                root = lookup(env, self.cfg.group_by)
+                # an alarm that must never be somebody else's knock-on, whatever is failing upstream (relay#340)
+                root = None if lookup(env, self.cfg.record) in self.cfg.apart else lookup(env, self.cfg.group_by)
                 group = Group(
                     trigger=self.name,
                     root=str(root) if root else None,

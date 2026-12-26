@@ -5,6 +5,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Fixed
+
+- An alarm more urgent than the open case it joins rings whoever has the case, or whoever was paged while nobody does. It only raised
+  the case, so once somebody had accepted it nobody heard (areed145/relay#340).
+
 ### Changed
 
 - The project pages say what is built and what is on at the lake house (areed145/relay#290).
@@ -24,6 +29,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `apart` on a trigger with `group_by`: alarms that always open a case of their own, such as gas, whatever is failing upstream
+  (areed145/relay#340).
 - What a person decided on a case is kept, with why, the options, the evidence and the playbook step it came under (areed145/relay#52).
   A step can ask for it (`decision`, with `options`), and a process can need one before anyone closes its case
   (`requires_decision`); the lake's alarms do. A case whose alarm clears still closes, and says who has yet to say what they decided.
