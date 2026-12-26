@@ -62,7 +62,7 @@ from .settings import TOKEN, parse_duration
 from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warnings
 from .sites import ADDED_COLUMNS as COPY_COLUMNS
 from .sites import Hub, Sites
-from .triggers import Group, RuleTrigger, Trigger, covering
+from .triggers import AreaRule, Group, RuleTrigger, Trigger, covering
 
 log = logging.getLogger("dispatch.service")
 
@@ -152,8 +152,11 @@ GROUP = "_group"
 IMPACT = "_impact"
 # The alarm's time to respond, when its trigger takes it: within_s, the time it is due by, and the steps it times.
 RESPOND = "_respond"
-# The role a recipient rule sends the first step to, whoever the process names.
+# The role a recipient rule or an area sends the first step to, whoever the process names.
 TO = "_to"
+# The area the alarm was in when its case opened: the place's id and name, its role, and why it went elsewhere if it did.
+AREA = "_area"
+AREAS_S = 300.0  # how often Lattice is asked which things the areas are now
 # The commands for the case that Helm never saw take effect: [{id, action, at}].
 UNCONFIRMED = "_unconfirmed"
 
@@ -266,6 +269,10 @@ def _task(r: dict[str, Any]) -> Task:
     )
 
 
+def _root(group: Group | None) -> tuple[str, str | None] | None:
+    return (group.trigger, group.root) if group else None
+
+
 class DispatchService:
     def __init__(self, cfg: Config, db: Database, bus: Bus) -> None:
         self.file = self.cfg = cfg  # what the node's file says, and that with every site's setup added
@@ -289,6 +296,9 @@ class DispatchService:
         self.sites.fill()
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
+        # what Lattice last said is wrong with a trigger's areas, by its name, and the areas it said it of
+        self._misplaced_now: dict[str, tuple[AreaRule, list[str]]] = {}
+        self._areas_changed = asyncio.Event()
         self._heard: dict[str, str] = {}  # the consumers running now, and the pattern each reads
         self._setting_up, self._subscribing = asyncio.Lock(), asyncio.Lock()
         self.run: Running
@@ -310,6 +320,7 @@ class DispatchService:
         """Connect to Relay in the background, then subscribe the triggers and start the outbox and SLA sweep."""
         self._tasks.append(asyncio.create_task(self.connect(), name="dispatch-connect"))
         self._tasks.append(asyncio.create_task(self._sweeper(), name="dispatch-sla"))
+        self._tasks.append(asyncio.create_task(self._area_watch(), name="dispatch-areas"))
         if self.paging:
             self._catching_up = True
             self._tasks.append(asyncio.create_task(self._pager(), name="dispatch-pages"))
@@ -509,6 +520,11 @@ class DispatchService:
             changed = body != next((r["body"] for r in rows if r["site"] == site), None)
             plan = Plan(site=site, changed=changed, names=setup.names())
             plan.warnings = warnings(run, setup, lambda role: self._held(run.cfg, role)) + self._lost_rules(run)
+            theirs = {str(t.get("name")) for t in setup.triggers}
+            for t in run.triggers:
+                if t.name in theirs and isinstance(t, RuleTrigger) and (a := t.cfg.areas):
+                    wrong, unasked = await self._misplaced(t, a)
+                    plan.warnings += wrong + ([unasked] if unasked else [])
             plan.warnings += self._changed_steps(run, setup) + self._lost_steps(run)
             plan.warnings += [
                 f"the steps that {k.by} gave process {c.process!r} on a screen go with it"
@@ -528,6 +544,7 @@ class DispatchService:
                     self.outbox.record("setup.changed", f"setup:{site}", {"site": site, "by": by, **plan.names}, actor=by)
             self.left_out = left
             await self._put_to_work(run)
+            self._areas_changed.set()
             plan.warnings += [f"can't listen to {why}" for why in self.unheard.values()]
             if not self._reading.is_set():
                 plan.warnings.append("not connected to Relay yet: its triggers start listening when it is")
@@ -571,6 +588,15 @@ class DispatchService:
             return f"there is no trigger {rule.trigger!r} that opens cases by a rule"
         return self._unheard_role(cfg, rule.to, rule.quiet, at)
 
+    def unheard_by(self, role: str, at: datetime | None = None) -> str | None:
+        """Why nobody would hear by an area's role: ever, or at the time ``at``. Where Dispatch pages nobody, it is whether
+        anyone could find the work in their queue, by the config or by signing in."""
+        if self.cfg.paging is not None:
+            return self._unheard_role(self.cfg, role, False, at)
+        if (self.on_call(role, at).people if at else self._held(self.cfg, role)) or self._here(self.cfg).known(role):
+            return None
+        return f"nobody holds {role!r}"
+
     def _unheard_role(self, cfg: Config, role: str, quiet: bool, at: datetime | None = None) -> str | None:
         """Why a page to a role would reach nobody: ever, or at the time ``at``."""
         if cfg.paging is None:
@@ -587,8 +613,8 @@ class DispatchService:
     def triggers_for(self, subject: str | None = None) -> list[dict[str, Any]]:
         """The triggers that a recipient rule can name, or those of them that open a case on ``subject``: what each starts,
         and ``to``, whose queue its first step goes to when no rule says otherwise, or ``person`` when it is one person's.
-        ``alarms`` says the same of each alarm with a process of its own. One whose process isn't there is left out: it can't
-        open a case."""
+        ``alarms`` says the same of each alarm with a process of its own, and ``areas`` which role has which place. One whose
+        process isn't there is left out: it can't open a case."""
 
         def starts(t: RuleTrigger, process: str) -> dict[str, Any]:
             steps = self.processes.get(process).describe().get("steps", [])
@@ -607,13 +633,52 @@ class DispatchService:
                 log.warning("trigger %s can't open a case: %s", t.name, e)
                 continue
             own = {alarm: starts(t, p) for alarm, p in t.cfg.processes.items() if p in self.processes}
-            out.append({"name": t.name, "open": t.cfg.open, "when": t.cfg.when, **usual, "alarms": own})
+            areas = [{"place": p, "to": to} for p, to in t.cfg.areas.roles.items()] if t.cfg.areas else []
+            out.append({"name": t.name, "open": t.cfg.open, "when": t.cfg.when, **usual, "alarms": own, "areas": areas})
         return out
 
     def _lost_rules(self, run: Running | None = None) -> list[str]:
         """The rules that reach nobody now, and why: their alarms go where the trigger's process says."""
         whys = [(r.alarm, self.unheard_rule(r.rule, run)) for r in self.recipients.all()]
         return [f"nobody hears of {alarm!r} by its recipient rule: {why}" for alarm, why in whys if why]
+
+    async def _misplaced(self, t: RuleTrigger, areas: AreaRule) -> tuple[list[str], str | None]:
+        """What Lattice says is wrong with a trigger's areas, or why it couldn't be asked."""
+        wrong, unasked = await self.lattice.misplaced(list(areas.roles), areas.hierarchy)
+        said = f"trigger {t.name!r}: "
+        return [said + why for why in wrong], f"{said}Lattice couldn't be asked about its areas: {unasked}" if unasked else None
+
+    async def look_at_areas(self) -> None:
+        """Ask Lattice which things the areas are now, and what is wrong with them, for the health check. Not answering says
+        nothing new: the piece that stopped then is Lattice."""
+        for t in self.triggers:
+            if isinstance(t, RuleTrigger) and (a := t.cfg.areas):
+                wrong, unasked = await self._misplaced(t, a)
+                if unasked is None:
+                    self._misplaced_now[t.name] = (a, wrong)
+
+    async def _area_watch(self) -> None:
+        while True:
+            self._areas_changed.clear()
+            try:
+                await self.look_at_areas()
+            except Exception:
+                log.exception("looking at the areas failed")
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._areas_changed.wait(), AREAS_S)
+
+    def _lost_areas(self) -> list[str]:
+        """The areas that reach nobody now, and why: their alarms go where the trigger's process says."""
+        out = []
+        for t in self.triggers:
+            if not isinstance(t, RuleTrigger) or (a := t.cfg.areas) is None:
+                continue
+            roles = list(dict.fromkeys(a.roles.values()))
+            whys = [why for role in roles if (why := self.unheard_by(role))]
+            out += [f"trigger {t.name!r} sends nothing by area where {why}" for why in whys]
+            of, wrong = self._misplaced_now.get(t.name, (None, []))
+            out += wrong if of == a else []  # else it was said of areas the trigger no longer has
+        return out
 
     @staticmethod
     def _not_an_agent(by: str, what: str = "who hears about what") -> None:
@@ -747,7 +812,7 @@ class DispatchService:
             row |= {"match": t.patterns(), "when": [{}], "note": unread}
             if isinstance(t, RuleTrigger):
                 row |= {"match": [t.cfg.open], "when": [t.cfg.when], "title": t.cfg.title, "process": t.cfg.process}
-                row["alarms"] = to.get("alarms", {})
+                row |= {"alarms": to.get("alarms", {}), "areas": to.get("areas", [])}
         row |= {"id": rule_id(kind, name), "kind": kind, "name": name, "site": site, "own": own, "can": can, "change": change}
         row["unread"] = unread is not None
         row |= {"version": kept.version if kept else 0, "at": kept.at if kept else None, "by": kept.by if kept else None}
@@ -1106,6 +1171,7 @@ class DispatchService:
         wrong += [f"{site}'s setup is left out: {why}" for site, why in self.left_out.items()]
         wrong += [f"can't listen to {why}" for why in self.unheard.values()]
         wrong += self._lost_rules()
+        wrong += self._lost_areas()
         wrong += self._lost_words()
         wrong += self._lost_steps()
         if self.hub and self.hub.waiting and self._reading.is_set():
@@ -1182,6 +1248,7 @@ class DispatchService:
             "facts": [f.model_dump(mode="json") for f in self._facts(c)] if c.state is not CaseState.OPEN else [],
             "alerts": self.alerts_of(c),
             "impact": c.data.get(IMPACT) or [],
+            "area": c.data.get(AREA),
             "pages": self.paging.of(c) if self.paging else [],
             "history": self.outbox.history(c.id),
         }
@@ -1439,6 +1506,7 @@ class DispatchService:
         group: Group | None = None,
         impact: list[dict[str, Any]] | None = None,
         to: str | None = None,
+        area: dict[str, Any] | None = None,
     ) -> Case:
         """Start a case. With a ``key`` that matches an open case, that case is returned and counted again instead.
 
@@ -1450,7 +1518,8 @@ class DispatchService:
 
         ``group`` lets a knock-on alert join the open case about its root instead of opening one (:meth:`joins`).
         ``impact`` is what Lattice says is downstream of the entities, kept on the case and sent when it opens.
-        ``to`` is the role whose queue the first step goes to, whoever the process names (:mod:`dispatch.recipients`)."""
+        ``to`` is the role whose queue the first step goes to, whoever the process names (:mod:`dispatch.recipients`),
+        and ``area`` the place that role has, or why no area says who hears."""
         proc = self.processes.get(process)
         root: Case | None = None
         with self.db.transaction():
@@ -1529,6 +1598,8 @@ class DispatchService:
                 case.data.setdefault("assignee", assignee)
             if to:
                 case.data[TO] = to
+            if area:
+                case.data[AREA] = area
             self.db.execute(
                 "INSERT INTO dispatch_cases (id, process, title, state, priority, site, entities, data, key, correlation, "
                 "opened, triage, steps) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1680,7 +1751,9 @@ class DispatchService:
         people = "SELECT id FROM dispatch_tasks WHERE case_id = ? AND COALESCE(queue, '') NOT LIKE ?"
         # the first step that is not an agent's
         if to and not str(queue).startswith("agent:") and not self.db.one(people, (case.id, "agent:%")):
-            if why := self._unheard_role(self.cfg, to, False, t):  # someone held it when the alarm arrived
+            if (
+                why := self.unheard_by(to, t) if AREA in case.data else self._unheard_role(self.cfg, to, False, t)
+            ):  # someone held it when the alarm arrived
                 log.warning("step %s of case %s goes where its process says, not to %r: %s", step.name, case.id, to, why)
             else:
                 assignee, queue = None, to
@@ -2370,6 +2443,7 @@ class DispatchService:
 
     async def decline(self, case_id: str, by: str, reason: str = "") -> dict[str, Any]:
         """Not a real problem: the case closes as declined, leaves the metrics, and the source learns it was false."""
+        areas = await self._areas_after(case_id)  # before anything is written, since Lattice may be slow
         with self.db.transaction():
             case = self._in_triage(case_id, by)
             self.db.execute("UPDATE dispatch_cases SET triage = ? WHERE id = ?", (Triage.DECLINED.value, case.id))
@@ -2386,6 +2460,8 @@ class DispatchService:
                 s["priority"] = Priority(s["priority"])
                 s["group"] = Group.model_validate(s["group"]) if s["group"] else None
                 s["process"] = self._still_here(s["process"], s["group"], case)
+                if not s.get("to"):  # else a person said who hears about that alarm
+                    s["to"], s["area"] = areas.get(_root(s["group"]), (None, None))
                 await self.start_case(
                     **s,
                     key=r["key"],
@@ -2394,6 +2470,24 @@ class DispatchService:
                     actor=by,
                 )
         return self.case_detail(case_id)
+
+    async def _areas_after(self, case_id: str) -> dict[tuple[str, str | None] | None, tuple[str | None, dict[str, Any] | None]]:
+        """Who has the area of the case that the open knock-ons of each root would get if this one is declined: that of the
+        first, as the rest join it."""
+        rows = self.db.query(
+            "SELECT * FROM dispatch_alerts WHERE case_id = ? AND joined = 'grouped' ORDER BY at, member", (case_id,)
+        )
+        alerts = self.case(case_id).data.get(ALERTS) or {} if rows else {}
+        triggers = {t.name: t for t in self.triggers if isinstance(t, RuleTrigger)}
+        out: dict[tuple[str, str | None] | None, tuple[str | None, dict[str, Any] | None]] = {}
+        for r in rows:
+            start = loads(r["start"]) if r["start"] and alerts.get(r["member"]) == "open" else {}
+            if not start.get("group") or start.get("to"):
+                continue
+            root = _root(group := Group.model_validate(start["group"]))
+            if root not in out and (trigger := triggers.get(group.trigger)):
+                out[root] = await trigger.area(start["entities"], self)
+        return out
 
     @staticmethod
     def _triage_decision(decided: str, why: str) -> DecisionMade:

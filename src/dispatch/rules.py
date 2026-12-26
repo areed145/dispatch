@@ -124,6 +124,9 @@ class StandingRule(BaseModel):
     alarms: dict[str, dict[str, Any]] = Field(
         default_factory=dict, description="The alarms with a process of their own: which, and whose queue its first step goes to"
     )
+    areas: list[dict[str, str]] = Field(
+        default_factory=list, description="The places whose alarms go to a role of their own: which, and the role"
+    )
     own: dict[str, Any] = Field(description="What it says without the change")
     can: list[str] = Field(description="What a change may say about it")
     change: RuleChange | None

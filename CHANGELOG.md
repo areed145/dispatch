@@ -31,6 +31,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A trigger can send an alarm to whoever has the place it is in, such as a pumper's route: `areas` names places in a Lattice
+  hierarchy and the role that has each. An alarm in none of them, or that Lattice doesn't answer for, goes where the process says
+  (areed145/relay#343).
 - A big case asks for a short retrospective once it is over (areed145/relay#59): Dispatch writes what happened, and whoever worked it adds
   the lesson, why, and what is left to do, each of which opens a case. `retrospectives` in the config file says which cases are big, and a
   person can change it on a screen; without it nothing changes. `POST /cases/{id}/retrospective` and `/skip`, `GET /retrospectives`,

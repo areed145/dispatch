@@ -258,6 +258,13 @@ def holder(t: Row) -> str:
     return f"{who}, offered to {offer.get('person') or offer.get('role')} by {offer.get('by')}" if offer else who
 
 
+def _area(area: Row) -> str:
+    """The place whose role hears of a case, or why its process said who does instead."""
+    place = str(area.get("name") or area.get("id") or "none")
+    why = area.get("why")
+    return f"{place}, to {area.get('role')}" if not why else f"{place}, so its process says who hears: {why}"
+
+
 def case_view(c: Row) -> RenderableType:
     """One case: what to do about it, its steps, the alerts it holds, who was told, and what happened."""
     d = c.get("data") or {}
@@ -286,6 +293,8 @@ def case_view(c: Row) -> RenderableType:
         about.insert(1, ("outcome", str(c["outcome"])))
     if c.get("entities"):
         about.append(("about", ", ".join(map(str, c["entities"]))))
+    if area := c.get("area"):
+        about.append(("area", _area(area)))
     if c.get("impact"):
         about.append(("affects", ", ".join(str(x.get("name") or x.get("id")) for x in c["impact"])))
     out += [Text(""), grid(*about)]

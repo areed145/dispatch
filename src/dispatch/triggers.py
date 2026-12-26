@@ -25,6 +25,10 @@ Every rule lives in configuration; nothing about Sigint, Lattice or Home Assista
         group_by: data.root_entity            # an alert that names its root joins the root's open case
         window: 4h                            # when that case opened at most this long before the alert
         apart: [gas-high]                     # alarms, by that name, that always open a case of their own
+        areas:                                # who hears by where it is, asked of Lattice (needs ``lattice.url``)
+          hierarchy: routes                   # which of its hierarchies says so (may be left out when there is one)
+          roles:                              # a place, by its Lattice id or a reference, and the role that has it
+            af_element=northfield/north: north-pumper
         impact:                               # ask Lattice what the case affects (needs ``lattice.url``)
           depth: 6                            # how many relations away to look
           priority: {service: high}           # affecting an entity of this kind makes the case at least this urgent
@@ -41,6 +45,10 @@ with no triage, task or page of its own. With no such case, it opens its own, an
 joins that one. An alarm listed under ``apart`` never joins another's case. If the root's case is declined as a false
 alarm, the alerts grouped under it that are still open get a case again.
 
+With ``areas``, the first step that people do goes to the role that has the nearest place above the thing the alarm is
+about, so one added there later is covered. An alarm in no area, one Lattice doesn't answer for, and one whose role
+nobody holds at that hour go where the process says. A recipient rule for the alarm goes before its area.
+
 A triaged case publishes ``work.<site>.case.triaged`` with the decision, a label for the source (``true`` when
 accepted, ``false`` when declined, ``consequential`` when merged into another case) and the ``source`` it came from:
 the trigger, the event's kind and id, and the ``feedback`` ref. The source (Sigint) learns from it; Dispatch never
@@ -54,7 +62,7 @@ from collections.abc import Container
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from relay import Envelope
 from relay.subjects import check_pattern
 
@@ -102,6 +110,23 @@ class Group(BaseModel):
     since: datetime
 
 
+class AreaRule(BaseModel):
+    """Which role hears about what is under which place in Lattice (areed145/relay#343)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    hierarchy: str | None = None
+    roles: dict[str, str] = Field(min_length=1)
+
+    @field_validator("roles")
+    @classmethod
+    def _people(cls, v: dict[str, str]) -> dict[str, str]:
+        for place, role in v.items():
+            if not role or role.startswith("agent:"):
+                raise ValueError(f"the area {place!r} must go to a role that people hold, not {role!r}")
+        return v
+
+
 class ImpactRule(BaseModel):
     """Ask Lattice what is downstream of a case's entities, and let what it is raise the priority (relay#72)."""
 
@@ -140,6 +165,7 @@ class RuleConfig(BaseModel):
     group_by: str | None = None
     window: str = "4h"
     apart: list[str] = Field(default_factory=list)
+    areas: AreaRule | None = None
     impact: ImpactRule | None = None
 
     @model_validator(mode="after")
@@ -263,6 +289,19 @@ class RuleTrigger:
             own = None
         return own or self.cfg.process
 
+    async def area(self, entities: list[str], svc: DispatchService) -> tuple[str | None, dict[str, Any] | None]:
+        """The role that has the area these are in, if somebody holds it now, and what to keep on the case about it."""
+        if self.cfg.areas is None:
+            return None, None
+        roles = self.cfg.areas.roles
+        found = await svc.lattice.area(entities, list(roles), self.cfg.areas.hierarchy)
+        to = roles[found.place] if found.place else None
+        why = svc.unheard_by(to, at=now()) if to else found.why
+        if why:
+            log.info("%s goes where %s's process says, not by its area: %s", ", ".join(entities), self.name, why)
+        kept = {"id": found.id, "name": found.name, "role": to, "why": why}
+        return None if why else to, {k: v for k, v in kept.items() if v is not None}
+
     def _open_kind(self) -> str:
         parts = self.cfg.open.split(".")
         return f"{parts[0]}.{parts[2]}.{parts[3]}" if len(parts) == 4 else self.cfg.open
@@ -296,8 +335,12 @@ class RuleTrigger:
                     root=str(root) if root else None,
                     since=env.time - parse_duration(self.cfg.window),
                 )
+            to, area = told.rule.to if told else None, None
             priority, impact = self.priority(env), None
-            if self.cfg.impact and svc.joins(key, group) is None:  # only a case about to open is worth asking for
+            opens = svc.joins(key, group) is None  # only a case about to open is worth asking Lattice for
+            if opens and told is None:
+                to, area = await self.area(env.entities, svc)
+            if opens and self.cfg.impact:
                 impact = await svc.lattice.downstream(env.entities, self.cfg.impact.depth)
                 priority = self.cfg.impact.raised(priority, impact or [])
             await svc.start_case(
@@ -317,7 +360,8 @@ class RuleTrigger:
                 source=self.source(env),
                 group=group,
                 impact=impact,
-                to=told.rule.to if told else None,
+                to=to,
+                area=area,
             )
         elif self.cfg.close and matches(self.cfg.close, subject):
             key = self.key(env, self._open_kind())
