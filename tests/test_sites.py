@@ -305,19 +305,22 @@ async def test_a_site_that_loses_its_connection_while_starting_still_pages(monke
         raise ConnectionError("no connection")
 
     async with pair() as p:
-        svc = DispatchService(p.site.file, Database("memory"), bus := MemoryBus("dispatch", "hewie"))
+        file = p.site.file.model_copy(update={"sla": p.site.file.sla.model_copy(update={"sweep": "50ms"})})
+        svc = DispatchService(file, Database("memory"), bus := MemoryBus("dispatch", "hewie"))
         with monkeypatch.context() as m:
             m.setattr(bus, "answer", lost)
             await svc.connect()
         assert svc.hub and svc._reading.is_set()
         assert "no connection" in svc.health()["detail"]
-        await svc.hub.answer()  # as each sweep does
-        assert svc.hub.waiting is None and svc.health()["ok"]
+        await svc.start()
+        await eventually(lambda: svc.hub is not None and svc.hub.waiting is None)  # the sweep tries again
+        assert svc.health()["ok"]
         await svc.stop()
 
 
-async def test_someone_the_site_does_not_know_does_not_silence_its_rota() -> None:
-    async with pair(hub={"roles": ROLES | {"lee": ["ops"]}}) as p:
+@pytest.mark.parametrize("sign_in", [None, {"issuer": "https://id.example.net", "audience": ["conn"]}])
+async def test_someone_the_site_does_not_know_does_not_silence_its_rota(sign_in: dict[str, Any] | None) -> None:
+    async with pair(hub={"roles": ROLES | {"lee": ["ops"]}}, site={"sign_in": sign_in}) as p:
         await p.hub.override("ops", "lee", "adam", ends=now() + timedelta(hours=8))
         before = p.site.on_call("ops").people
         await p.copied()
@@ -356,7 +359,10 @@ async def test_a_copy_is_the_same_as_the_case() -> None:
             await p.copied()
             for case in p.site.cases():
                 there = p.hub.sites.detail(case.id)
-                assert there and there | {"copied": None} == loads(dumps(p.site.case_detail(case.id)))
+                own = loads(dumps(p.site.case_detail(case.id)))
+                for e in own["history"]:
+                    e.pop("sent")
+                assert there and there | {"copied": None} == own
         had = p.hub.db.one("SELECT store, version FROM dispatch_sites") or {}
         assert p.site.hub
         got = await p.site.hub.copies({"store": had["store"], "since": had["version"], "overrides": []}, "lake")
@@ -367,11 +373,56 @@ async def test_a_site_put_back_from_a_backup_starts_again() -> None:
     async with pair() as p:
         await p.alert()
         await p.copied()
-        p.hub.db.execute("UPDATE dispatch_sites SET version = 9999")  # the hub is ahead of what the site has now
-        p.hub.db.execute("UPDATE dispatch_copies SET state = 'closed'")
-        before = p.site.hub and p.site.hub.store
-        assert [c["state"] for c in await p.copied()] == ["open"]
-        assert p.site.hub and p.site.hub.store != before
+        old = Database("memory")
+        p.site.db._conn.backup(old._conn)
+        await p.alert(alert="lost")
+        assert len(await p.copied()) == 2
+
+        site = DispatchService(p.site.file, old, MemoryBus("dispatch", "hewie"))
+        await site.connect()
+        p.wires[0].links["hewie"] = site.bus  # type: ignore[assignment]
+        said = {"source": Source(service="sigint", site="hewie"), "entities": []}
+        for n in range(5):  # more than was lost, before the hub asks again
+            await site.bus.deliver(Envelope(kind="sigint.alert.opened", data={"alert_id": f"new-{n}"}, **said))  # type: ignore[attr-defined]
+        assert {c["id"] for c in await p.copied()} == {c.id for c in site.cases()}
+        await site.stop()
+
+
+async def test_only_what_comes_from_this_store_counts_as_had() -> None:
+    async with pair() as p:
+        await p.alert()
+        await p.copied()
+        assert p.site.hub
+        got = await p.site.hub.copies({"store": "another", "since": 1, "overrides": []}, "lake")
+        assert len(got["cases"]) == 1
+
+
+async def test_a_page_that_goes_on_reaches_the_copy() -> None:
+    escalation = {"escalation": {"ops": [{"to": "ops"}, {"to": "eng", "after": "5m"}]}, "batch": "0s"}
+    async with pair(paging=escalation) as p:
+        await p.alert()
+        [case] = await p.copied()
+        before = p.site.case_detail(case["id"])["pages"]
+        p.site.page(now() + timedelta(minutes=6))
+        await p.copied()
+        after = p.site.case_detail(case["id"])["pages"]
+        there = p.hub.sites.detail(case["id"])
+        assert there and there["pages"] == loads(dumps(after)) != loads(dumps(before))
+
+
+async def test_the_hub_runs_no_trigger_of_any_type_for_a_site() -> None:
+    class Mine:
+        name = "mine"
+        heard: list[str] = []
+
+        async def handle(self, env: Envelope, svc: Any) -> None:
+            self.heard.append(env.source.site)
+
+    async with pair() as p:
+        p.hub.triggers.append(Mine())  # type: ignore[arg-type]
+        for site in ("hewie", "lake"):
+            await p.hub._handler("mine")(Envelope(source=Source(service="x", site=site), kind="x.y.z", data={}))
+        assert Mine.heard == ["lake"]
 
 
 async def test_only_the_hub_is_answered() -> None:
@@ -456,7 +507,7 @@ async def test_the_hub_pages_whoever_has_the_step_when_a_command_for_a_sites_cas
         await p.wires[0].deliver(env)
         await p.hub.outbox.flush()
         [page] = [e for e in pages(p.hub) if e.kind == "work.page.requested"]
-        assert page.data["role"] == "eng"
+        assert page.data["role"] == "eng" and page.data["priority"] == "urgent"
 
 
 async def test_the_hub_leaves_what_a_site_says_to_the_site() -> None:

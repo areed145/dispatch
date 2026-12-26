@@ -70,7 +70,8 @@ CREATE TABLE IF NOT EXISTS dispatch_sites (
   roles   TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS dispatch_store (
-  id TEXT PRIMARY KEY
+  id    TEXT PRIMARY KEY,
+  given INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS dispatch_changed (
   version {serial},
@@ -359,10 +360,11 @@ class Hub:
         self.svc, self.db = svc, svc.db
         self.db.script(DDL)
         with self.db.transaction():
-            row = self.db.one("SELECT id FROM dispatch_store")
+            row = self.db.one("SELECT id, given FROM dispatch_store")
             self.store = str(row["id"]) if row else secrets.token_hex(8)
             if row is None:
-                self.db.execute("INSERT INTO dispatch_store (id) VALUES (?)", (self.store,))
+                self.db.execute("INSERT INTO dispatch_store (id, given) VALUES (?, 0)", (self.store,))
+            self.given = int(row["given"]) if row else 0  # the newest version the hub was told of
         note_changes(self.db, [t for t in SHOWN if t != "dispatch_pages" or svc.paging])
         self.heard = now()  # it gets its full patience after a start
         self.waiting: str | None = "it hasn't started yet"  # why the hub gets no answers
@@ -395,19 +397,23 @@ class Hub:
         self.heard = now()
         self._on_call(asked.get("overrides") or [])
         since = int(asked.get("since") or 0) if asked.get("store") == self.store else 0
-        last = self.db.one("SELECT MAX(version) AS v FROM dispatch_changed") or {}
-        if since > int(last.get("v") or 0):  # an older database was put back, so the hub has cases from after it
-            self.store, since = secrets.token_hex(8), 0
-            self.db.execute("UPDATE dispatch_store SET id = ?", (self.store,))
-        rows = self.db.query(
-            "SELECT case_id, MAX(version) AS version FROM dispatch_changed WHERE version > ? GROUP BY case_id "
-            "ORDER BY MAX(version) LIMIT ?",
-            (since, MOST + 1),
-        )
+        if since > self.given:  # an older database was put back, so the hub has cases from after it
+            self.store, self.given, since = secrets.token_hex(8), 0, 0
+            self.db.execute("UPDATE dispatch_store SET id = ?, given = 0", (self.store,))
+        with self.db.transaction():
+            if self.db.dialect == "postgres":  # wait for whoever is writing: their change may have a version before the last
+                self.db.execute("LOCK TABLE dispatch_changed IN SHARE MODE")
+            rows = self.db.query(
+                "SELECT case_id, MAX(version) AS version FROM dispatch_changed WHERE version > ? GROUP BY case_id "
+                "ORDER BY MAX(version) LIMIT ?",
+                (since, MOST + 1),
+            )
         cases: list[dict[str, Any]] = []
         room, version = ROOM, since
         for r in rows[:MOST]:
             body = self.svc.case_detail(r["case_id"])
+            for e in body["history"]:  # whether this site's Relay has it yet is nothing the hub is told of when it changes
+                e.pop("sent", None)
             size = len(dumps(body))
             for part in ("history", "pages", "alerts", "impact", "data"):  # the hub has every event on Relay as well
                 if size > ROOM:
@@ -417,6 +423,9 @@ class Hub:
                 break
             cases.append(body)
             room, version = room - size, int(r["version"])
+        if version > self.given:  # before the hub has it, so what the hub has is never newer than this says
+            self.given = version
+            self.db.execute("UPDATE dispatch_store SET given = ?", (version,))
         people = {*self.svc.cfg.roles, *(p for x in self.svc.rota() for p in x.people)}
         return {
             "store": self.store,
@@ -433,13 +442,13 @@ class Hub:
         assert link is not None
         want = {o.id: o for x in given if (o := Override.model_validate(x)).role in link.roles}
         # nobody here could page them, and in place of the rota they would keep everyone else from being paged
-        problems = []
-        for o in list(want.values()):
-            try:
-                self.svc.known(o.person)
-            except LookupError as e:
-                del want[o.id]
-                problems.append(f"{o.role} still goes by the rota here, not by the override made at {link.site}: {e}")
+        unknown = [o for o in want.values() if o.person not in self.svc.people()]
+        problems = [
+            f"{o.role} still goes by the rota here: {o.person}, put on call at {link.site}, is in no role or rota"
+            for o in unknown
+        ]
+        for o in unknown:
+            del want[o.id]
         if problems != self._problems:
             self._problems = problems
             for p in problems:

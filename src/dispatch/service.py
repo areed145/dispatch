@@ -1288,6 +1288,10 @@ class DispatchService:
         roles = {*self.cfg.on_call.rotas, *(o.role for o in self.overrides(at)), *held}
         return [self.on_call(r, at) for r in sorted(roles)]
 
+    def people(self) -> set[str]:
+        """Everyone the roles or a rota name: who a page can be sent to."""
+        return {*self.cfg.roles, *(p for shifts in self.cfg.on_call.rotas.values() for s in shifts for p in s.people)}
+
     async def override(self, role: str, person: str, by: str, *, ends: datetime, starts: datetime | None = None) -> Override:
         """Put someone on call for a role until ``ends``, in place of whoever its rota says. Pages and the role's
         queue go to them from ``starts`` (now, unless given)."""
@@ -1295,7 +1299,7 @@ class DispatchService:
             raise LookupError(f"no role {role!r} (have: {', '.join(known)})")
         if ActorKind.of(person) is not ActorKind.PERSON or ActorKind.of(by) is not ActorKind.PERSON:
             raise WorkError("who is on call is a person's to decide, and a person is who is on call")
-        people = {*self.cfg.roles, *(p for shifts in self.cfg.on_call.rotas.values() for s in shifts for p in s.people)}
+        people = self.people()
         if person not in people:  # a misspelled name would send every page to nobody
             raise LookupError(f"no person {person!r} in roles or a rota (have: {', '.join(sorted(people))})")
         t = now()
