@@ -226,6 +226,7 @@ class Door:
         self.callers = callers
         self.sign_in = SignIn(sign_in, transport) if sign_in else None
         self.roles = roles
+        self.vouched: dict[str, Actor] = {}  # a key used once, for a request that the hub passed on
         for c in callers:
             if not c.token:
                 log.warning("%s has no token set, so it can't get in", c.name)
@@ -238,6 +239,8 @@ class Door:
         return None
 
     async def who(self, authorization: str) -> Actor:
+        if known := self.vouched.get(authorization.removeprefix("Bearer ").strip()):
+            return known
         if not (self.token or self.callers or self.sign_in):
             return ANYONE
         got = authorization.removeprefix("Bearer ").strip()
@@ -251,6 +254,25 @@ class Door:
             except SignInError as e:
                 raise HTTPException(401, f"this sign-in was not accepted: {e}") from e
         raise HTTPException(401, "a valid bearer token is required")
+
+
+def sent_on(door: Door, who: Actor, authorization: str) -> dict[str, Any]:
+    """What the hub says of whoever asked, for the site that works the case. Only a person's own sign-in goes along: a
+    token for this Dispatch is nobody else's business."""
+    got = authorization.removeprefix("Bearer ").strip()
+    signed_in = door.sign_in is not None and who.name is not None and door.caller(got) is None
+    return {"name": who.name} | ({"token": got} if signed_in else {})
+
+
+async def sent_by_hub(door: Door, said: dict[str, Any]) -> Actor:
+    """Who a request that the hub passed on is from. Where people sign in here, a person is only who their own sign-in says."""
+    name = said.get("name")
+    if door.sign_in and (name is None or ActorKind.of(name) is ActorKind.PERSON):
+        try:
+            return await door.sign_in.person(str(said.get("token") or ""))
+        except SignInError as e:
+            raise HTTPException(401, f"this sign-in was not accepted at this site: {e}") from e
+    return Actor(name, ActorKind.of(name) if name else None, None, frozenset([May.WORK]))
 
 
 NO_SETUP = "{} may not change a site's setup: that takes a caller with may: [setup], or a role in sign_in.setup"
