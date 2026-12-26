@@ -19,7 +19,8 @@ import logging
 import os
 import shlex
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -132,6 +133,24 @@ class SignIn:
         return good and until.isdigit() and int(until) > time.time()
 
 
+@dataclass(frozen=True)
+class Person:
+    """Someone a piece's own sign-in vouches for: who, what their console's environment gets, and when that ends (Unix time)."""
+
+    name: str
+    env: Mapping[str, str]
+    until: float
+
+
+@dataclass(frozen=True)
+class People:
+    """How people sign in to a piece themselves, in place of its token. ``who`` says who a browser's cookies prove, or None, and
+    ``page`` is where they sign in: it takes the address to come back to as ``?next=``."""
+
+    who: Callable[[Mapping[str, str]], Awaitable[Person | None]]
+    page: str = "/login"
+
+
 def _same_origin(ws: WebSocket) -> bool:
     """Whether the socket was opened by this server's own page. A browser always says; other clients may not."""
     origin = ws.headers.get("origin")
@@ -168,6 +187,7 @@ def mount(
     env: Mapping[str, str],
     token: str | None = None,
     sign_in: bool = True,
+    people: People | None = None,
     tabs: Sequence[str] = (),
     limit: int = 8,
 ) -> None:
@@ -179,6 +199,10 @@ def mount(
 
     With a ``token``, a browser signs in with it first. With ``sign_in`` off, anyone who can reach the server can open
     the console, and read what it shows with the token in its ``env``; the HTTP API still asks for the token.
+
+    With ``people``, each person signs in with the piece's own sign-in instead, whatever ``token`` and ``sign_in`` say. Their
+    console runs with what that sign-in gives it, and ends with it: the page then signs in again and carries on in the same tab.
+    The page also looks now and then whether they are still the one signed in, so that signing out elsewhere closes it.
 
     A browser can keep one line of text for its console, such as how a person arranged a screen, because the console's process
     ends with the page and the piece may have nowhere of its own for it. ``app.open_url("#keep:" + quote(text), new_tab=False)``
@@ -192,11 +216,24 @@ def mount(
     page = page.replace("{{switch}}", "" if links(wrong=log.warning) else "hidden")
     running: set[ConsoleProcess] = set()
 
+    async def known(cookies: Mapping[str, str]) -> Person | None:
+        person = await people.who(cookies) if people is not None else None
+        return person if person is not None and person.until > time.time() else None
+
     async def index(request: Request) -> Response:
         return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
     async def session(request: Request) -> Response:
-        """GET says whether this browser may open the console; POST ``{"token": ...}`` signs it in."""
+        """GET says whether this browser may open the console, and where people sign in if it may not; POST ``{"token": ...}``
+        signs it in."""
+        if people is not None:
+            if request.method == "POST":
+                return JSONResponse({"detail": f"people sign in at {people.page}"}, status_code=403)
+            person = await known(request.cookies)
+            return JSONResponse(
+                {"ok": person is not None, "login": people.page, "name": person and person.name},
+                status_code=200 if person else 401,
+            )
         if request.method == "GET":
             ok = signed.ok(request.cookies)
             return JSONResponse({"ok": ok}, status_code=200 if ok else 401)
@@ -215,7 +252,8 @@ def mount(
         await ws.accept()  # first, so that the page can read why it was closed
         if not _same_origin(ws):
             return await ws.close(ELSEWHERE)
-        if not signed.ok(ws.cookies):
+        person = await known(ws.cookies)
+        if not (person if people is not None else signed.ok(ws.cookies)):
             return await ws.close(SIGN_IN)
         if len(running) >= limit:
             return await ws.close(FULL)
@@ -225,14 +263,18 @@ def mount(
             args.append("--no-splash")
         if (tab := q.get("tab")) in tabs:
             args += ["--tab", str(tab)]
-        console = ConsoleProcess(args, {**env, **_zone(q.get("tz")), **_kept(q.get("kept"))}, ws)
+        theirs = person.env if person else {}
+        console = ConsoleProcess(args, {**env, **theirs, **_zone(q.get("tz")), **_kept(q.get("kept"))}, ws)
         running.add(console)
         reading: asyncio.Task[None] | None = None
+        ran_out = False
         try:
             await console.start(_cells(q.get("width"), 80), _cells(q.get("height"), 24))
             reading = asyncio.create_task(_read(ws, console))
             ended = asyncio.create_task(console.ended.wait())
-            await asyncio.wait({reading, ended}, return_when=asyncio.FIRST_COMPLETED)
+            left = max(person.until - time.time(), 0) if person else None
+            done, _ = await asyncio.wait({reading, ended}, timeout=left, return_when=asyncio.FIRST_COMPLETED)
+            ran_out = not done
             ended.cancel()
         finally:
             try:
@@ -247,7 +289,7 @@ def mount(
                 finally:
                     running.discard(console)
         with contextlib.suppress(RuntimeError, WebSocketDisconnect):  # already closed by the page
-            await ws.close(QUIT if console.quit else STOPPED)
+            await ws.close(SIGN_IN if ran_out else QUIT if console.quit else STOPPED)
 
     static = Path(os.path.dirname(textual_serve.__file__)) / "static"
     app.router.routes += [

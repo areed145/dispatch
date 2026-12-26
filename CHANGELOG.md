@@ -12,6 +12,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The files every piece's terminal console shares are Relay's latest: a console can open with a person's own sign-in
+  (areed145/relay#368). Nothing here uses it yet.
 - The files every piece's terminal console shares are Relay's latest: a console can have the browser keep a line of text
   (areed145/relay#339). Nothing here uses it yet.
 - The project pages say what is built and what is on at the lake house (areed145/relay#290).
