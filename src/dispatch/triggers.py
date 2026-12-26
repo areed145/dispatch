@@ -289,16 +289,16 @@ class RuleTrigger:
             own = None
         return own or self.cfg.process
 
-    async def area(self, env: Envelope, key: str, svc: DispatchService) -> tuple[str | None, dict[str, Any] | None]:
-        """The role that has the area this alarm is in, if somebody holds it now, and what to keep on the case about it."""
-        if self.cfg.areas is None or svc.open_case_by_key(key):  # a repeat: its case is somebody's already
+    async def area(self, entities: list[str], svc: DispatchService) -> tuple[str | None, dict[str, Any] | None]:
+        """The role that has the area these are in, if somebody holds it now, and what to keep on the case about it."""
+        if self.cfg.areas is None:
             return None, None
         roles = self.cfg.areas.roles
-        found = await svc.lattice.area(env.entities, list(roles), self.cfg.areas.hierarchy)
+        found = await svc.lattice.area(entities, list(roles), self.cfg.areas.hierarchy)
         to = roles[found.place] if found.place else None
         why = svc.unheard_by(to, at=now()) if to else found.why
         if why:
-            log.info("%s goes where %s's process says, not by its area: %s", ", ".join(env.entities) or env.id, self.name, why)
+            log.info("%s goes where %s's process says, not by its area: %s", ", ".join(entities), self.name, why)
         kept = {"id": found.id, "name": found.name, "role": to, "why": why}
         return None if why else to, {k: v for k, v in kept.items() if v is not None}
 
@@ -335,9 +335,12 @@ class RuleTrigger:
                     root=str(root) if root else None,
                     since=env.time - parse_duration(self.cfg.window),
                 )
-            to, area = (told.rule.to, None) if told else await self.area(env, key, svc)
+            to, area = told.rule.to if told else None, None
             priority, impact = self.priority(env), None
-            if self.cfg.impact and svc.joins(key, group) is None:  # only a case about to open is worth asking for
+            opens = svc.joins(key, group) is None  # only a case about to open is worth asking Lattice for
+            if opens and told is None:
+                to, area = await self.area(env.entities, svc)
+            if opens and self.cfg.impact:
                 impact = await svc.lattice.downstream(env.entities, self.cfg.impact.depth)
                 priority = self.cfg.impact.raised(priority, impact or [])
             await svc.start_case(

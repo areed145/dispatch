@@ -86,7 +86,7 @@ too, and a caller whose variable is unset can't get in.
 
 `lattice.url` turns on the questions a trigger asks: what is downstream of this entity (`impact`), and which
 [area](../explanation/triggers.md#who-hears-by-where-it-is) is it in (`areas`)? `namespace` is the
-Lattice namespace the site's entities are in, `token` its bearer token when it has one, and `timeout` the seconds a
+Lattice namespace the site's entities are in, `token` its bearer token when it has one (one that may only read is enough), and `timeout` the seconds a
 case waits for each answer. After a failure Dispatch doesn't ask that question for a minute: cases open without an impact, and go
 where their process says.
 

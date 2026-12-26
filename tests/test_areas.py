@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
-import json
 from typing import Any
 
 import httpx
@@ -51,7 +51,9 @@ class Field:
         if self.down:
             raise httpx.ConnectError("down")
         if req.url.path == "/api/ns/field/lookup":
-            return httpx.Response(200, json={"entities": {r: self.ids.get(r) for r in json.loads(req.content)["refs"]}})
+            assert req.method == "GET"  # a token that may only read can't POST
+            got = self.ids.get(req.url.params["ref"]) or []
+            return httpx.Response(200, json={"entities": got if isinstance(got, list) else [got]})
         if req.url.path == "/api/ns/field/hierarchies":
             return httpx.Response(200, json={"hierarchies": [{"name": "equipment"}, {"name": "routes"}]})
         assert req.url.path == "/api/ns/field/hierarchies/routes/path"
@@ -91,7 +93,7 @@ async def test_an_alarm_goes_to_whoever_has_the_area_it_is_in() -> None:
     lattice.up["lt-new"] = ["lt-south0"]  # drilled since: nobody touched Dispatch
     await deliver(svc, at("lt-new", "a-4"))
     assert goes_to(svc)["lt-new"] == "south-pumper"
-    assert lattice.asked.count("/api/ns/field/lookup") == 1  # which things the places are is asked once in a while
+    assert lattice.asked.count("/api/ns/field/lookup") == 2  # which things the places are is asked once in a while
 
 
 async def test_the_nearest_area_wins_and_a_thing_can_be_one_itself() -> None:
@@ -137,7 +139,7 @@ async def test_lattice_not_answering_still_pages_someone() -> None:
     assert paged(svc) == ["adam", "adam"]
     for case in svc.cases():
         assert svc.case_detail(case.id)["area"] == {"why": "Lattice didn't say where it is"}
-    assert len(lattice.asked) == 1  # then left alone for a minute
+    assert len(lattice.asked) <= 2  # then left alone for a minute
 
 
 async def test_one_question_going_unanswered_does_not_stop_the_other() -> None:
@@ -183,7 +185,7 @@ async def test_an_alarm_that_repeats_is_not_asked_about_again() -> None:
     svc = await node(**FIELD)
     lattice = Field(svc, w1="lt-north0")
     await deliver(svc, at("lt-w1"), at("lt-w1"))
-    assert svc.cases()[0].occurrences == 2 and len(lattice.asked) == 2  # what the places are, and where the well is
+    assert svc.cases()[0].occurrences == 2 and len(lattice.asked) == 3  # what the two places are, and where the well is
 
 
 async def test_without_areas_nothing_is_asked() -> None:
@@ -201,7 +203,7 @@ async def test_a_setup_is_told_what_is_wrong_with_its_areas() -> None:
     lattice.ids[SOUTH] = ["lt-a", "lt-b"]
     said = " | ".join((await svc.set_up("field", Setup.model_validate(sent), "adam", dry_run=True)).warnings)
     assert "nobody holds 'south-pumper', so what is in 'lt-south0' goes where field-alarms's process says" in said
-    assert "work waiting for 'north-pumper' pages nobody: it has no escalation" in said
+    assert "'north-pumper' has the area 'af_element=field/north' and no escalation, so nobody is paged after them" in said
     assert "Lattice knows no one thing by 'lt-south0'" in said
     for hierarchy, want in (("roads", "no hierarchy 'roads'"), (None, "must say which hierarchy")):
         sent["triggers"][0]["areas"] = AREAS | {"hierarchy": hierarchy}  # type: ignore[index]
@@ -209,12 +211,13 @@ async def test_a_setup_is_told_what_is_wrong_with_its_areas() -> None:
         assert want in said and "(have: equipment, routes)" in said
     lattice.down = True
     said = " | ".join((await svc.set_up("field", Setup.model_validate(sent), "adam")).warnings)
-    assert "Lattice couldn't be asked about the areas: down" in said
+    assert "Lattice couldn't be asked about its areas: ConnectError" in said
 
 
 async def test_areas_without_lattice_say_so() -> None:
     svc = await node(**FIELD | {"lattice": {}})
     await deliver(svc, at("lt-w1"))
+    await svc.look_at_areas()
     assert goes_to(svc) == {"lt-w1": "on-call"}
     assert "isn't told where Lattice is" in svc.health()["detail"]
 
@@ -246,3 +249,70 @@ async def test_the_case_says_whose_area_it_is() -> None:
         said.append(console.export_text())
     assert "LT-NORTH0, to north-pumper" in said[0]
     assert "none, so its process says who hears: Lattice didn't say where it is" in said[1]
+
+
+@pytest.mark.parametrize("url", ["http://lattice:port", "http://[::1", "", "lattice"])
+async def test_an_address_that_is_no_address_never_loses_an_alarm(url: str) -> None:
+    svc = await node(**FIELD | {"lattice": {"url": url}, "triggers": [ALARMS | {"areas": AREAS, "impact": {}}]})
+    await deliver(svc, at("lt-w1"))
+    assert goes_to(svc) == {"lt-w1": "on-call"} and paged(svc) == ["adam"]
+    await svc.set_up("other", Setup.model_validate({"roles": {"nora": ["north-pumper"]}}), "adam")
+
+
+async def test_a_node_that_pages_nobody_still_needs_someone_in_the_area() -> None:
+    svc = await node(**FIELD | {"paging": None, "roles": {"adam": ["on-call"], "sol": ["south-pumper"]}})
+    Field(svc, w1="lt-north0", w2="lt-south0")
+    await deliver(svc, at("lt-w1", "a-1"), at("lt-w2", "a-2"))
+    assert goes_to(svc) == {"lt-w1": "on-call", "lt-w2": "south-pumper"}
+    assert "nobody holds 'north-pumper'" in svc.health()["detail"]
+
+
+async def test_knock_ons_are_not_asked_about_until_their_root_is_declined() -> None:
+    svc = await node(**FIELD)
+    lattice = Field(svc, unit="lt-north0", **{f"w{i}": "lt-south0" for i in range(9)})
+    await deliver(svc, at("lt-unit", "a-trip"))
+    asked = len(lattice.asked)
+    await deliver(svc, *(at(f"lt-w{i}", f"a-w{i}", root_entity="lt-unit") for i in range(9)))
+    assert len(lattice.asked) == asked
+    [trip] = svc.cases()
+    await svc.decline(trip.id, "nora", "the speed sensor failed")
+    assert len(lattice.asked) == asked + 1  # the first one's: the others join its case
+
+
+async def test_a_slow_lattice_holds_an_alarm_no_longer_than_its_timeout() -> None:
+    async def slow(req: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5)
+        raise AssertionError("it was waited for")
+
+    svc = await node(**FIELD)
+    svc.lattice = Lattice(LatticeLink(url="http://lattice", timeout=0.05), httpx.MockTransport(slow))
+    async with asyncio.timeout(2):
+        await deliver(svc, at("lt-w1", "a-1"), at("lt-w2", "a-2"))
+    assert set(goes_to(svc).values()) == {"on-call"}
+
+
+async def test_the_health_check_says_what_is_wrong_with_the_areas_of_the_config_file() -> None:
+    svc = await node(**FIELD | {"triggers": [ALARMS | {"areas": AREAS | {"hierarchy": "roads"}}]})
+    lattice = Field(svc)
+    await svc.look_at_areas()
+    assert "no hierarchy 'roads'" in svc.health()["detail"]
+    lattice.down = True
+    await svc.look_at_areas()  # Lattice stopping is Lattice's to say, and not that the areas are right again
+    assert "no hierarchy 'roads'" in svc.health()["detail"]
+
+
+async def test_a_refused_token_is_said_without_the_password_in_the_address() -> None:
+    svc = await node(**FIELD)
+    link = LatticeLink(url="http://u:secretpw@lattice", namespace="field")
+    svc.lattice = Lattice(link, httpx.MockTransport(lambda req: httpx.Response(401)))
+    await svc.look_at_areas()
+    said = svc.health()["detail"]
+    assert "Lattice refuses to be asked about areas (it answered 401)" in said and "secretpw" not in said
+
+
+async def test_checking_a_setup_does_not_disturb_an_alarm() -> None:
+    svc = await node(**FIELD)
+    Field(svc, w1="lt-north0")
+    areas = AREAS["roles"]
+    found = await asyncio.gather(svc.lattice.area(["lt-w1"], list(areas), "routes"), svc.lattice.misplaced(list(areas), "routes"))
+    assert found[0].name == "LT-NORTH0" and found[1] == ([], None)

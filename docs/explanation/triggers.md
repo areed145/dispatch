@@ -141,18 +141,19 @@ areas:
 Someone always hears. The case goes where the process says, as it would without `areas`, when:
 
 - the thing is under none of the places, or Lattice doesn't know it
-- Lattice is slow, down or not configured; Dispatch then leaves it alone for a minute
+- Lattice is down, not configured, or takes longer than `lattice.timeout`; Dispatch then leaves it alone for a minute
 - nobody holds the area's role, or nobody is on call for it at that hour
 
 `GET /cases/{id}` says which it was in `area`: the place's `id` and `name` and the `role` that has it, or `why` it went elsewhere.
 
-- **Give each area's role an escalation**, as for any role that is paged. Its rota says which person has the route this week.
+- **Give each area's role an escalation.** Without one its holder is paged and nobody after them. Its rota says which person has the route this week.
 - **One failure is still one case.** A knock-on on another route joins its root's case, which stays with whoever has the root.
+  If the root is declined, its open knock-ons get one case together, by the area of the first of them.
 - **A [recipient rule](#who-hears-about-one-alarm) goes before an area**, since a person said it about that very alarm.
 - **A place that was merged into another in Lattice keeps its alarms.** Dispatch asks again every five minutes which thing each
   place is.
 - Sending a setup answers with `warnings` about a place or hierarchy Lattice doesn't have, and a role that nobody holds.
-  `/healthz` names the same places and roles while it runs.
+  `/healthz` says the same while it runs: Dispatch asks Lattice again every ten minutes.
 
 ## Who hears about one alarm
 

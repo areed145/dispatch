@@ -204,9 +204,10 @@ def warnings(run: Running, setup: Setup, held: Callable[[str], bool]) -> list[st
     for t in run.triggers:
         if t.name in theirs and isinstance(t, RuleTrigger) and t.cfg.areas:
             for place, role in t.cfg.areas.roles.items():
-                queues.add(role)
                 if not held(role):
                     out.append(f"nobody holds {role!r}, so what is in {place!r} goes where {t.name}'s process says")
+                elif cfg.paging and role not in cfg.paging.escalation:
+                    out.append(f"{role!r} has the area {place!r} and no escalation, so nobody is paged after them")
     for queue, levels in setup.paging.escalation.items():
         out += [f"nobody holds {x.to!r}, whom {queue}'s escalation pages" for x in levels if not held(x.to)]
     if cfg.paging:
