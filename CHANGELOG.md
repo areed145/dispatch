@@ -28,7 +28,8 @@ versions follow [Semantic Versioning](https://semver.org/).
   (`requires_decision`); the lake's alarms do. A case whose alarm clears still closes, and says who has yet to say what they decided.
   Declining and merging are kept as decisions too. `POST /cases/{id}/decisions`, `GET /decisions?entity=`, `decision_owed_by` on
   `GET /cases`, two MCP tools, and `v` in the console. New event `work.decision.made`; register the kind at the hub before this
-  Dispatch sends it.
+  Dispatch sends it, and update Conn first or with it: an older Conn can't finish a step that asks for a decision. Steps that a person
+  changed on a screen so that they end with an agent are set aside for a process that needs a decision.
 - The lake's six common alarms open cases with steps of their own (#87): a cold kitchen, wall power out, the UPS on battery, a door left
   open, a silent kitchen sensor and a house that went quiet. A change that a person made to the steps of `alarm` on a screen
   doesn't reach them.

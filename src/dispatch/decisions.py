@@ -118,7 +118,7 @@ def known_evidence(case: Case, alerts: list[dict[str, Any]], tasks: list[Task]) 
     """What the case itself has to go by: its alerts, the reading that set it off, and what agents answered on it."""
     data = case.data
     raised = data.get("_source")
-    source = str((raised if isinstance(raised, dict) else {}).get("service") or "dispatch")
+    source = str((raised if isinstance(raised, dict) else {}).get("service") or "dispatch")[:40]
     out = [
         DecisionEvidence(kind="alert", source=source, ref=a["id"][:200], text=f"{a['title'] or a['id']} ({a['state']})")
         for a in alerts
@@ -129,7 +129,8 @@ def known_evidence(case: Case, alerts: list[dict[str, Any]], tasks: list[Task]) 
         said = f"The reading was {reading['value']}{unit}"
         if reading.get("limit") is not None:
             said += f", {reading.get('side') or 'past'} the limit of {reading['limit']}{unit}"
-        out.append(DecisionEvidence(kind="reading", source=source, ref=case.entities[0] if case.entities else None, text=said))
+        ref = case.entities[0][:200] if case.entities else None
+        out.append(DecisionEvidence(kind="reading", source=source, ref=ref, text=said))
     for t in tasks:
         answer = (t.result or {}).get("answer")
         if isinstance(answer, str) and answer.strip() and str(t.assignee or t.queue).startswith("agent:"):

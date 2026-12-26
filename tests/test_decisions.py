@@ -253,3 +253,47 @@ async def test_the_http_api_and_mcp_have_it(svc: DispatchService) -> None:
         assert len((await mcp.call_tool("list_decisions", {"entity": "ent_KITCHEN"})).structured_content["result"]) == 2
         made = {"case_id": case, "person": "adam", "decided": "Go home", "why": "It is warm"}
         assert len((await mcp.call_tool("decide_case", made)).structured_content["decisions"]) == 3
+
+
+async def test_nobody_closes_it_by_saying_that_the_alarm_cleared(svc: DispatchService) -> None:
+    case = await alert(svc, "a-1")
+    await svc.accept(case, "adam")
+    for who in ("adam", "agent:seer"):
+        with pytest.raises(WorkError, match="say what was decided"):
+            await svc.message(case, "cleared", actor=who)
+    assert svc.case(case).state is CaseState.OPEN
+    await svc.decide(case, "adam", DecisionMade(decided="Stay home"))
+    assert (await svc.message(case, "cleared", actor="adam"))["state"] == "closed"
+
+
+async def test_a_step_that_waits_for_a_decision_is_not_handed_to_an_agent(svc: DispatchService) -> None:
+    case = await alert(svc, "a-1")
+    await svc.accept(case, "adam")
+    task = step(svc, case)["id"]
+    for to in ({"agent": "seer"}, {"queue": "agent:seer"}):
+        with pytest.raises(WorkError, match="only a person"):
+            await svc.handoff(task, "adam", **to)
+    assert step(svc, case)["assignee"] == "adam"
+
+
+async def test_who_had_it_last_is_asked_and_not_who_took_it_first(svc: DispatchService) -> None:
+    case = await alert(svc, "a-1")
+    await svc.accept(case, "adam")
+    task = step(svc, case)["id"]
+    await svc.handoff(task, "adam", queue="ops")
+    await svc.claim(task, "sue")
+    await alert(svc, "a-1", "closed")
+    assert svc.case(case).decision_owed_by == "sue"
+
+
+async def test_a_merged_cases_decision_keeps_its_alert(svc: DispatchService) -> None:
+    one, two = await alert(svc, "a-1"), await alert(svc, "a-2")
+    await svc.merge(two, one, "adam")
+    assert [e.ref for e in svc.decisions.of(two)[0].evidence if e.kind == "alert"] == ["a-2"]
+
+
+async def test_long_names_in_an_alert_dont_stop_a_decision(svc: DispatchService) -> None:
+    data = {"_source": {"service": "s" * 60}, "reading": {"value": 1}}
+    case = await svc.start_case("cold", "Cold", entities=["e" * 300], data=data)
+    await svc.decide(case.id, "adam", DecisionMade(decided="Nothing", why="A test"))
+    assert len(svc.decisions.of(case.id)) == 1

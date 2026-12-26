@@ -477,7 +477,7 @@ async def test_a_step_asks_for_the_decision_and_a_case_shows_it() -> None:
     steps.append({"name": "w"})
     cold = {"close_on": ["cleared"], "requires_decision": True, "steps": steps}
     svc = DispatchService(config(processes={"cold": cold, "triage": cold}), Database("memory"), MemoryBus("dispatch", "lake"))
-    first, second = await svc.start_case("cold", "Kitchen is cold"), await svc.start_case("cold", "Bath is cold")
+    first, second = await svc.start_case("cold", "Kitchen is cold"), await svc.start_case("cold", "Bath is cold", key="k")
     server = Server("http://dispatch", None, httpx.ASGITransport(app=create_app(svc.cfg, svc, start=False)))
     app = DispatchConsole(server, person="adam", splash=False, tab="work")
     async with app.run_test(size=(120, 60)) as p:
@@ -491,7 +491,7 @@ async def test_a_step_asks_for_the_decision_and_a_case_shows_it() -> None:
         await settle(app, p)
         assert [d.decided for d in svc.decisions.of(first.id)] == ["Stay home"]
         await svc.claim(svc.case_detail(second.id)["tasks"][0]["id"], "adam")
-        await svc.message(second.id, "cleared")  # it closed by itself, so adam still has to say
+        await svc.clear("k", "a", "cleared", {}, actor="sigint", hold=None)  # it closed by itself, so adam still has to say
         await p.press("1")
         await settle(app, p)
         assert "1 case closed before you said what you decided" in shown(app, "#home-view")

@@ -49,9 +49,11 @@ Three things make one:
 | Declining or merging a case in triage | It is kept as a decision by itself, with the reason given |
 
 A person can add one at any time, also after the case has ended, with `POST /cases/{id}/decisions`. Decisions are only added: a
-change of mind is another one. Only a person makes them. An agent is refused, and so can't close such a case.
+change of mind is another one. Only a person makes them. An agent is refused, and so can't close such a case, and a step that waits for
+a decision can't be handed to one.
 
-**An alarm that clears closes its case all the same.** Kept open, the case would take in the next alarm on its key without a page. If
+**An alarm that clears closes its case all the same,** when a trigger hears it. The same message sent by hand is refused like any other
+close. Kept open, the case would take in the next alarm on its key without a page. If
 someone had taken the case and nobody had decided anything, it says who still has to (`decision_owed_by`), and their console asks
 them. If nobody had taken it, nothing was decided and nobody is asked. See
 [An alarm's case closes before its decision](decisions/0001-closes-before-its-decision.md).
