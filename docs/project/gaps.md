@@ -5,19 +5,16 @@ What Dispatch doesn't cover yet, and the questions still open. Gaps that span pi
 
 ## Not covered yet
 
-- **No alerts to work on.** Sigint doesn't publish on Relay yet, so the `sigint-alerts` trigger has nothing to hear
-  outside tests ([relay#10](https://github.com/areed145/relay/issues/10)).
 - **Only straight-line processes.** The `steps` type has no gateways, timers or called processes; that waits on BPMN
   ([relay#16](https://github.com/areed145/relay/issues/16)).
-- **Roles are config.** Who is in which role comes from `roles:` until the shared sign-in supplies it
+- **Roles are config unless people sign in.** With `sign_in` on, they come from a person's groups; without it, from `roles:`
   ([relay#35](https://github.com/areed145/relay/issues/35)).
-- **Postgres hasn't run in CI.** The SQL is the same as SQLite's, but untested on Postgres.
+- **Postgres hasn't run in CI.** The lake house runs SQLite. The SQL is the same, but one fault, now fixed, showed up on Postgres alone
+  ([#63](https://github.com/areed145/dispatch/issues/63)).
 - **Systems of record.** Raising SAP notifications and shift logs is planned as a step through a connector, but no
   connector exists ([relay#39](https://github.com/areed145/relay/issues/39)).
 
 ## Open questions
 
-- With the default key (`entities`, `kind`), one case collects repeated alerts. Should the close event close the case
-  only when every collected alert has cleared? Today the first close closes it.
 - Per-process health (running, overdue, cycle times) from Fuzer's Workflows page: in Dispatch's API, or computed by
   Conn from `work.*` events?
