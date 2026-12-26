@@ -262,6 +262,8 @@ def case_view(c: Row) -> RenderableType:
     """One case: what to do about it, its steps, the alerts it holds, who was told, and what happened."""
     d = c.get("data") or {}
     out: list[RenderableType] = [Text(str(c.get("title")), style=f"bold {INK}")]
+    if copied := c.get("copied"):
+        out.append(copy_of(copied))
     out += [Text(str(t["mark"]), style=WARN) for t in c.get("tasks") or [] if t.get("mark") and t.get("state") != "done"]
     respond = d.get("respond_within_s")
     facts = (
@@ -314,6 +316,14 @@ def case_view(c: Row) -> RenderableType:
     if d:
         out += [Text(""), heading("Data"), as_json(d)]
     return Group(*out)
+
+
+def copy_of(copied: Row) -> Text:
+    """Whose case this is a copy of, and how old it may be."""
+    if copied.get("reachable"):
+        return Text(f"Worked at {copied['site']}: what you do here is passed on", style=DIM)
+    since = f" since {clock(copied['heard'])}" if copied.get("heard") else ""
+    return Text(f"{copied['site']} can't be reached{since}, so this may have changed and can only be answered there", style=WARN)
 
 
 def decided(c: Row) -> list[RenderableType]:

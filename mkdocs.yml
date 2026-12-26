@@ -105,6 +105,7 @@ nav:
       - Triggers: explanation/triggers.md
       - Handover: explanation/handover.md
       - On call and paging: explanation/paging.md
+      - Several sites: explanation/sites.md
       - Decisions:
           - 1. An alarm's case closes before its decision: explanation/decisions/0001-closes-before-its-decision.md
   - Project:

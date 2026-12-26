@@ -549,9 +549,16 @@ class Paging:
         person = None
         if case and not rule.to and queue is None:  # while an agent has the step, whoever accepted the case
             person = task.assignee if task else case.data.get("assignee")
+        priority = case.priority if case else Priority.NORMAL
         about = {"entities": env.entities, "correlation": env.correlation or env.id, "site": env.source.site}
         if rule.quiet:
             about["quiet"] = True
+        if case is None and not rule.to and (there := self.svc.sites.step_of(env.correlation)):  # a site works that case
+            step = there["step"] or {}
+            words["title"] = there["title"]
+            person = step.get("assignee") or (None if step else there["data"].get("assignee"))
+            queue = None if person else step.get("queue")
+            priority = Priority(there["priority"])
         kept = {k: v for k, v in (env.data if isinstance(env.data, dict) else {}).items() if k.endswith("_id")}
         self._add(
             ref,
@@ -564,7 +571,7 @@ class Paging:
             title=_fill(rule.title, words, rule.name),
             message=_fill(rule.message, words, ""),
             data=kept | about,
-            priority=case.priority if case else Priority.NORMAL,
+            priority=priority,
             cause=env.id,
             published=env.sent,
         )

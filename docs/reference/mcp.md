@@ -29,5 +29,8 @@ Over HTTP, once [`http.callers`](configuration.md#who-is-calling) is set, each a
 under that token's name. Without callers it takes no token at all, so it listens on this machine only, with or without
 `sign_in`.
 
+At a hub, `get_case`, `open_cases`, `my_work`, `triage_queue` and `list_decisions` include the copies of [other sites'
+cases](../explanation/sites.md). Changing one takes the HTTP API, which passes it on, or the site's own server.
+
 An agent that works tasks, such as Seer, polls `my_work("agent:<name>")`, claims a task, and completes it with its
 answer as the result.
