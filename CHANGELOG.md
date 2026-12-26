@@ -12,6 +12,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The files every piece's terminal console shares are Relay's latest: a console can have the browser keep a line of text
+  (areed145/relay#339). Nothing here uses it yet.
 - The project pages say what is built and what is on at the lake house (areed145/relay#290).
 - The terminal console's Home starts with what needs a look, without the banner, and a click or tap on a line opens the tab that has its
   rows. The footer has only the keys the highlighted row takes, and a column with nothing in it isn't shown (#85).
