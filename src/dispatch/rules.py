@@ -117,6 +117,7 @@ class StandingRule(BaseModel):
     on: bool
     to: str | None = Field(description="The role that hears; null when it is whoever has the case")
     person: str | None = Field(None, description="The one person that hears, when a process names one")
+    named: str | None = Field(None, description="The event's field that names who hears; `to` hears when it names nobody here")
     quiet: bool
     title: str
     message: str

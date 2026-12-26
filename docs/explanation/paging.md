@@ -24,10 +24,19 @@ every role: the people, why (`override`, `rota` or `role`), until when, and who 
 | `new` | A step opens as one person's: it names them, or the case is theirs. Not when what they just did opened it | That person (once) |
 | `unanswered` | Nobody claimed, completed or triaged it within the next level's `after` | That level's role |
 | `overdue` | A task ran past its SLA | The queue it moved to, or the person who has it (once) |
-| `event` | Another piece's event a rule names, such as a command waiting for approval, or one that expired | The rule's `to`, or whoever has the case's open step |
+| `event` | Another piece's event a rule names, such as a command waiting for approval, or one that expired | The person the event names, if the rule says which field does. Else the rule's `to`, or whoever has the case's open step |
 
 Dispatch looks up who holds the role as each page goes out, so a page at 05:59 and its next level at 06:04 reach two
 shifts. If nobody at all holds the roles left, it says so with `work.page.unrouted`.
+
+## A person the event names
+
+Some events are about one person: someone lifted the hold they had on a compressor they are working on. A rule with
+`person: data.placed_by` pages whoever that field names, once. It has a `to` as well, for when the field names nobody here.
+With sign-in, Dispatch can't know every name, so it takes a person's as it is.
+
+A page can go out and not be seen. When it matters that much, add a second rule for the same event with `to` alone, so
+that someone on call hears too and can go and look.
 
 ## Quiet pages
 
