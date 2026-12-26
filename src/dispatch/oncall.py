@@ -155,6 +155,7 @@ class Override(BaseModel):
     starts: datetime
     ends: datetime
     by: str
+    origin: str | None = None  # the hub it was made at, when it wasn't made here
 
 
 class OnCall(BaseModel):

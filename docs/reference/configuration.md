@@ -31,6 +31,8 @@ on_call: {...}                      # who holds a role now: see On call below
 paging: {...}                       # who is told work waits: see Paging below. Without it Dispatch pages nobody
 default_queue: default
 sla: {sweep: 30s}                   # how often late tasks are looked for
+sites: {hewie: {every: 2s}}         # at a hub: the sites whose own Dispatch works their cases, see Sites below
+hub: {site: lake, roles: [on-call], agents: 2m}   # at such a site instead: its hub
 lattice: {url: "http://lattice:8095", namespace: home, token: "...", timeout: 3}   # optional: see Lattice below
 
 processes: {...}                    # see Processes
@@ -85,6 +87,18 @@ too, and a caller whose variable is unset can't get in.
 `lattice.url` turns on the question a trigger's `impact` asks: what is downstream of this entity? `namespace` is the
 Lattice namespace the site's entities are in, `token` its bearer token when it has one, and `timeout` the seconds a
 case waits for the answer. After a failure Dispatch leaves Lattice alone for a minute and opens cases without an impact.
+
+## Sites
+
+[Several sites](../explanation/sites.md) says how a hub and its sites share the work. Both need `relay.enabled`.
+
+| Key | Sets |
+|---|---|
+| `sites.<site>` | At a hub: this site's own Dispatch works its cases. The hub opens none for it, keeps copies, and passes answers on |
+| `sites.<site>.every` | How often to ask it what changed (`2s`). Longer for a slow link |
+| `hub.site` | At a site: the hub that may ask for its cases and pass answers on. Without it the site answers nobody |
+| `hub.roles` | The roles that an override made at the hub counts for here too. None unless named |
+| `hub.agents` | How long the hub is silent before a step that is an agent's is passed over (`2m`) |
 
 ## On call
 

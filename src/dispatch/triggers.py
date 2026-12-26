@@ -263,8 +263,10 @@ class RuleTrigger:
         from relay import matches
 
         subject = str(env.subject)
+        # a person turned it off, or the Dispatch at that site opens the case
+        untaken = svc.is_off("trigger", self.name) or svc.sites.works(env.source.site)
         if matches(self.cfg.open, subject):
-            if svc.is_off("trigger", self.name):  # a person turned it off: what it opened before still clears below
+            if untaken:  # what it opened before still clears below
                 return
             told = svc.recipient_for(self.name, lookup(env, self.cfg.record))  # a person said who hears about this one
             if told is None and not self.wanted(env):
@@ -317,7 +319,7 @@ class RuleTrigger:
                 self.cfg.message,
                 data,
                 actor=f"trigger:{self.name}",
-                hold=None if svc.is_off("trigger", self.name) else parse_duration(self.cfg.hold),  # its open wasn't taken
+                hold=None if untaken else parse_duration(self.cfg.hold),
             )
 
 
