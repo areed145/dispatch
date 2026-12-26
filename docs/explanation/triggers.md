@@ -153,7 +153,7 @@ Someone always hears. The case goes where the process says, as it would without 
 - **A place that was merged into another in Lattice keeps its alarms.** Dispatch asks again every five minutes which thing each
   place is.
 - Sending a setup answers with `warnings` about a place or hierarchy Lattice doesn't have, and a role that nobody holds.
-  `/healthz` says the same while it runs: Dispatch asks Lattice again every ten minutes.
+  `/healthz` says the same while it runs: Dispatch asks Lattice again every five minutes.
 
 ## Who hears about one alarm
 

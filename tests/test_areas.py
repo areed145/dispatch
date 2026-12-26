@@ -13,6 +13,7 @@ from rich.console import Console
 from dispatch.config import Config
 from dispatch.console import case_view
 from dispatch.lattice import Lattice, LatticeLink
+from dispatch.models import CaseState
 from dispatch.service import DispatchService
 from dispatch.setups import Running, Setup
 
@@ -316,3 +317,50 @@ async def test_checking_a_setup_does_not_disturb_an_alarm() -> None:
     areas = AREAS["roles"]
     found = await asyncio.gather(svc.lattice.area(["lt-w1"], list(areas), "routes"), svc.lattice.misplaced(list(areas), "routes"))
     assert found[0].name == "LT-NORTH0" and found[1] == ([], None)
+
+
+async def test_places_are_learned_as_they_arrive_and_an_alarm_does_not_wait_for_them_again() -> None:
+    svc = await node(**FIELD)
+    lattice, late = Field(svc, w1="lt-north0"), True
+
+    async def answer(req: httpx.Request) -> httpx.Response:
+        if late and req.url.params.get("ref") == SOUTH:
+            await asyncio.sleep(5)
+        return lattice.answer(req)
+
+    link = LatticeLink(url="http://lattice", namespace="field", timeout=0.1)
+    svc.lattice = Lattice(link, httpx.MockTransport(answer))
+    await deliver(svc, at("lt-w1", "a-1"))
+    late = False
+    svc.lattice._paused.clear()
+    await deliver(svc, at("lt-w1", "a-2"))
+    assert sorted(svc.case_detail(c.id)["tasks"][0]["queue"] for c in svc.cases()) == ["north-pumper", "on-call"]
+    assert lattice.asked.count("/api/ns/field/lookup") == 2  # the one that came in time wasn't asked for again
+
+
+async def test_a_change_among_the_knock_ons_while_lattice_is_asked_keeps_their_area() -> None:
+    svc = await node(**FIELD)
+    lattice = Field(svc, unit="lt-north0", w1="lt-south0", w2="lt-south0")
+    knock_ons = [at(f"lt-w{i}", f"a-w{i}", root_entity="lt-unit") for i in (1, 2)]
+    await deliver(svc, at("lt-unit", "a-trip"), *knock_ons)
+
+    async def answer(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/path"):
+            await deliver(svc, went_off("a-w1", kind="closed"))
+        return lattice.answer(req)
+
+    svc.lattice = Lattice(LatticeLink(url="http://lattice", namespace="field"), httpx.MockTransport(answer))
+    [trip] = svc.cases()
+    await svc.decline(trip.id, "nora", "the speed sensor failed")
+    [left] = svc.cases(state=CaseState.OPEN)
+    assert left.entities == ["lt-w2"] and svc.case_detail(left.id)["tasks"][0]["queue"] == "south-pumper"
+
+
+async def test_the_health_check_names_an_address_that_is_none_and_no_trigger_that_is_gone() -> None:
+    svc = await node(triggers=[], lattice={"url": "http://lattice:port"})
+    sent = Setup.model_validate({k: FIELD[k] for k in ("triggers", "roles")})
+    await svc.set_up("field", sent, "adam")
+    await svc.look_at_areas()
+    assert "lattice.url is no address" in svc.health()["detail"]
+    await svc.take_down("field", "adam")
+    assert svc.health()["ok"]

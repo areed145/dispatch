@@ -22,7 +22,6 @@ from .settings import Model
 log = logging.getLogger("dispatch.lattice")
 
 PAUSE_S = 60.0
-PLACES_S = 300.0  # how long the places that areas name are taken to be the same things
 
 
 def _plain(err: Exception) -> str:
@@ -54,7 +53,7 @@ class Lattice:
         self._transport = transport
         self._http: httpx.AsyncClient | None = None
         self._paused: dict[str, float] = {}  # a question, and until when it isn't asked
-        self._places: dict[str, tuple[float, str | None]] = {}  # a place as an area names it: when asked, and its id
+        self._places: dict[str, str | None] = {}  # a place as an area names it, and its id
 
     def _client(self) -> httpx.AsyncClient:
         if self._http is None:
@@ -103,23 +102,20 @@ class Lattice:
             return None
         return sorted(found.values(), key=lambda x: x["depth"])
 
-    async def _one(self, place: str) -> str | None:
-        """The one thing a place names now, following merges. A GET, so a token that may only read is enough."""
+    async def _one(self, place: str) -> None:
+        """Learn the one thing a place names now, following merges. A GET, so a token that may only read is enough."""
         r = await self._client().get(f"{self._ns}/lookup", params={"ref": place})
-        if r.status_code == 400:  # not a reference at all
-            return None
-        r.raise_for_status()
-        got = r.json()["entities"]
-        return str(got[0]) if len(got) == 1 else None
+        got = []
+        if r.status_code != 400:  # which is not a reference at all
+            r.raise_for_status()
+            got = r.json()["entities"]
+        self._places[place] = str(got[0]) if len(got) == 1 else None  # kept as it arrives: with many, some may not come in time
 
-    async def _resolve(self, places: list[str], *, fresh: bool = False) -> dict[str, str | None]:
-        """Each place's id, asked again once in a while: None for one that names nothing, or more than one thing."""
-        t = time.monotonic()
-        have = {} if fresh else {p: x for p in places if (at := self._places.get(p)) and t - at[0] <= PLACES_S for x in [at[1]]}
-        old = [p for p in places if p not in have]
-        have |= dict(zip(old, await asyncio.gather(*map(self._one, old)), strict=True))
-        self._places |= {p: (t, have[p]) for p in old}
-        return have
+    async def _resolve(self, places: list[str], *, again: bool = False) -> dict[str, str | None]:
+        """Each place's id: None for one that names nothing, or more than one thing. One that was learned is kept, and only
+        :meth:`misplaced` asks ``again``, so that an alarm doesn't wait for it."""
+        await asyncio.gather(*(self._one(p) for p in places if again or p not in self._places))
+        return {p: self._places[p] for p in places}
 
     async def area(self, entities: list[str], places: list[str], hierarchy: str | None = None) -> Found:
         """The nearest of ``places`` at or above the first of ``entities`` that is under one, in a hierarchy (the only
@@ -162,13 +158,15 @@ class Lattice:
         if not self.link.url:
             return ["this node isn't told where Lattice is (lattice.url), so nothing is in an area"], None
         try:
-            found = await self._resolve(places, fresh=True)
+            found = await self._resolve(places, again=True)
             r = await self._client().get(f"{self._ns}/hierarchies")
             r.raise_for_status()
             names = [h["name"] for h in r.json()["hierarchies"]]
         except httpx.HTTPStatusError as err:
             refused = f"Lattice refuses to be asked about areas ({_plain(err)}), so nothing is in one"
             return ([refused], None) if err.response.status_code < 500 else ([], _plain(err))
+        except httpx.InvalidURL:
+            return ["lattice.url is no address, so nothing is in an area"], None
         except Exception as err:
             return [], _plain(err)
         out = [f"Lattice knows no one thing by {p!r}, so nothing is in that area" for p, x in found.items() if x is None]
