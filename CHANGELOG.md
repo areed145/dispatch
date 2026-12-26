@@ -12,6 +12,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Dispatch won't start with a secret such as `"p-${NAME}"` or `"${NAME:-}"` (areed145/relay#231). A variable has to be the whole
+  value: with anything around it, the text in the file was taken as the secret. `nats.password` and `nats.token` read
+  the environment too (areed145/relay#227), and one whose variable isn't set is an error. So does `lattice.token`, which was
+  sent to Lattice as that text.
 - An alarm more urgent than the open case it joins rings whoever has the case's step, else whoever was paged for it, else a role
   of the case that someone holds. It only raised the case, so once somebody had accepted it nobody heard (areed145/relay#340).
 
