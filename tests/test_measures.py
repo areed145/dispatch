@@ -62,7 +62,7 @@ def earlier(svc: DispatchService, case_id: str, **ago: float) -> None:
 async def test_each_alarm_is_counted_once_by_what_became_of_it(svc: DispatchService) -> None:
     quick, slow = await alert(svc, "quick"), await alert(svc, "slow", priority="low")
     declined, merged, passed = await alert(svc, "declined"), await alert(svc, "merged"), await alert(svc, "passed")
-    await alert(svc, "waiting")
+    earlier(svc, await alert(svc, "waiting"), minutes=30)
     svc.page()
     earlier(svc, quick, minutes=4)
     earlier(svc, slow, minutes=20)
@@ -78,6 +78,7 @@ async def test_each_alarm_is_counted_once_by_what_became_of_it(svc: DispatchServ
     assert (m.site, m.cases, a.opened) == ("lake", 7, 6)
     assert (a.accepted.count, a.declined, a.merged, a.passed, a.waiting) == (2, 1, 1, 1, 1)
     assert a.accepted.median_s == pytest.approx(12 * 60, abs=5) and a.accepted.longest_s == pytest.approx(20 * 60, abs=5)
+    assert a.waiting_longest_s == pytest.approx(30 * 60, abs=5)
     assert {p.value: h.opened for p, h in m.by_priority.items()} == {"high": 5, "low": 1}
     assert m.by_priority[svc.case(slow).priority].accepted.count == 1
     # a page is answered by whoever accepts, declines or merges its case, and one whose alarm cleared was never answered
@@ -193,4 +194,6 @@ async def test_over_http_and_mcp(svc: DispatchService) -> None:
     assert set(got["pages"]) == {"rings", "busiest", "asked", "answered", "passed", "waiting", "unrouted"}
     assert set(got["handovers"]) == {"offered", "accepted", "written", "late"}
     async with Client(build_server(svc)) as mcp:
-        assert (await mcp.call_tool("get_measures", {"days": 1})).data["alarms"] == got["alarms"]
+        told = (await mcp.call_tool("get_measures", {"days": 1})).data["alarms"]
+    assert 0 <= got["alarms"].pop("waiting_longest_s") <= told.pop("waiting_longest_s")  # it goes on waiting
+    assert told == got["alarms"]

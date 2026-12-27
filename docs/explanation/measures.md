@@ -10,7 +10,7 @@ this Dispatch works are counted, not the copies a hub has of [other sites' cases
 | Part | Says |
 |---|---|
 | `cases` | Every case opened, whatever opened it |
-| `alarms` | The cases that opened in [triage](cases.md#triage), by what became of them: `accepted`, `declined`, `merged`, `passed` (ended before anyone accepted, such as when the alarm cleared) or still `waiting` |
+| `alarms` | The cases that opened in [triage](cases.md#triage), by what became of them: `accepted`, `declined`, `merged`, `passed` (ended before anyone accepted, such as when the alarm cleared) or still `waiting`, the first of them for `waiting_longest_s` seconds |
 | `by_priority` | The same for each priority. A case that was raised since counts under what it is now |
 | `decided` | From a case opening to its first [decision](cases.md#decisions). Declining or merging a case is one |
 | `undecided` | Cases that ended and still wait for somebody to say what they decided |

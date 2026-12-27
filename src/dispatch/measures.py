@@ -39,6 +39,7 @@ class AlarmsHandled(BaseModel):
     merged: int = 0
     passed: int = Field(0, description="Ended before anyone accepted it, such as when its alarm cleared")
     waiting: int = Field(0, description="Open, and not accepted yet")
+    waiting_longest_s: float | None = Field(None, description="How long the first of those has waited")
 
 
 class Rung(BaseModel):
@@ -86,18 +87,19 @@ def took(spans: Iterable[tuple[Any, Any]]) -> Took:
     return Took(count=len(s), median_s=median(s), longest_s=max(s)) if s else Took()
 
 
-def _handled(rows: list[dict[str, Any]]) -> AlarmsHandled:
+def _handled(rows: list[dict[str, Any]], until: datetime) -> AlarmsHandled:
     def n(triage: Triage) -> int:
         return sum(r["triage"] == triage.value for r in rows)
 
-    waiting = sum(r["triage"] == Triage.PENDING.value and r["state"] == CaseState.OPEN.value for r in rows)
+    waiting = [r["opened"] for r in rows if r["triage"] == Triage.PENDING.value and r["state"] == CaseState.OPEN.value]
     return AlarmsHandled(
         opened=len(rows),
         accepted=took((r["opened"], r["accepted"]) for r in rows if r["triage"] == Triage.ACCEPTED.value),
         declined=n(Triage.DECLINED),
         merged=n(Triage.MERGED),
-        passed=n(Triage.PENDING) - waiting,
-        waiting=waiting,
+        passed=n(Triage.PENDING) - len(waiting),
+        waiting=len(waiting),
+        waiting_longest_s=took([(min(waiting), until)]).longest_s if waiting else None,
     )
 
 
@@ -183,9 +185,9 @@ def measure(db: Database, handovers: Handovers, site: str, days: int, at: dateti
         since=start,
         until=until,
         cases=len(cases),
-        alarms=_handled(alarms),
+        alarms=_handled(alarms, until),
         by_priority={
-            p: _handled(of)
+            p: _handled(of, until)
             for p in sorted(Priority, key=lambda p: p.rank)
             if (of := [r for r in alarms if r["priority"] == p.value])
         },
