@@ -48,6 +48,8 @@ equipment list: fly with a known defect, but only under written limits and a dea
 - The case takes in no knock-ons. What goes wrong next is another case, or rings in this one when its trigger's `key` puts it there.
   Each such alarm rings once for as long as it is on, and stops ringing when it clears.
 - Every open step is due on that date, and so is one that opens meanwhile.
+- A command that a step [asked Helm for](processes.md#asking-helm-for-a-command) still waits there. A person can approve it meanwhile, which
+  finishes the step as always.
 
 On the day, the alarms are back and the steps escalate as any late step does, with the reason as their mark, whether the alarm is still on
 or not, and whatever else is shelved. While no person has a step to do, whoever deferred the repair is told. `POST /cases/{id}/resume` takes

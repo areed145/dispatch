@@ -865,3 +865,14 @@ async def test_an_alarm_that_joins_after_weeks_rings_whoever_is_on_call_now() ->
     svc.page()
     await later(svc, timedelta(minutes=6))
     assert [p["to"] for p in await pages(svc) if p["title"] == "Gas"] == [["pat"], ["sam"]]
+
+
+async def test_what_a_step_said_already_is_kept_when_its_repair_is_due() -> None:
+    svc = await node()
+    await deliver(svc, went_off("a-1"))
+    [case] = svc.cases()
+    [task] = svc.work_for("adam")
+    svc.mark_task(task, case, "Nobody approved the command in time", "sla")
+    await svc.shelf.defer(case.id, "adam", due=now() + DAY, reason="Snow")
+    await later(svc, DAY + timedelta(seconds=2))
+    assert svc.task(task.id).mark == "The repair was deferred until now: Snow. Nobody approved the command in time"

@@ -637,7 +637,8 @@ class Shelf:
         if why != "due":
             return
         if task := self.svc.open_step(case):
-            self.svc.mark_task(task, case, f"The repair was deferred until now: {d.reason}", by)
+            before_it = f". {task.mark}" if task.mark else ""  # such as why a command it asked for wasn't done
+            self.svc.mark_task(task, case, f"The repair was deferred until now: {d.reason}{before_it}", by)
         elif self.svc.paging:  # an agent has the step, or none is open: no late step rings anybody
             self.svc.paging.fell_due(case, d.id, d.by, d.reason)
 
