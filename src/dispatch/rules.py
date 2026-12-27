@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS dispatch_rule_changes (
 Kind = Literal["page", "trigger"]
 WORDS = ("to", "quiet", "title", "message")  # what a change may say about a page rule, besides whether it is on
 
-FIELD = re.compile(r"^(title|site|kind|time|data(\[[^\[\]{}]+\])+)$")
+FIELD = re.compile(r"^(title|thing|site|kind|time|data(\[[^\[\]{}]+\])+)$")
 
 
 def rule_id(kind: str, name: str) -> str:
@@ -55,14 +55,16 @@ def rule_id(kind: str, name: str) -> str:
 
 
 def _plain(template: str) -> None:
-    """Refuse words that would fail on a page, or that reach further than the event: only ``{title}`` or ``{data[a][b]}``."""
+    """Refuse words that would fail on a page, or that reach further than the event: only ``{title}``, ``{thing}`` and such, or
+    ``{data[a][b]}``."""
     try:
         parts = list(Formatter().parse(template))
     except ValueError as e:
         raise ValueError(f"the words don't read as a template ({e}): write {{{{ or }}}} for a brace") from e
     for _, field, spec, conversion in parts:
         if field is not None and (spec or conversion or not FIELD.match(field)):
-            raise ValueError(f"a page can't say {{{field}}}, only {{title}}, {{site}}, {{kind}}, {{time}} or {{data[...]}}")
+            can = "{title}, {thing}, {site}, {kind}, {time} or {data[...]}"
+            raise ValueError(f"a page can't say {{{field}}}, only {can}")
 
 
 class RuleChange(Model):
