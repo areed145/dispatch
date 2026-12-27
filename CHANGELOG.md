@@ -33,6 +33,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The automatic review of a pull request waits for the agents it starts, and no longer ends with nothing reviewed (areed145/relay#427).
 - A page that told someone about a step of theirs, new or late, is taken off their phone without a sound once the step is done, released
   or handed on, or its case is over (#82). It stayed there. A page about several late steps says which are left.
 - After a restart, a page that Relay refused rings again by itself (#82). Another about the same case that had already arrived rang with it.
