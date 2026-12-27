@@ -12,6 +12,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Accepting a case no longer gets around the decision it needs (#90). A triage step that waits for one stays open with whoever
+  accepted, where it was finished, and closed a case with only that step. Such a step doesn't reach an agent either: one can't
+  claim it, a case started for an agent puts it in the default queue, and `escalate_to` doesn't move it to one.
 - Dispatch won't start with a secret such as `"p-${NAME}"` or `"${NAME:-}"` (areed145/relay#231). A variable has to be the whole
   value: with anything around it, the text in the file was taken as the secret. `nats.password` and `nats.token` read
   the environment too (areed145/relay#227), and one whose variable isn't set is an error. So does `lattice.token`, which was
