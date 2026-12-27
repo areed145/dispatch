@@ -27,6 +27,7 @@ from .db import dumps, iso, loads, now, parse_time
 from .errors import WorkError
 from .helm import HelmDown, HelmRefused, HelmSilent
 from .models import ActorKind, Case, CaseState, Offer, Task, TaskState
+from .paging import site_of
 from .settings import Model, parse_duration
 
 if TYPE_CHECKING:
@@ -642,7 +643,8 @@ class Handovers:
         holder = h.tasks[0].holder if h.task_id else h.by
         still = f"{h.size().capitalize()}: still {holder}'s." if holder else "It is still in its queue."
         self._page(h, f"{h.to} hasn't accepted your handover", still, person=h.by)
-        if self.cfg.escalate_to:
+        unreal = self._exercise(h)
+        if self.cfg.escalate_to and (unreal is None or self.svc.has_role(unreal, self.cfg.escalate_to)):
             self._page(h, f"{h.to} hasn't accepted {h.by}'s handover", still, queue=self.cfg.escalate_to)
         return True
 
@@ -657,6 +659,15 @@ class Handovers:
         cases = [self.svc.case(i) for i in ids]
         entities = list(dict.fromkeys([*(e for c in cases for e in c.entities), *(c.target for c in h.commands)]))
         return entities, (cases[0].correlation if h.task_id else None) or h.id
+
+    def _exercise(self, h: Handover) -> str | None:
+        """The site of the exercise that a handover is part of. None when any of its work is real. One with no cases or steps
+        goes by who offers it."""
+        ids = dict.fromkeys([*(c.id for c in h.cases), *(t.case_id for t in h.tasks)])
+        sites = [site_of(self.svc.case(i)) for i in ids]
+        if not sites:
+            return self.svc.exercise_of(h.by)
+        return sites[0] if all(self.svc.exercise(s) is not None for s in sites) else None
 
     def _record(self, event: str, h: Handover, actor: str) -> None:
         entities, correlation = self._about(h)
@@ -688,4 +699,6 @@ class Handovers:
         if self.svc.paging:
             entities, correlation = self._about(h)
             data = {"handover_id": h.id, "entities": entities, "correlation": correlation}
+            if (unreal := self._exercise(h)) is not None:
+                data["exercise"] = unreal
             self.svc.paging.tell(h.id, "handover", title, message, person=person, queue=queue, data=data)

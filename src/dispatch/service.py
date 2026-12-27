@@ -46,7 +46,7 @@ from .helm import Helm
 from .lattice import Lattice, Reach
 from .measures import MOST_DAYS, Measures, measure
 from .models import MOST_LOST, ActorKind, Aside, Case, CaseState, Loss, Priority, Step, StepDecision, Task, TaskState, Triage
-from .oncall import OnCall, Override, holders, on_call
+from .oncall import OnCall, Override, Shift, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging, site_of
 from .processes import NextSteps, Process, Processes, StepsProcess
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
@@ -239,6 +239,17 @@ def stranger(cfg: Config, person: str) -> str | None:
     if people and cfg.sign_in is None and person not in people:
         return f"no person {person!r} in roles or a rota (have: {', '.join(sorted(people))})"
     return None
+
+
+def _people(body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The roles and the rotas in a setup as it is kept."""
+    return body.get("roles") or {}, (body.get("on_call") or {}).get("rotas") or {}
+
+
+def _everyone(roles: dict[str, Any], rotas: dict[str, Any]) -> set[str]:
+    """Everyone that roles and rotas name."""
+    shifts = [Shift.model_validate(s) for some in rotas.values() for s in some]
+    return {*roles, *(p for s in shifts for p in s.people)}
 
 
 def _aware(t: datetime) -> datetime:
@@ -543,6 +554,22 @@ class DispatchService:
     def exercise(self, site: str | None) -> set[str] | None:
         """Who is taking part in the exercise that a site is part of. None when the site is real."""
         return self._exercises.get(self.project(site))
+
+    def exercise_of(self, person: str) -> str | None:
+        """A site of an exercise that someone is made up for. None for whoever the file or a real site names too."""
+        if not self._exercises or person in _everyone(self.file.roles, self.file.on_call.rotas):
+            return None
+        sites = [r["site"] for r in self.setups.rows() if person in _everyone(*_people(r["body"]))]
+        return sites[0] if sites and all(self.exercise(s) is not None for s in sites) else None
+
+    def has_role(self, site: str, role: str) -> bool:
+        """Whether a site's project has a role of its own."""
+        for r in self.setups.rows():
+            if self.project(r["site"]) == self.project(site):
+                roles, rotas = _people(r["body"])
+                if role in rotas or any(role in held for held in roles.values()):
+                    return True
+        return False
 
     def project_about(self, env: Envelope) -> str:
         """The project of the site an event is about."""
