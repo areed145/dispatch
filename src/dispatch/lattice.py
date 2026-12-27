@@ -67,7 +67,7 @@ class Lattice:
         self._transport = transport
         self._http: httpx.AsyncClient | None = None
         self._paused: dict[str, float] = {}  # a question, and until when it isn't asked
-        self._places: dict[str, str | None] = {}  # a place as an area names it, and its id
+        self._places: dict[tuple[str, str], str | None] = {}  # a namespace and a place in it as an area names it, and its id
 
     def _client(self) -> httpx.AsyncClient:
         if self._http is None:
@@ -87,11 +87,11 @@ class Lattice:
     def _leave(self, question: str) -> None:
         self._paused[question] = time.monotonic() + PAUSE_S
 
-    @property
-    def _ns(self) -> str:
-        return f"/api/ns/{quote(self.link.namespace)}"
+    def _in(self, namespace: str | None) -> str:
+        """The path of a namespace: the node's own when none is given."""
+        return f"/api/ns/{quote(namespace or self.link.namespace, safe='')}"
 
-    async def downstream(self, entities: list[str], depth: int = 6) -> Reach | None:
+    async def downstream(self, entities: list[str], depth: int = 6, *, namespace: str | None = None) -> Reach | None:
         """What is downstream of the entities, or None when Lattice isn't configured or doesn't answer."""
         if not entities or not self._asks("impact"):
             return None
@@ -100,7 +100,7 @@ class Lattice:
         try:
             for e in entities:
                 r = await self._client().get(
-                    f"{self._ns}/entities/{quote(e)}/impact",
+                    f"{self._in(namespace)}/entities/{quote(e)}/impact",
                     params={"direction": "downstream", "depth": depth},
                 )
                 if r.status_code == 404:  # an entity Lattice doesn't know affects nothing it knows of
@@ -120,14 +120,14 @@ class Lattice:
             return None
         return Reach(entities=sorted(found.values(), key=lambda x: x["depth"]), truncated=truncated)
 
-    async def name(self, entity: str) -> str | None:
+    async def name(self, entity: str, *, namespace: str | None = None) -> str | None:
         """What Lattice calls a thing, for a page about it. None when it has no name for it, or can't be asked: whoever is
         paged is told all the same, so this never raises and never takes longer than ``timeout`` in all."""
         if not self._asks("name"):
             return None
         try:
             async with asyncio.timeout(self.link.timeout):
-                r = await self._client().get(f"{self._ns}/entities/{quote(entity, safe='')}")
+                r = await self._client().get(f"{self._in(namespace)}/entities/{quote(entity, safe='')}")
                 if r.status_code == 404:
                     return None
                 r.raise_for_status()
@@ -138,22 +138,26 @@ class Lattice:
             self._leave("name")
             return None
 
-    async def _one(self, place: str) -> None:
+    async def _one(self, ns: str, place: str) -> None:
         """Learn the one thing a place names now, following merges. A GET, so a token that may only read is enough."""
-        r = await self._client().get(f"{self._ns}/lookup", params={"ref": place})
+        r = await self._client().get(f"{self._in(ns)}/lookup", params={"ref": place})
         got = []
         if r.status_code != 400:  # which is not a reference at all
             r.raise_for_status()
             got = r.json()["entities"]
-        self._places[place] = str(got[0]) if len(got) == 1 else None  # kept as it arrives: with many, some may not come in time
+        self._places[ns, place] = (
+            str(got[0]) if len(got) == 1 else None
+        )  # kept as it arrives: with many, some may not come in time
 
-    async def _resolve(self, places: list[str], *, again: bool = False) -> dict[str, str | None]:
+    async def _resolve(self, ns: str, places: list[str], *, again: bool = False) -> dict[str, str | None]:
         """Each place's id: None for one that names nothing, or more than one thing. One that was learned is kept, and only
         :meth:`misplaced` asks ``again``, so that an alarm doesn't wait for it."""
-        await asyncio.gather(*(self._one(p) for p in places if again or p not in self._places))
-        return {p: self._places[p] for p in places}
+        await asyncio.gather(*(self._one(ns, p) for p in places if again or (ns, p) not in self._places))
+        return {p: self._places[ns, p] for p in places}
 
-    async def area(self, entities: list[str], places: list[str], hierarchy: str | None = None) -> Found:
+    async def area(
+        self, entities: list[str], places: list[str], hierarchy: str | None = None, *, namespace: str | None = None
+    ) -> Found:
         """The nearest of ``places`` at or above the first of ``entities`` that is under one, in a hierarchy (the only
         one there is, when left out). Whatever goes wrong here, the alarm still has to reach someone: it never raises, and
         never takes longer than ``timeout`` in all."""
@@ -164,7 +168,7 @@ class Lattice:
         if self._asks("area"):
             try:
                 async with asyncio.timeout(self.link.timeout):
-                    return await self._area(entities, places, hierarchy)
+                    return await self._area(namespace or self.link.namespace, entities, places, hierarchy)
             except Exception as err:
                 log.warning(
                     "Lattice didn't say where %s is; asking again in %.0f s: %s", ", ".join(entities), PAUSE_S, _plain(err)
@@ -172,11 +176,11 @@ class Lattice:
                 self._leave("area")
         return Found(why="Lattice didn't say where it is")
 
-    async def _area(self, entities: list[str], places: list[str], hierarchy: str | None) -> Found:
-        ids = {x: p for p, x in reversed((await self._resolve(places)).items()) if x}
+    async def _area(self, ns: str, entities: list[str], places: list[str], hierarchy: str | None) -> Found:
+        ids = {x: p for p, x in reversed((await self._resolve(ns, places)).items()) if x}
         unplaced = None
         for e in entities:
-            r = await self._client().get(f"{self._ns}/hierarchies/{quote(hierarchy or '-', safe='')}/path", params={"ref": e})
+            r = await self._client().get(f"{self._in(ns)}/hierarchies/{quote(hierarchy or '-', safe='')}/path", params={"ref": e})
             if r.status_code == 404:  # it knows no such thing, or no such hierarchy
                 unplaced = r.json().get("error")
                 continue
@@ -188,14 +192,16 @@ class Lattice:
                 return Found(place=ids[x["id"]], id=x["id"], name=x.get("name"))
         return Found(why=f"Lattice says: {unplaced}" if unplaced else "it is in no area")
 
-    async def misplaced(self, places: list[str], hierarchy: str | None = None) -> tuple[list[str], str | None]:
+    async def misplaced(
+        self, places: list[str], hierarchy: str | None = None, *, namespace: str | None = None
+    ) -> tuple[list[str], str | None]:
         """What is wrong with these areas (a place it doesn't know, no such hierarchy, a token it refuses), and why it
         couldn't be asked, if it couldn't."""
         if not self.link.url:
             return ["this node isn't told where Lattice is (lattice.url), so nothing is in an area"], None
         try:
-            found = await self._resolve(places, again=True)
-            r = await self._client().get(f"{self._ns}/hierarchies")
+            found = await self._resolve(namespace or self.link.namespace, places, again=True)
+            r = await self._client().get(f"{self._in(namespace)}/hierarchies")
             r.raise_for_status()
             names = [h["name"] for h in r.json()["hierarchies"]]
         except httpx.HTTPStatusError as err:

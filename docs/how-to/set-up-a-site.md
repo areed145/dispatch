@@ -7,6 +7,7 @@ it is sent: no restart. To onboard a site to every piece of Ops OS at once, use 
 
 ```yaml
 # hewie.yaml
+namespace: home                       # the Lattice namespace with its things; the node's when left out
 processes:
   house-alarm:
     close_on: [cleared]
@@ -50,6 +51,23 @@ paging:                               # only escalation and events: how pages ar
 To change the site, send the whole setup again: it replaces the old one, so what you left out is gone. A trigger that
 still reads the same events keeps its place in them. One that is new, or reads other events, starts with what happens
 from now on.
+
+## Several projects on one node
+
+A project is a Lattice namespace and the sites whose things are in it. A setup's `namespace` says which project its site is
+part of. One that says none, a site with no setup, and the config file itself are in the node's own project,
+`lattice.namespace`.
+
+A trigger or page rule hears only events about a site of its own project, even one whose pattern is as wide as
+`sigint.*.alert.opened`. Two houses in the namespace `home` hear each other as before; a site in the namespace `field` opens
+no case and pages nobody there. The site an event is about is `data.site` when it says one, else the site that the case it
+belongs to is about, else the site that published it. Triggers ask Lattice about areas and impact in the project's own namespace.
+
+This keeps rules apart, not people: a person who holds roles in two projects is paged for both, and everyone who may read
+this node reads all of its cases. Names are still taken once for the whole node.
+
+Send a site's setup before its events start, and stop the events before you take the setup away. Without a setup, a site is
+in the node's own project, and that project's rules hear it.
 
 ## What it refuses
 
