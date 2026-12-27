@@ -1747,7 +1747,11 @@ class DispatchService:
     def _open_task(self, case: Case, step: Step, actor: str) -> Task:
         t = now()
         assignee = step.person or (None if (step.role or step.agent) else case.data.get("assignee")) or None
-        queue = step.role or (f"agent:{step.agent}" if step.agent else None) or case.data.get("queue") or self.cfg.default_queue
+        given = case.data.get("queue")
+        if self._asks(case, step):  # whoever started the case can have named an agent for every step without a role
+            assignee = None if str(assignee or "").startswith("agent:") else assignee
+            given = None if str(given or "").startswith("agent:") else given
+        queue = step.role or (f"agent:{step.agent}" if step.agent else None) or given or self.cfg.default_queue
         to = case.data.get(TO)
         people = "SELECT id FROM dispatch_tasks WHERE case_id = ? AND COALESCE(queue, '') NOT LIKE ?"
         # the first step that is not an agent's
@@ -1868,9 +1872,18 @@ class DispatchService:
             return None
         if step.decision is not None:
             return None if any(d.task_id == task.id for d in self.decisions.of(case.id)) else step.decision
-        process = self.process_of(case)
+        return StepDecision() if self._asks(case, step) else None
+
+    def _asks(self, case: Case, step: Step) -> bool:
+        """Whether a person has to decide something on a step that opens now, so it can't go to an agent."""
+        if step.decision is not None:
+            return True
+        try:
+            process = self.process_of(case)
+        except LookupError:
+            return False
         last = isinstance(process, StepsProcess) and process.steps[-1].name == step.name
-        return StepDecision() if last and self._lacks_decision(case) else None
+        return last and self._lacks_decision(case)
 
     def _decide(
         self, case: Case, task: Task | None, by: str, made: DecisionMade, alerts: list[dict[str, Any]] | None = None
@@ -2146,6 +2159,8 @@ class DispatchService:
         them on its own, or back in a queue. What comes with a whole handover is taken by accepting that."""
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
+            if ActorKind.of(person) is not ActorKind.PERSON and self._undecided(case, task) is not None:
+                raise WorkError(f"only a person decides, and {task.title!r} waits for a decision")
             if self.handovers.claimed(task_id, person):  # it was handed to them: claiming it accepts it
                 return self.task(task_id)
             if task.state is TaskState.CLAIMED and task.assignee != person:
@@ -2410,7 +2425,8 @@ class DispatchService:
         )
 
     async def accept(self, case_id: str, by: str) -> dict[str, Any]:
-        """Take a case out of triage: it goes live, the clock to respond starts now, and the triage task is done."""
+        """Take a case out of triage: it goes live, the clock to respond starts now, and the triage task is done. One that
+        waits for a decision stays open instead, with whoever accepted: they finish it by saying what they decided."""
         with self.db.transaction():
             case = self._in_triage(case_id, by)
             t = now()
@@ -2423,8 +2439,16 @@ class DispatchService:
                 "SELECT * FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed') ORDER BY created LIMIT 1",
                 (case.id,),
             )
-            if rows:  # the triage step is finished by accepting; the process opens what comes next
-                task = _task(rows[0])
+            task = _task(rows[0]) if rows else None
+            if task and self._undecided(case, task) is not None:
+                self._keep(case, by)
+                self.db.execute(
+                    "UPDATE dispatch_tasks SET state = 'claimed', assignee = COALESCE(assignee, ?), updated = ? WHERE id = ?",
+                    (by, iso(t), task.id),
+                )
+                self._event("claimed", task, case, by, assignee=task.assignee or by)
+                self._answered(task, by)
+            elif task:  # the triage step is finished by accepting; the process opens what comes next
                 self.db.execute(
                     "UPDATE dispatch_tasks SET state = 'done', assignee = COALESCE(assignee, ?), result = ?, "
                     "updated = ? WHERE id = ?",
@@ -2433,14 +2457,20 @@ class DispatchService:
                 self._event("completed", task, case, by, step=task.step, result={"triage": "accepted"})
                 self._answered(task, by)
                 out = self.process_of(case).advance(case, task, {"triage": "accepted"})
-                if out.close is None and "assignee" not in case.data:
-                    # every later step without a role, person or agent goes to whoever accepted it, so keep it on the
-                    # case: a step after an agent's brief is opened from the stored case, not this one
-                    case.data["assignee"] = by
-                    self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
+                if out.close is None:
+                    self._keep(case, by)
+                else:
+                    self._ready_to_close(case)
                 self._apply(case, out, by)
         self.page()
         return self.case_detail(case_id)
+
+    def _keep(self, case: Case, by: str) -> None:
+        """Every later step without a role, person or agent goes to whoever accepted the case, so keep them on it: a step
+        after an agent's brief is opened from the stored case."""
+        if "assignee" not in case.data:
+            case.data["assignee"] = by
+            self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
 
     async def decline(self, case_id: str, by: str, reason: str = "") -> dict[str, Any]:
         """Not a real problem: the case closes as declined, leaves the metrics, and the source learns it was false."""
@@ -2558,6 +2588,9 @@ class DispatchService:
             for r in rows:
                 task, case = _task(r), self.case(r["case_id"])
                 to = r["escalate_to"]
+                if str(to or "").startswith("agent:") and self._undecided(case, task) is not None:
+                    log.warning("late step %s of case %s stays where it is: %s can't decide", task.step, case.id, to)
+                    to = None
                 move, where = (", queue = ?, assignee = NULL, state = 'ready'", [to]) if to else ("", [])
                 if not self.db.execute(  # another process may have finished or escalated it meanwhile
                     f"UPDATE dispatch_tasks SET escalated = 1, priority = ?, updated = ?{move} "

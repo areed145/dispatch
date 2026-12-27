@@ -23,7 +23,7 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `GET /api/retrospective-rule` | Which cases are big: the `rule` in use, the config file's `own`, whether it was `changed`, `at`, `by`, and the `version` to send back |
 | `PUT /api/retrospective-rule?version=&dry_run=&by=` | `{"priority", "lasted", "alerts", "unconfirmed"}`: say which cases are big, in place of the config file. `{}` asks about none. 409 when someone changed it since, and for an agent |
 | `DELETE /api/retrospective-rule?version=&by=` | Go by the config file again |
-| `POST /cases/{id}/accept` | `{"person": ...}`: take a case out of [triage](../explanation/cases.md#triage); 409 if it isn't in triage |
+| `POST /cases/{id}/accept` | `{"person": ...}`: take a case out of [triage](../explanation/cases.md#triage); 409 if it isn't in triage. A triage step that waits for a decision stays open, claimed by them |
 | `POST /cases/{id}/decline` | `{"by": ..., "reason": ...}`: close a case in triage as not a real problem |
 | `POST /cases/{id}/merge` | `{"by": ..., "into": <case id>}`: close a case in triage into another open case |
 | `POST /cases/{id}/message` | Send a named message into a running case, such as `cleared` |

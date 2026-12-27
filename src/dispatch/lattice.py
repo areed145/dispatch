@@ -15,9 +15,9 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
-from .settings import Model
+from .settings import KEPT, Model, env
 
 log = logging.getLogger("dispatch.lattice")
 
@@ -36,6 +36,11 @@ class LatticeLink(Model):
     namespace: str = "home"
     token: str | None = None
     timeout: float = 3.0
+
+    @field_validator("token")
+    @classmethod
+    def _env(cls, v: str | None) -> str | None:
+        return env(v) or None
 
 
 class Found(BaseModel):
@@ -63,6 +68,7 @@ class Lattice:
                 headers=headers,
                 timeout=self.link.timeout,
                 transport=self._transport,
+                limits=KEPT,
             )
         return self._http
 

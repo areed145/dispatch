@@ -12,7 +12,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import Field, field_validator
 
-from .settings import Model, env
+from .settings import KEPT, Model, env
 
 
 class HelmLink(Model):
@@ -59,7 +59,8 @@ class Helm:
         if self._http is None:
             headers = {"Authorization": f"Bearer {self.link.token}"} if self.link.token else {}
             self._http = httpx.AsyncClient(
-                base_url=(self.link.url or "").rstrip("/"), headers=headers, timeout=self.link.timeout, transport=self.transport
+                base_url=(self.link.url or "").rstrip("/"), headers=headers, timeout=self.link.timeout, transport=self.transport,
+                limits=KEPT,
             )
         try:
             r = await self._http.request(method, path, **kw)

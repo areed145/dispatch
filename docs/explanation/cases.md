@@ -29,6 +29,9 @@ still in triage, the case closes as `cleared`.
 Triage is a person's decision. An agent (`agent:<name>`) can suggest accepting or declining, but the verbs refuse
 it until autonomy is earned per decision type.
 
+Accepting finishes the triage step, unless that step waits for a [decision](#decisions). Then the case is accepted and the step
+stays open with whoever accepted it, who finishes it by saying what they decided.
+
 ## Decisions
 
 An outcome says how a case ended. A **decision** says what a person chose to do about it, so that the next time it happens the last
@@ -50,7 +53,8 @@ Three things make one:
 
 A person can add one at any time, also after the case has ended, with `POST /cases/{id}/decisions`. Decisions are only added: a
 change of mind is another one. Only a person makes them. An agent is refused, and so can't close such a case, and a step that waits for
-a decision can't be handed to one.
+a decision can't be handed to one or claimed by one. A case that is started for an agent (`queue` or `assignee`) puts such a step in
+the default queue, and a late one isn't moved to an agent that its `escalate_to` names: it only gets more urgent.
 
 **An alarm that clears closes its case all the same,** when a trigger hears it. The same message sent by hand is refused like any other
 close. Kept open, the case would take in the next alarm on its key without a page. If

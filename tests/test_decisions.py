@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -13,7 +14,7 @@ from dispatch.app import create_app
 from dispatch.bus import MemoryBus
 from dispatch.changes import ProcessChange
 from dispatch.config import Config
-from dispatch.db import Database
+from dispatch.db import Database, now
 from dispatch.decisions import DecisionMade
 from dispatch.errors import WorkError
 from dispatch.models import CaseState
@@ -297,3 +298,58 @@ async def test_long_names_in_an_alert_dont_stop_a_decision(svc: DispatchService)
     case = await svc.start_case("cold", "Cold", entities=["e" * 300], data=data)
     await svc.decide(case.id, "adam", DecisionMade(decided="Nothing", why="A test"))
     assert len(svc.decisions.of(case.id)) == 1
+
+
+async def started(process: dict[str, Any], **kw: Any) -> tuple[DispatchService, str]:
+    s = DispatchService(config(processes={"cold": process}), Database("memory"), MemoryBus("dispatch", "lake"))
+    await s.connect()
+    return s, (await s.start_case("cold", "Kitchen is cold", **kw)).id
+
+
+@pytest.mark.parametrize(
+    "process",
+    [
+        {"requires_decision": True, "steps": [{"name": "triage", "role": "ops"}]},
+        {"steps": [{"name": "triage", "role": "ops", "decision": {"options": GO}}, {"name": "watch"}]},
+    ],
+)
+async def test_accepting_leaves_the_decision_to_whoever_accepted(process: dict[str, Any]) -> None:
+    s, case = await started(process, triage=True)
+    after = await s.accept(case, "adam")
+    assert (after["state"], after["triage"]) == ("open", "accepted")
+    task = step(s, case)
+    assert (task["step"], task["state"], task["assignee"]) == ("triage", "claimed", "adam")
+    with pytest.raises(WorkError, match="say what was decided"):
+        await s.complete(task["id"], "adam")
+    done = await s.complete(task["id"], "adam", decision=DecisionMade(decided="Stay home", why="It is warm out"))
+    assert [t["assignee"] for t in done["tasks"]] == ["adam"] * len(process["steps"])
+    assert done["state"] == ("closed" if len(process["steps"]) == 1 else "open")
+
+
+async def test_an_agent_cant_claim_a_step_that_waits_for_a_decision(svc: DispatchService) -> None:
+    case = await alert(svc, "a-1")
+    await svc.accept(case, "adam")
+    task = step(svc, case)["id"]
+    await svc.release(task, "adam")
+    with pytest.raises(WorkError, match="only a person"):
+        await svc.claim(task, "agent:seer")
+    assert (await svc.claim(task, "adam")).assignee == "adam"
+
+
+@pytest.mark.parametrize("given", [{"queue": "agent:seer"}, {"assignee": "agent:seer"}])
+async def test_a_case_given_to_an_agent_still_asks_a_person_to_decide(given: dict[str, str]) -> None:
+    s, case = await started({"requires_decision": True, "steps": [{"name": "look"}, {"name": "go"}]}, **given)
+    first = step(s, case)
+    assert "agent:seer" in (first["queue"], first["assignee"])  # nothing to decide on this one
+    await s.complete(first["id"], "agent:seer")
+    last = step(s, case)
+    assert (last["step"], last["queue"], last["assignee"]) == ("go", s.cfg.default_queue, None)
+
+
+async def test_a_late_step_that_waits_for_a_decision_doesnt_go_to_an_agent() -> None:
+    late = {"name": "go", "role": "ops", "sla": "1m", "escalate_to": "agent:seer", "decision": {"options": GO}}
+    s, case = await started({"steps": [late]})
+    task = step(s, case)
+    assert s.sweep(now() + timedelta(minutes=2)) == [task["id"]]
+    after = step(s, case)
+    assert (after["queue"], after["priority"]) == ("ops", "high")
