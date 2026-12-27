@@ -1712,7 +1712,7 @@ class DispatchService:
                     self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(existing.data), existing.id))
                     self._add_alert(existing.id, member, key, title, entities or [], "repeated", alarm=alarm, source=source,
                                     loss=loss)
-                    known = not on and self.shelf.seen_again(existing, member, group.same if group else None)
+                    known = not on and self.shelf.seen_again(existing, member, alarm, group.same if group else None)
                     if new and not known:
                         start = {"title": title, "to": to, "queue": queue, "source": source, "alarm": alarm}
                         self._no_longer_quiet(existing, was, member, start, entities or [])
@@ -1942,7 +1942,7 @@ class DispatchService:
                 raised = not asked or priority.rank < Priority(asked).rank  # a case from before this was kept rings
         if raised:
             self._set_priority(case, priority, actor)
-        known = self.shelf.seen_again(case, member)
+        known = not raised and self.shelf.seen_again(case, member, alarm, group.get("same"))
         if self.paging:
             self.paging.joined(case)
             if raised:

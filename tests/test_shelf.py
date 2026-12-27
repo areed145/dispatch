@@ -995,3 +995,54 @@ async def test_declining_a_case_says_nothing_about_a_knock_on_on_the_shelf() -> 
     await svc.decline(case.id, "adam")
     await later(svc, HOUR + timedelta(seconds=1))
     assert [c.data["alert_id"] for c in svc.cases(state=CaseState.OPEN)] == ["k-2"]
+
+
+@pytest.mark.parametrize("how", ["shelved", "deferred"])
+async def test_a_more_urgent_second_way_rings_in_a_quiet_case(how: str) -> None:
+    urgent = {"field": "data.severity", "map": {"urgent": "urgent"}}
+    svc = await node(triggers=[ALARMS | {"triage": False, "priority": urgent}])
+    await deliver(svc, went_off("a-1"), went_off("k-1", record="hall-cold", root_entity="ent_F"))
+    [case] = svc.cases()
+    if how == "shelved":
+        await svc.shelf.shelve_case(case.id, "adam", until=now() + HOUR, reason="I know")
+    else:
+        await svc.shelf.defer(case.id, "adam", due=now() + 14 * DAY, reason="The part is on order")
+    had = len(await pages(svc))
+    await deliver(svc, went_off("k-2", record="HALL.LO", root_entity="ent_F", same_as="k-1", severity="urgent"))
+    assert svc.cases()[0].priority.value == "urgent" and svc.cases()[0].aside is None and len(await pages(svc)) == had + 1
+
+
+@pytest.mark.parametrize("cleared", [True, False])
+async def test_shelving_one_way_an_alarm_is_seen_leaves_the_other_in_service(cleared: bool) -> None:
+    """Its contact is faulty, say. The alarm that was there first is on and nobody answered it."""
+    svc = await node()
+    await deliver(svc, went_off("a-1"), went_off("a-2", record="DOOR.OPEN", same_as="a-1"))
+    if cleared:
+        await deliver(svc, went_off("a-2", record="DOOR.OPEN", same_as="a-1", kind="closed"))
+    await shelve(svc, "DOOR.OPEN")
+    assert svc.cases()[0].aside is None
+
+
+async def test_an_alert_that_comes_again_as_another_alarm_is_heard() -> None:
+    svc = await node(shelving={"never": ["GAS.HI"]})
+    first, second = went_off("a-1"), went_off("k-1", record="hall-cold", root_entity="ent_F")
+    again = {"record": "HALL.LO", "root_entity": "ent_F", "same_as": "k-1"}
+    await deliver(svc, first, second)
+    [case] = svc.cases()
+    await svc.shelf.shelve_case(case.id, "adam", until=now() + HOUR, reason="I know")
+    await deliver(svc, went_off("k-2", **again), went_off("k-2", **again, kind="closed"))
+    had = len(await pages(svc))
+    await deliver(svc, went_off("k-2", record="GAS.HI", root_entity="ent_F"))
+    assert svc.cases()[0].aside is None and len(await pages(svc)) == had + 1
+
+
+async def test_a_second_way_shelved_by_name_is_quiet_until_it_clears_itself() -> None:
+    svc = await node()
+    await deliver(svc, went_off("a-1"))
+    await shelve(svc)
+    second = {"record": "DOOR.OPEN", "same_as": "a-1"}
+    await deliver(svc, went_off("a-2", **second), went_off("a-1", kind="closed"))
+    assert svc.cases()[0].aside
+    await deliver(svc, went_off("a-2", **second, kind="closed"))
+    assert [(s.alarm, s.case_id) for s in svc.shelf.shelved()] == [("front-door", None)]
+    assert svc.db.query("SELECT members FROM dispatch_shelved")[0]["members"] == "[]"
