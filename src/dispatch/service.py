@@ -45,11 +45,14 @@ from .handover import Handovers, HandoverState
 from .helm import Helm
 from .lattice import Lattice, Reach
 from .measures import MOST_DAYS, Measures, measure
-from .models import ActorKind, Aside, Case, CaseState, Priority, Step, StepDecision, Task, TaskState, Triage
+from .models import MOST_LOST, ActorKind, Aside, Case, CaseState, Loss, Priority, Step, StepDecision, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging
 from .processes import NextSteps, Process, Processes, StepsProcess
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
+from .retired import CONSUMER as RETIRED_CONSUMER
+from .retired import PATTERN as RETIRED_PATTERN
+from .retired import RETIRED, RetiredThings
 from .retrospectives import (
     FollowUp,
     Retrospective,
@@ -137,6 +140,7 @@ CREATE TABLE IF NOT EXISTS dispatch_alerts (
   start    TEXT,
   alarm    TEXT,
   site     TEXT,
+  loss     TEXT,
   PRIMARY KEY (case_id, member)
 );
 CREATE INDEX IF NOT EXISTS dispatch_alerts_key ON dispatch_alerts (key);
@@ -156,6 +160,7 @@ CREATE TABLE IF NOT EXISTS dispatch_overrides (
 ALERTS = "_alerts"
 RANG = "_rang"  # the alarms that rang since they joined a case that was set aside, by alert
 MERGED_INTO = "_merged_into"
+ENDED_RETIRED = "_ended_retired"  # one of its alarms ended because what it watched is gone, so a person closes the case
 # What a case may be joined on: the trigger that opened it and the entity its first alert is about, or is a knock-on of.
 GROUP = "_group"
 # What Lattice said is downstream of the case's entities when it opened: [{id, name, kind, depth}], nearest first.
@@ -184,6 +189,7 @@ ADDED_COLUMNS = [
     ("dispatch_tasks", "mark", "TEXT"),
     ("dispatch_alerts", "alarm", "TEXT"),
     ("dispatch_alerts", "site", "TEXT"),
+    ("dispatch_alerts", "loss", "TEXT"),
     ("dispatch_tasks", "command", "TEXT"),
     ("dispatch_tasks", "asking", "INTEGER NOT NULL DEFAULT 0"),
     ("dispatch_consumers", "lender", "TEXT"),
@@ -287,6 +293,11 @@ def _task(r: dict[str, Any]) -> Task:
     )
 
 
+def _named(alert: dict[str, Any]) -> str | None:
+    """The alert that one which joined a case names as the same alarm."""
+    return (loads(alert["start"])["group"] or {}).get("same") if alert["start"] else None
+
+
 def _root(group: Group | None) -> tuple[str, str | None] | None:
     return (group.trigger, group.root) if group else None
 
@@ -305,6 +316,7 @@ class DispatchService:
         self.commands = Commands(self)
         self.handovers = Handovers(self, cfg.handover)
         self.shelf = Shelf(self)
+        self.retired = RetiredThings(self)
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
         self.decisions = DecisionStore(db)
@@ -316,6 +328,7 @@ class DispatchService:
         self.sites.fill()
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
+        self._deaf_to_lattice = False  # Relay carries nothing of Lattice's here, or not yet: tried again with each sweep
         # what Lattice last said is wrong with a trigger's areas, by its name, and the areas it said it of
         self._misplaced_now: dict[str, tuple[AreaRule, list[str]]] = {}
         self._areas_changed = asyncio.Event()
@@ -389,6 +402,7 @@ class DispatchService:
         if self.retrospective_rule().rule.unconfirmed:
             name = "dispatch-unconfirmed"
             out["", name] = Wanted("command", "unconfirmed", "control.*.command.unconfirmed", name)
+        out["", RETIRED_CONSUMER] = Wanted("thing", "retired", RETIRED_PATTERN, RETIRED_CONSUMER)
         return list(out.values())
 
     def _from_setups(self, *, aside: bool) -> list[tuple[str, str, str]]:
@@ -437,13 +451,22 @@ class DispatchService:
                         if w.kind == "trigger"
                         else self._page_on(w.of, w.pattern)
                         if w.kind == "page"
+                        else self.retired.heard
+                        if w.kind == "thing"
                         else self._unconfirmed
                     )
                     self._heard.pop(name, None)  # changing it stops it first, so until it is back nothing reads there
                     await self.bus.consume(w.pattern, name, handler)
                     self.consumers.reads(name, w.pattern)
                     self._heard[name] = w.pattern
+                    if w.kind == "thing":
+                        self._deaf_to_lattice = False
                 except Exception as e:
+                    if w.kind == "thing":  # work goes on without it, and a site need not have a Lattice
+                        if not self._deaf_to_lattice:
+                            log.info("not hearing what is retired in Lattice, will try again: %s", e or type(e).__name__)
+                        self._deaf_to_lattice = True
+                        continue
                     self.unheard[name] = f"{w.pattern}: {e or type(e).__name__}"
                     log.error("can't listen to %s: %s", w.pattern, e or type(e).__name__)
 
@@ -1205,7 +1228,7 @@ class DispatchService:
                     await self.hub.pass_over_agents()
                 except Exception:
                     log.exception("passing over the hub's agents failed")
-            if self.unheard and self._reading.is_set():
+            if (self.unheard or self._deaf_to_lattice) and self._reading.is_set():
                 await self._subscribe()
             try:
                 await self.handovers.move_commands()
@@ -1305,13 +1328,19 @@ class DispatchService:
 
     def case_detail(self, case_id: str) -> dict[str, Any]:
         if copy := self.sites.detail(case_id):
-            return copy
+            about = [*(copy.get("entities") or []), *(e for a in copy.get("alerts") or [] for e in a.get("entities") or [])]
+            gone = {r["id"]: r for r in copy.get("retired") or []}  # the site may not hear Lattice, or this node may not
+            gone |= {r.id: r.model_dump(mode="json") for r in self.retired.among(about)}
+            return copy | {"retired": list(gone.values())}
         c = self.case(case_id)
         c.aside = self.shelf.aside(c)
+        self._add_up([c])
         rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (c.id,))
         tasks = self._as_they_are([_task(r) for r in rows])
         kept = self.db.one("SELECT steps FROM dispatch_cases WHERE id = ?", (c.id,))
         put_off = self.shelf.deferral_of(c.id)
+        alerts = self.alerts_of(c)
+        about = [*c.entities, *(e for a in alerts for e in a["entities"])]
         return c.model_dump(mode="json") | {
             "deferral": put_off.model_dump(mode="json") if put_off else None,  # also when another alarm made the case loud
             "about": self.processes.get(c.process).description if c.process in self.processes else "",
@@ -1321,13 +1350,41 @@ class DispatchService:
             "retrospective": found.model_dump(mode="json") if (found := self.retrospectives.of(c.id)) else None,
             # what one would start from, so that a person sees it before they write
             "facts": [f.model_dump(mode="json") for f in self._facts(c)] if c.state is not CaseState.OPEN else [],
-            "alerts": self.alerts_of(c),
+            "alerts": alerts,
+            "retired": [r.model_dump(mode="json") for r in self.retired.among(about)],  # what it is about that is gone
             "impact": c.data.get(IMPACT) or [],
             "impact_truncated": bool(c.data.get(IMPACT_TRUNCATED)),
             "area": c.data.get(AREA),
             "pages": self.paging.of(c) if self.paging else [],
             "history": self.outbox.history(c.id),
         }
+
+    def _add_up(self, cases: list[Case]) -> None:
+        """Say on each case what it is losing now: the sum over the things its open alerts are about (areed145/relay#350).
+        Two alerts about one thing count once, as the larger, since a well can't lose its production twice. Units can't be
+        added, so of several only that of the first alert counts."""
+        by = {c.id: c for c in cases if c.state is CaseState.OPEN}
+        ids, found = list(by), dict[str, dict[str, Loss]]()
+        for i in range(0, len(ids), 500):
+            some = ids[i : i + 500]
+            rows = self.db.query(
+                "SELECT case_id, member, entities, start, loss FROM dispatch_alerts WHERE loss IS NOT NULL "
+                f"AND case_id IN ({', '.join('?' * len(some))}) ORDER BY at, member",
+                some,
+            )
+            for r in rows:
+                if (by[r["case_id"]].data.get(ALERTS) or {}).get(r["member"]) != "open":
+                    continue
+                things, loss = found.setdefault(r["case_id"], {}), Loss.model_validate(loads(r["loss"]))
+                same = (loads(r["start"])["group"] or {}).get("same") if r["start"] else None
+                about = r["entities"] if loads(r["entities"]) else same or r["member"]  # nobody says what it is about
+                if things and next(iter(things.values())).unit != loss.unit:
+                    continue
+                if about not in things or loss.value > things[about].value:
+                    things[about] = loss
+        for case_id, things in found.items():
+            of = list(things.values())
+            by[case_id].loss = Loss(value=min(sum(x.value for x in of), MOST_LOST), unit=of[0].unit)
 
     def alerts_of(self, case: Case) -> list[dict[str, Any]]:
         """Every alert counted against a case, in the order they joined it: what it says, what it is about, whether it
@@ -1392,6 +1449,7 @@ class DispatchService:
         own = [_case(r) for r in self.db.query(sql, args)] if site in (None, self.cfg.site) else []
         for c in own:
             c.aside = self.shelf.aside(c)
+        self._add_up(own)
         copies = self.sites.cases(
             state=state,
             process=process,
@@ -1593,6 +1651,7 @@ class DispatchService:
         area: dict[str, Any] | None = None,
         alarm: str | None = None,
         into: str | None = None,
+        loss: Loss | None = None,
     ) -> Case:
         """Start a case. With a ``key`` that matches an open case, that case is returned and counted again instead.
 
@@ -1606,12 +1665,16 @@ class DispatchService:
         ``impact`` is what Lattice says is downstream of the entities, kept on the case and sent when it opens.
         ``to`` is the role whose queue the first step goes to, whoever the process names (:mod:`dispatch.recipients`),
         and ``area`` the place that role has, or why no area says who hears. ``alarm`` is the name of the alarm it is
-        about, which a person can shelve it by (:mod:`dispatch.shelf`), and ``into`` a case it joins if that is open."""
+        about, which a person can shelve it by (:mod:`dispatch.shelf`), and ``into`` a case it joins if that is open.
+        ``loss`` is what is lost while the alert is open (:meth:`_add_up`)."""
         proc = self.processes.get(process)
         root: Case | None = None
         with self.db.transaction():
             if key and member is not None and not self.open_case_by_key(key) and (
-                root := self._if_open(into) or self.joins(key, group, member)
+                # the case that has the same alarm goes before the one it was shelved from (dispatch#130)
+                root := (self._same_case(group, member) if group else None)
+                or self._if_open(into)
+                or self.joins(key, group, member)
             ):
                 # enough to open a case for it after all, if its root turns out to be a false alarm
                 start = {
@@ -1629,6 +1692,7 @@ class DispatchService:
                     "group": group.model_dump(mode="json") if group else None,
                     **({"to": to} if to else {}),
                     **({"alarm": alarm} if alarm else {}),
+                    **({"loss": loss.model_dump()} if loss else {}),
                 }
                 self._group(root, key, member, priority, start, actor)
         if root:
@@ -1646,8 +1710,10 @@ class DispatchService:
                     alerts[member] = "open"
                     existing.data[ALERTS] = alerts
                     self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(existing.data), existing.id))
-                    self._add_alert(existing.id, member, key, title, entities or [], "repeated", alarm=alarm, source=source)
-                    if new:
+                    self._add_alert(existing.id, member, key, title, entities or [], "repeated", alarm=alarm, source=source,
+                                    loss=loss)
+                    known = not on and self.shelf.seen_again(existing, member, alarm, group.same if group else None)
+                    if new and not known:
                         start = {"title": title, "to": to, "queue": queue, "source": source, "alarm": alarm}
                         self._no_longer_quiet(existing, was, member, start, entities or [])
                 self.db.execute("UPDATE dispatch_cases SET occurrences = occurrences + 1 WHERE id = ?", (existing.id,))
@@ -1734,7 +1800,8 @@ class DispatchService:
                 if impact.truncated:
                     opened["impact_truncated"] = True
             if member is not None:
-                self._add_alert(case.id, member, key, title, case.entities, "opened", alarm=alarm, source=source)
+                self._add_alert(case.id, member, key, title, case.entities, "opened", alarm=alarm, source=source,
+                                loss=loss)
             self.outbox.record("case.opened", case.id, opened, entities=case.entities, correlation=case.correlation, actor=actor)
             self._apply(case, proc.start(case), actor)
             if key and member is not None:
@@ -1753,10 +1820,11 @@ class DispatchService:
         start: dict[str, Any] | None = None,
         alarm: str | None = None,
         source: dict[str, Any] | None = None,
+        loss: Loss | None = None,
     ) -> None:
         self.db.execute(
-            "INSERT INTO dispatch_alerts (case_id, member, key, title, entities, joined, at, start, alarm, site) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (case_id, member) DO NOTHING",
+            "INSERT INTO dispatch_alerts (case_id, member, key, title, entities, joined, at, start, alarm, site, loss) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (case_id, member) DO UPDATE SET loss = excluded.loss",
             (
                 case_id,
                 member,
@@ -1768,6 +1836,7 @@ class DispatchService:
                 dumps(start) if start else None,
                 alarm if isinstance(alarm, str) else None,
                 (source or {}).get("site"),
+                dumps(loss.model_dump()) if loss else None,
             ),
         )
 
@@ -1846,7 +1915,8 @@ class DispatchService:
         case.data[ALERTS] = alerts
         alarm, source = start.get("alarm"), start.get("source")
         joined = "same" if same else "grouped"
-        self._add_alert(case.id, member, key, start["title"], start["entities"], joined, start, alarm, source)
+        loss = Loss.model_validate(start["loss"]) if start.get("loss") else None
+        self._add_alert(case.id, member, key, start["title"], start["entities"], joined, start, alarm, source, loss)
         self.db.execute(
             "UPDATE dispatch_cases SET data = ?, occurrences = occurrences + 1 WHERE id = ?", (dumps(case.data), case.id)
         )
@@ -1872,11 +1942,12 @@ class DispatchService:
                 raised = not asked or priority.rank < Priority(asked).rank  # a case from before this was kept rings
         if raised:
             self._set_priority(case, priority, actor)
+        known = not raised and self.shelf.seen_again(case, member, alarm, group.get("same"))
         if self.paging:
             self.paging.joined(case)
             if raised:
                 self.paging.raised(case, member, priority, start)
-            else:
+            elif not known:
                 self._no_longer_quiet(case, was, member, start, start["entities"])
         self._take_held(case, key, member)
 
@@ -2516,6 +2587,10 @@ class DispatchService:
         if deliver:
             self._apply(case, self.process_of(case).message(case, name, data), actor)
 
+    def note_on(self, case: Case, name: str, data: dict[str, Any], *, actor: str) -> None:
+        """Put something in a case's history, and on Relay, that its process has no say in."""
+        self._message(case, name, data, actor, deliver=False)
+
     async def clear(
         self, key: str, member: str, name: str, data: dict[str, Any], *, actor: str, hold: timedelta | None
     ) -> Case | None:
@@ -2574,11 +2649,22 @@ class DispatchService:
         case.data[ALERTS] = alerts
         if rang := case.data.get(RANG):  # when it goes off again, that is news
             case.data[RANG] = {m: names for m, names in rang.items() if m != member}
+        if data.get("reason") == RETIRED:
+            case.data[ENDED_RETIRED] = True
         self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
         self.shelf.forget(case.id, member)
         # a repair that is put off is still to do when its alarm clears, as that of a sensor that comes and goes
-        over = "open" not in alerts.values() and self.shelf.due_in(case.id) is None
+        waits = self.shelf.due_in(case.id) is not None or self._about_a_retired_thing(case)
+        over = "open" not in alerts.values() and not waits
         self._message(case, name, {**data, "member": member}, actor, deliver=over)
+
+    def _about_a_retired_thing(self, case: Case) -> bool:
+        """Whether a case is about something that Lattice no longer has. Then the end of its last alarm doesn't say that anything
+        got better, only that nobody looks any more, and a person closes it (relay#381). The close of any of its alarms may
+        have said so: a site needn't hear Lattice, and a sensor that is gone isn't the room that the case is about."""
+        if case.data.get(ENDED_RETIRED):
+            return True
+        return bool(self.retired.among([*case.entities, *(e for a in self.alerts_of(case) for e in a["entities"])]))
 
     def _merged_root(self, key: str) -> Case | None:
         """The open case that the latest case on ``key`` was merged into, following merges into merged cases."""
@@ -2731,11 +2817,13 @@ class DispatchService:
             self._triaged(case, Triage.DECLINED, by, reason=reason)
             self._decide(case, None, by, self._triage_decision("Not a real problem", reason or "Declined in triage"))
             self._close(case, "declined", CaseState.CANCELLED, by)
+            self.shelf.declined(self._false(case))
             # the root was a false alarm, so these were not its consequences: they still need someone
             for r in self._left_after(case):
                 s: dict[str, Any] = loads(r["start"])
                 within = s.pop("respond_within_s")
                 s["priority"] = Priority(s["priority"])
+                s["loss"] = Loss.model_validate(loads(r["loss"])) if r["loss"] else None  # as it said last
                 s["group"] = Group.model_validate(s["group"]) if s["group"] else None
                 s["process"] = self._still_here(s["process"], s["group"], case)
                 if not s.get("to"):  # else a person said who hears about that alarm
@@ -2749,16 +2837,37 @@ class DispatchService:
                 )
         return self.case_detail(case_id)
 
-    def _left_after(self, case: Case) -> list[dict[str, Any]]:
-        """The open alerts that declining a case says nothing about: its knock-ons, without those that are the alarm that
-        was declined, seen another way."""
+    def _judged_with(self, case: Case) -> tuple[list[dict[str, Any]], set[str]]:
+        """A case's alerts, and which of them declining it is about: not its knock-ons, but one that is the alarm that was
+        declined, seen another way, is."""
         rows = self.db.query("SELECT * FROM dispatch_alerts WHERE case_id = ? ORDER BY at, member", (case.id,))
-        same = {r["member"]: (loads(r["start"])["group"] or {}).get("same") for r in rows if r["start"]}
+        same = {r["member"]: _named(r) for r in rows if r["start"]}
         judged = {r["member"] for r in rows if r["joined"] not in ("grouped", "same")}
         while more := {m for m, other in same.items() if other in judged} - judged:  # one can name another that names it
             judged |= more
+        return rows, judged
+
+    def _left_after(self, case: Case) -> list[dict[str, Any]]:
+        """The open alerts that declining a case says nothing about."""
+        rows, judged = self._judged_with(case)
         alerts = case.data.get(ALERTS) or {}
         return [r for r in rows if r["start"] and r["member"] not in judged and alerts.get(r["member"]) == "open"]
+
+    def _false(self, case: Case) -> dict[str, set[str]]:
+        """The alerts of each trigger that a person said were no problem, with those they name as the same alarm."""
+        rows, judged = self._judged_with(case)
+        opened, out = case.data.get(GROUP) or {}, dict[str, set[str]]()
+        for r in rows:
+            trigger = next((t.name for t in self.triggers if (r["key"] or "").startswith(f"{t.name}:")), None)
+            if trigger and r["member"] in judged:
+                named = _named(r) or (opened.get("same") if opened.get("member") == r["member"] else None)
+                out.setdefault(trigger, set()).update(m for m in (r["member"], named) if m)
+        return out
+
+    def same_as(self, trigger: str, env: Envelope) -> str | None:
+        """The alert that an event a trigger heard says is the same alarm."""
+        found = next((t for t in self.triggers if t.name == trigger), None)
+        return found.same(env) if isinstance(found, RuleTrigger) else None
 
     async def _areas_after(self, case_id: str) -> dict[tuple[str, str | None] | None, tuple[str | None, dict[str, Any] | None]]:
         """Who has the area of the case that the open knock-ons of each root would get if this one is declined: that of the
@@ -2800,6 +2909,8 @@ class DispatchService:
             # the root now holds the merged case's alerts, and their closes find it through the merged case (#99)
             if case.data.get(ALERTS):
                 target.data[ALERTS] = {**(target.data.get(ALERTS) or {}), **case.data[ALERTS]}
+                if case.data.get(ENDED_RETIRED):
+                    target.data[ENDED_RETIRED] = True
                 self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(target.data), target.id))
             self.db.execute(
                 "UPDATE dispatch_alerts SET case_id = ?, joined = CASE WHEN joined = 'opened' THEN 'merged' ELSE joined END "
@@ -2828,7 +2939,9 @@ class DispatchService:
         """Open cases waiting in triage, oldest first."""
         rows = self.db.query("SELECT * FROM dispatch_cases WHERE state = 'open' AND triage = 'pending' ORDER BY opened")
         copies = self.sites.cases(state=CaseState.OPEN, process=None, entity=None, triage=Triage.PENDING, decision_owed_by=None)
-        return sorted([*map(_case, rows), *copies], key=lambda c: c.opened)
+        own = [_case(r) for r in rows]
+        self._add_up(own)
+        return sorted([*own, *copies], key=lambda c: c.opened)
 
     def sweep(self, at: datetime | None = None) -> list[str]:
         """Escalate every open task past its due time, once: raise its priority, and move it if its step says where."""

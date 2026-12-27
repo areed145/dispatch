@@ -65,12 +65,12 @@ from collections.abc import Container
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from relay import Envelope
 from relay.subjects import check_pattern
 
 from .db import now
-from .models import Priority
+from .models import Loss, Priority
 from .plugins import load
 from .settings import parse_duration
 
@@ -171,6 +171,7 @@ class RuleConfig(BaseModel):
     window: str = "4h"
     apart: list[str] = Field(default_factory=list)
     same_as: str = "data.same_as"
+    loss: str = "data.loss"
     areas: AreaRule | None = None
     impact: ImpactRule | None = None
 
@@ -237,12 +238,27 @@ class RuleTrigger:
             return None
         return timedelta(seconds=seconds * sf.scale) if seconds > 0 else None
 
+    def loss(self, env: Envelope) -> Loss | None:
+        """What is lost while the alarm stands, or None when the event doesn't say. A wrong one never holds the case back."""
+        if (said := lookup(env, self.cfg.loss)) is None:
+            return None
+        try:
+            return Loss.model_validate(said)
+        except ValidationError:
+            log.warning("%s: %s of %s isn't a value and a unit, so its case goes without", self.name, self.cfg.loss, env.id)
+            return None
+
     def member(self, env: Envelope, key: str) -> str:
         """The one alert this event is about, the same in its open and its close. Without ``member`` or ``feedback``,
         the key: every event on a key is then the same alert, and the first close clears the case."""
         path = self.cfg.member or self.cfg.feedback
         v = lookup(env, path) if path else None
         return key if v is None else str(v)
+
+    def same(self, env: Envelope) -> str | None:
+        """The alert that this one says is the same alarm, seen another way."""
+        named = lookup(env, self.cfg.same_as) if self.cfg.group_by else None
+        return str(named) if named else None
 
     def key(self, env: Envelope, kind: str) -> str:
         parts = []
@@ -355,10 +371,9 @@ class RuleTrigger:
             if self.cfg.group_by:
                 # an alarm that must never be somebody else's knock-on, whatever is failing upstream (relay#340)
                 root = None if lookup(env, self.cfg.record) in self.cfg.apart else lookup(env, self.cfg.group_by)
-                same = lookup(env, self.cfg.same_as)
                 group = Group(
                     trigger=self.name,
-                    same=str(same) if same else None,
+                    same=self.same(env),
                     root=str(root) if root else None,
                     since=env.time - parse_duration(self.cfg.window),
                 )
@@ -391,6 +406,7 @@ class RuleTrigger:
                 area=area,
                 alarm=lookup(env, self.cfg.record),
                 into=into,
+                loss=self.loss(env),
             )
         elif self.cfg.close and matches(self.cfg.close, subject):
             key = self.key(env, self._open_kind())

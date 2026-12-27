@@ -20,7 +20,7 @@ is stored once and causation can name it.
 | `work.case.opened` | A case started, with its `impact` when Lattice was asked, and `impact_truncated` when there is more than that |
 | `work.case.repeated` | An alert was counted against an open case: it matched the case's key, was merged by a person, or was grouped under its root or with one that is the same alarm (`joined: grouped`, with the `alert` and its `title`) |
 | `work.case.updated` | Priority changed, or the case is someone else's since a handover (`assignee`, `handover_id`) |
-| `work.case.message` | A named message reached the case; for a trigger's case, `alerts` holds each alert's state |
+| `work.case.message` | A named message reached the case; for a trigger's case, `alerts` holds each alert's state. `retired` and `returned` say that something it is about is gone from Lattice, or back, with its `entity`, `name`, `by` and `reason` in `data` |
 | `work.case.triaged` | A person accepted, declined or merged a case in triage, with the `label` for its source (`true`, `false`, `consequential`) and the `source` it came from |
 | `work.case.closed`, `work.case.cancelled` | The case ended, with its outcome and, for a trigger's case, `alerts`: each alert's state (`open` or `cleared`) |
 | `work.task.created` | A step opened as a task, with the case's title and priority (so a pager can say what it is) |

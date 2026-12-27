@@ -21,6 +21,7 @@ from dispatch.setups import Setup, merge
 from .conftest import config
 from .natsutil import apply_streams, eventually, nats_server
 
+LATTICE = "dispatch-retired"  # what every node listens to, whatever its setups say
 HEWIE: dict[str, Any] = {
     "processes": {
         "house-alarm": {
@@ -85,7 +86,7 @@ async def test_the_same_setup_again_changes_nothing_and_another_replaces_it_whol
     assert not (await svc.set_up("hewie", setup(), "someone")).changed
     assert svc.setup("hewie").at == before and svc.setup("hewie").by == "adam"
     assert (await svc.set_up("hewie", setup(triggers=[]), "adam")).changed
-    assert svc.triggers == [] and svc.bus.durables == []  # type: ignore[attr-defined]
+    assert svc.triggers == [] and svc.bus.durables == [LATTICE]  # type: ignore[attr-defined]
     await svc.stop()
 
 
@@ -198,7 +199,7 @@ async def test_a_consumer_that_cant_subscribe_shows_and_is_tried_again(monkeypat
     assert "sigint.hewie.alert.*" in plan.warnings[0] and not svc.health()["ok"]
     monkeypatch.setattr(svc.bus, "consume", consume)
     await svc._subscribe()
-    assert svc.health()["ok"] and svc.bus.durables  # type: ignore[attr-defined]
+    assert svc.health()["ok"] and set(svc.bus.durables) - {LATTICE}  # type: ignore[attr-defined]
     await svc.stop()
 
 
@@ -252,7 +253,7 @@ async def test_a_setups_page_rules_wait_with_its_triggers(tmp_path: Path) -> Non
     url = f"sqlite:///{tmp_path}/d.db"
     svc = await node(db=Database(url))
     await svc.set_up("hewie", setup(paging=HEWIE["paging"] | {"events": [PAGE]}), "adam")
-    had = {w.owner for w in svc._wanted()}
+    had = {w.owner for w in svc._wanted() if w.name != LATTICE}
     await svc.stop()
     svc = await node(bare(processes=HEWIE["processes"]), Database(url))
     assert len(had) == 2 and svc._set_aside() == had and not svc.consumers.stale()
@@ -278,7 +279,7 @@ async def test_a_consumer_put_back_before_it_was_removed_is_not_removed_later(mo
 async def test_two_triggers_of_one_name_read_an_alarm_once() -> None:
     twice = HEWIE["triggers"][0] | {"process": "triage"}
     svc = await node(bare(triggers=[twice, twice]))
-    assert len(svc.bus.durables) == 1  # type: ignore[attr-defined]
+    assert len(set(svc.bus.durables) - {LATTICE}) == 1  # type: ignore[attr-defined]
     await svc.stop()
 
 
@@ -314,7 +315,7 @@ async def test_a_store_that_fails_shows_and_is_tried_again(monkeypatch: pytest.M
         plan = await svc.set_up("hewie", setup(), "adam")
         assert "database is locked" in plan.warnings[0] and not svc.health()["ok"]
     await svc._subscribe()
-    assert svc.health()["ok"] and svc.bus.durables  # type: ignore[attr-defined]
+    assert svc.health()["ok"] and set(svc.bus.durables) - {LATTICE}  # type: ignore[attr-defined]
     await svc.stop()
 
 
@@ -345,7 +346,7 @@ async def test_a_trigger_may_have_any_name(name: str) -> None:
 
 async def test_page_rules_of_one_name_are_all_read() -> None:
     svc = await node(bare(paging={"events": [PAGE, PAGE | {"match": "sigint.*.other.opened"}]}))
-    assert len(svc.bus.durables) == 2  # type: ignore[attr-defined]
+    assert len(set(svc.bus.durables) - {LATTICE}) == 2  # type: ignore[attr-defined]
     await svc.stop()
 
 
