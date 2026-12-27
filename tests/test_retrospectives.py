@@ -88,6 +88,26 @@ async def test_a_big_case_asks_whoever_worked_it_once_it_is_over(svc: DispatchSe
     assert e.data["person"] == "adam" and e.correlation == done.correlation
 
 
+@pytest.mark.parametrize("late", [False, True])
+async def test_who_has_it_as_it_closes_is_asked(late: bool) -> None:
+    """Not who had it before, nor who is on call, though the open steps are cancelled as it closes (#114)."""
+    svc = make(roles={"adam": ["ops"], "kim": ["ops"]})
+    await svc.connect()
+    case, other = await alert(svc, "a-1"), await alert(svc, "a-2", root_entity="ent_PORCH")
+    assert case != other
+    await svc.accept(case, "adam")
+    [step] = [t for t in svc.case_detail(case)["tasks"] if t["state"] == "ready"]
+    await svc.handoff(step["id"], "adam", queue="ops")
+    await svc.claim(step["id"], "kim")
+    await svc.claim(svc.case_detail(other)["tasks"][0]["id"], "kim")  # and nothing is done yet
+    for c in (case, other):
+        done = await over(svc, c, "10m" if late else "2h")
+        if late:
+            assert done.retrospective_owed_by is None
+            await say(svc, "control.command.unconfirmed", "helm", done.correlation, command_id="cmd_1", action="x")
+        assert svc.case(c).retrospective_owed_by == "kim"
+
+
 @pytest.mark.parametrize(("priority", "after"), [("high", "10m"), ("low", "2h")])
 async def test_a_short_or_a_minor_case_asks_nobody(svc: DispatchService, priority: str, after: str) -> None:
     case = await alert(svc, "a-1", priority)

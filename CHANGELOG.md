@@ -16,6 +16,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- What was learned from a big case is asked of whoever had it as it closed (#114). It went to who had an earlier step, or to who was on call
+  when nothing was done yet.
 - The step after an agent's late one goes to whom the alarm's recipient rule names (#74). An agent's step that ran late and moved to
   people counted as their first, so the next one went where the process says. A step that people hand to an agent still counts as theirs.
 - Dispatch no longer loses a request to Helm or Lattice now and then (#106). It lets an idle connection go before the
@@ -32,6 +34,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The review check on a pull request fails when nothing was reviewed, and the drills job runs every drill in Relay's `drill/`
+  (areed145/relay#406).
 - An agent or a service can no longer finish a step that a person has (#34). Any person still can, and can hand it off, so that work
   goes on while its holder is away. `work.task.completed` and `work.task.handed_off` then say who had it (`assignee`).
 - What a decision says about the steps it came under is labeled *steps*, in the terminal console, where it said *playbook* (#102).

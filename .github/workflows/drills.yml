@@ -1,6 +1,6 @@
 name: Drills
 
-# Runs the five drills in relay/drill/ against this change, with the other six pieces at their main branches, so a
+# Runs every drill in relay/drill/ against this change, with the other six pieces at their main branches, so a
 # change that breaks how the pieces work together fails here. Also nightly, against every main.
 # See https://areed145.github.io/relay/conventions/#work-tracking. Written by relay/tools/sync_devkit.py; change it
 # there, not here.
@@ -51,7 +51,7 @@ jobs:
         run: |
           mkdir -p reports
           failed=0
-          for d in freezer gas-lift tower outage shift-change; do
+          for d in $(ls relay/drill/*/drill.py | xargs -n1 dirname | xargs -n1 basename); do
             echo "::group::$d"
             sigint/.venv/bin/python "relay/drill/$d/drill.py" --report "reports/$d.json" || { failed=1; echo "::error::drill $d failed"; }
             echo "::endgroup::"

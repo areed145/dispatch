@@ -12,7 +12,7 @@ Work through the definition of done in `CLAUDE.md` ("Working here"), then open t
 1. **Scope.** Re-read the guiding principle at the top of `CLAUDE.md` and `docs/explanation/scope.md`. If the change
    stores, decides or acts on something another piece owns, stop and say which piece owns it.
 2. **Checks.** For a bug, show the test or drill check that failed before the fix. Run the `check` skill. Everything `make check` runs must pass, apart from known gaps the change didn't
-   touch (name them). If the change alters how pieces work together, run the five drills in `relay/drill/`
+   touch (name them). If the change alters how pieces work together, run every drill in `relay/drill/`
    (`relay/drill/README.md` says how) and say they passed.
 3. **Docs.** Update the reference pages for any route, MCP tool, command or config key the change adds or changes.
    If a link between pieces changed (a subject, a route a neighbor calls), update `docs/ops-os.md` in the relay repo.
