@@ -42,6 +42,7 @@ triggers:
     window: 4h                           # optional: if that case opened at most this long before the alert
     apart: [gas-high]                    # optional: alarms that always open a case of their own
     same_as: data.same_as                # the default: where an alert names another one that is the same alarm
+    loss: data.loss                      # the default: where an alert says what is lost while it stands
     areas:                               # optional: who hears by where it is (needs lattice.url)
       hierarchy: routes                  # the Lattice hierarchy that says so; may be left out when there is only one
       roles:                             # a place, by its Lattice id or a reference, and the role that has it
@@ -110,6 +111,12 @@ entities when it opens a case, along the relations the ontology marks with `impa
 entity: `impact_truncated` says that there are more, and `priority` looks only at those listed, which are the nearest. `priority` raises a
 case that affects an entity of a given kind: a pump alarm matters because of the house's water. A Lattice that is slow
 or down never holds a case back; the case opens without an impact.
+
+**What a case is losing.** An alarm record in Sigint can say what is lost while its alarm stands, in a unit the site chooses, and the
+alert carries it as `loss` (a `value` and a `unit`). A case adds up its open alerts: `loss` on the case is what is being lost now, so it
+grows as wells go down and shrinks as they come back. Two alerts about one thing count once, as the larger. A case has one unit, that of its
+first open alert with a loss, and one in another unit isn't added. It never changes the priority; Conn puts the largest first among cases of
+one priority.
 
 **Time to respond.** An alarm record says how long an operator has to respond (ISA-18.2's time to respond; Sigint
 sends it as `respond_within_s`). With `sla_from`, the case keeps it (`data._respond`: `within_s`, the time it is
