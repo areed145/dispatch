@@ -613,3 +613,38 @@ async def test_when_both_open_again_either_may_be_first(first: str) -> None:
     assert dict(await _joined(s, case.id)) == {"a-trip": "same", "a-speed": "same"} | {first: "opened"}
     await s.decline(case.id, "jo", "a test")
     assert s.cases(state=CaseState.OPEN) == []
+
+
+async def test_the_second_way_of_seeing_it_leaves_the_priority_a_person_gave() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-trip", "lt-unit"))
+    [case] = s.cases()
+    await s.update_case(case.id, "jo", priority=Priority.LOW)
+    await _deliver(s, opened("a-speed", "lt-unit", "lt-unit", same_as="a-trip"))
+    assert s.case(case.id).priority is Priority.LOW
+    await _deliver(s, opened("a-w1", "lt-w1", "lt-unit"))
+    assert s.case(case.id).priority is Priority.NORMAL  # a more urgent knock-on still raises it
+
+
+async def test_declining_reaches_a_third_way_that_names_the_second() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(
+        s,
+        opened("a", "lt-unit"),
+        opened("b", "lt-unit", "lt-unit", same_as="a"),
+        opened("c", "lt-unit", "lt-unit", same_as="b"),
+    )
+    [case] = s.cases()
+    await s.decline(case.id, "jo", "a test")
+    assert s.cases(state=CaseState.OPEN) == []
+
+
+async def test_the_first_one_follows_the_second_into_a_merged_case() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-power", "lt-power"), opened("a-speed", "lt-unit", "lt-unit", same_as="a-trip"))
+    [power], [speed] = s.cases(entity="lt-power"), s.cases(entity="lt-unit")
+    await s.merge(speed.id, power.id, "jo")
+    await _deliver(s, opened("a-trip", "lt-unit"))
+    assert (await _joined(s, power.id))[-1] == ("a-trip", "same")
+    await s.decline(power.id, "jo", "a test")
+    assert s.cases(state=CaseState.OPEN) == []
