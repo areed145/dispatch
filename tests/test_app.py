@@ -77,6 +77,11 @@ def test_a_step_is_freed_over_mcp() -> None:
             freed = svc.task(task["id"])
             await c.call_tool("hand_off_task", {"task_id": task["id"], "by": "kim", "queue": "", "agent": "agent:seer"})
             assert svc.task(task["id"]).queue == "agent:seer"
+            assert svc.case_detail(case.id)["history"][-1]["actor"] == "agent:kim", "whoever it says it is, it is an agent"
+            other = await svc.start_case("task", "Read the other meter", assignee="kim")
+            for tool, given in (("accept_case", {}), ("decline_case", {}), ("merge_case", {"into": other.id})):
+                with pytest.raises(ToolError, match="person"):
+                    await c.call_tool(tool, {"case_id": case.id, "person": "kim"} | given)
         assert (freed.state, freed.assignee, freed.queue) == ("ready", None, "ops")
         assert svc.case_detail(case.id)["history"][-2]["actor"] == "agent:seer"
         await svc.outbox.stop()

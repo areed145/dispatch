@@ -12,6 +12,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Over MCP a caller without a token is an agent, whatever name it gives (#117). One that gave a person's name could accept, decline or merge a
+  case, or make a decision, as that person.
 - What was learned from a big case is asked of whoever had it as it closed (#114). It went to who had an earlier step, or to who was on call
   when nothing was done yet.
 - The step after an agent's late one goes to whom the alarm's recipient rule names (#74). An agent's step that ran late and moved to
