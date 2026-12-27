@@ -30,7 +30,7 @@ is stored once and causation can name it.
 | `work.task.escalated` | It ran past its SLA, with the case's `title`, its `step` and `priority`, and the `queue` or `assignee` that has it now |
 | `work.task.marked` | Something its holder should know was put on it (`mark`), such as a command that wasn't approved in time |
 | `work.page.requested` | Someone has to be told. `to` is people, already resolved from the rota, and `title` and `message` are written. Relay's `notify` bridge delivers it |
-| `work.page.updated` | An unanswered page says something new, such as more knock-ons (`quiet`) |
+| `work.page.updated` | An unanswered page says something new, such as more knock-ons (`quiet`). With `withdraw`, take the page away: another has its place, or the step it told someone about isn't theirs to do any more |
 | `work.page.cleared` | The alarm cleared before anyone answered (`quiet`, `final`; with `withdraw`, take the page away) |
 | `work.page.unrouted` | Nobody holds any role the page could go to |
 | `work.handover.offered`, `.accepted`, `.declined`, `.withdrawn` | A [handover](../explanation/handover.md), with its `note` and the ids of its `cases`, `tasks` and `commands`. One step's is in its case's chain; a shift's starts its own |

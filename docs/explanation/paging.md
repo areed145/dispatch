@@ -60,7 +60,8 @@ a case.
   [`apart`](triggers.md).
 - **A burst** of separate cases rings once. After a page, further ones to the same person for the same reason wait
   until `batch` is over and go as one that counts them and opens the triage queue. A more urgent one doesn't wait.
-- **A step that is one person's** has a page of its own, which opens its case.
+- **A step that is one person's** has a page of its own, which opens its case. It is taken off their phone, without a sound,
+  once the step isn't theirs to do: it is done, released, handed on, or its case is over. Claiming it leaves the page.
 - **The next level** and an **overdue** page replace the page before them on a phone.
 - **A page about several cases** drops the ones someone took or that cleared, without a sound.
 
@@ -69,7 +70,7 @@ a case.
 When an alarm clears and nobody has answered, the people paged get a short note, *Cleared: Freezer warm. At hewie,
 from 00:12 to 00:31*, which replaces the page without a sound. The same goes for an alarm that cleared before its page
 went out. With `cleared: drop`, a page that never left is not sent and one that did is taken off the phone. Someone who
-already accepted the case isn't told.
+already accepted the case isn't told, but a page about their step goes away.
 
 News that arrives late, as when a site's link comes back with hours of alarms, waits for `settle` first, because its
 close may be right behind it. So does whatever came due while Dispatch was down.

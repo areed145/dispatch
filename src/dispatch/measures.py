@@ -111,9 +111,9 @@ def _pages(db: Database, since: str) -> PagesAnswered:
             rings += 1
             for person in said.get("to") or []:
                 heard[person] = heard.get(person, 0) + 1
-    rows = db.query(  # one that was only told asks for no answer
+    rows = db.query(  # one that only told someone about their own step asks for no answer
         "SELECT p.task_id AS task_id, p.state AS state, p.sent AS sent, p.settled AS settled, p.by AS by FROM dispatch_pages p "
-        "JOIN dispatch_tasks t ON t.id = p.task_id WHERE t.created >= ? AND p.state != 'told'",
+        "JOIN dispatch_tasks t ON t.id = p.task_id WHERE t.created >= ? AND p.state NOT IN ('told', 'over')",
         (since,),
     )
     steps: dict[str, list[dict[str, Any]]] = {}

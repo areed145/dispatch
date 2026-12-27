@@ -92,6 +92,9 @@ CREATE TABLE IF NOT EXISTS dispatch_pages (
 CREATE INDEX IF NOT EXISTS dispatch_pages_ref ON dispatch_pages (ref);
 CREATE INDEX IF NOT EXISTS dispatch_pages_case ON dispatch_pages (case_id, state);
 CREATE INDEX IF NOT EXISTS dispatch_pages_state ON dispatch_pages (state);
+CREATE INDEX IF NOT EXISTS dispatch_pages_task ON dispatch_pages (task_id);
+CREATE INDEX IF NOT EXISTS dispatch_pages_tag ON dispatch_pages (tag);
+CREATE INDEX IF NOT EXISTS dispatch_pages_update ON dispatch_pages (update_at);
 CREATE TABLE IF NOT EXISTS dispatch_rings (
   person TEXT NOT NULL,
   reason TEXT NOT NULL,
@@ -101,8 +104,9 @@ CREATE TABLE IF NOT EXISTS dispatch_rings (
 )
 """
 
-# A page's states: waiting to go out, sent and unanswered, clearing (its alarm cleared; the note is still to go), then
-# how it ended.
+# A page's states: waiting to go out, sent and unanswered, clearing (its alarm cleared; the note is still to go), told (it
+# asks for no answer), over (the step it told someone about isn't theirs to do any more), then how it ended.
+OPEN = ("waiting", "sent")
 OPEN_STATES = "('waiting', 'sent')"
 RAISED = "raised_"  # starts the id of a page about a knock-on more urgent than its case, which no rule can name
 
@@ -143,6 +147,11 @@ def _site(source: dict[str, Any], case: Case) -> str:
 def _own_step(r: dict[str, Any]) -> bool:
     """Whether a page tells one person that a step opened as theirs."""
     return r["reason"] == "new" and r["person"] is not None
+
+
+def _to_its_holder(r: dict[str, Any]) -> bool:
+    """Whether a page told whoever has a step about it: that it is theirs, or late."""
+    return r["reason"] in ("new", "overdue") and r["person"] is not None and r["task_id"] is not None
 
 
 def _number(v: float, beside: float | None = None) -> str:
@@ -542,6 +551,23 @@ class Paging:
             (state, by, iso(now()), ref, ref),
         )
         self._refresh({r["tag"] for r in rows})
+        told = self.db.query("SELECT * FROM dispatch_pages WHERE task_id = ? AND state = 'told'", (ref,))
+        self._not_theirs(told, by)
+
+    def _not_theirs(self, told: list[dict[str, Any]], by: str) -> None:
+        """Those of ``told`` about a step that isn't its holder's to do any more: the next tick takes them off the phone.
+        One they only claimed stays, since the step is still theirs."""
+        over = [r for r in told if _to_its_holder(r) and not self._has_it(r)]
+        t = iso(now())
+        for r in over:
+            self.db.execute(
+                "UPDATE dispatch_pages SET state = 'over', by = ?, settled = ?, update_at = ? WHERE id = ?", (by, t, t, r["id"])
+            )
+
+    def _has_it(self, r: dict[str, Any]) -> bool:
+        """Whether the person a page told about their step still has it to do."""
+        task = self.svc.task(r["task_id"])
+        return task.state in (TaskState.READY, TaskState.CLAIMED) and task.assignee == r["person"]
 
     def case_ended(self, case: Case, by: str, *, cleared: bool) -> None:
         """The case is over. When its alarm cleared with nobody answering, whoever was or would have been paged gets a
@@ -554,7 +580,7 @@ class Paging:
         )
         t = iso(now())
         for r in rows:
-            alone = r["tag"] is None or all(x["case_id"] == case.id for x in self._open_on(r["tag"]))
+            alone = r["tag"] is None or all(x["case_id"] == case.id for x in self._on(r["tag"]))
             news = r["reason"] != "event" and not _own_step(r)  # whoever has the step isn't told that the alarm cleared
             tell = cleared and alone and news and (r["tag"] is not None or self.cfg.cleared == "note")
             self.db.execute(
@@ -562,20 +588,25 @@ class Paging:
                 ("clearing" if tell else "cleared" if cleared else "answered", by, t, t if tell else None, r["id"]),
             )
         self._refresh({r["tag"] for r in rows})
+        told = self.db.query("SELECT * FROM dispatch_pages WHERE case_id = ? AND state = 'told'", (case.id,))
+        self._not_theirs(told, by)
 
-    def _open_on(self, tag: str) -> list[dict[str, Any]]:
-        """The unanswered pages that are on phones under one tag."""
-        return self.db.query(
-            f"SELECT * FROM dispatch_pages WHERE tag = ? AND state IN {OPEN_STATES} ORDER BY created, id", (tag,)
+    def _on(self, tag: str, *, sent: bool = False) -> list[dict[str, Any]]:
+        """What the page under one tag still says: what nobody answered, and the steps it told someone about that are still
+        theirs, each once. With ``sent``, only what has gone out."""
+        rows = self.db.query(
+            "SELECT * FROM dispatch_pages WHERE tag = ? AND state IN ('waiting', 'sent', 'told') ORDER BY created, id", (tag,)
         )
+        told = {r["task_id"]: r["id"] for r in rows if r["state"] == "told" and _to_its_holder(r) and self._has_it(r)}
+        states = ("sent",) if sent else OPEN
+        return [r for r in rows if r["state"] in states or r["id"] in told.values()]
 
-    def _refresh(self, tags: set[str | None]) -> None:
-        """Bring the pages under these tags up to date at the next tick, if they still say something."""
+    def _refresh(self, tags: set[str | None], at: datetime | None = None) -> None:
+        """Bring the pages under these tags up to date by the tick at ``at``, or the next one, if they still say something."""
         for tag in tags - {None}:
-            self.db.execute(
-                "UPDATE dispatch_pages SET update_at = ? WHERE tag = ? AND state = 'sent' AND reason != 'event'",
-                (iso(now()), tag),
-            )
+            for r in self._on(str(tag), sent=True):
+                if r["reason"] != "event":
+                    self.db.execute("UPDATE dispatch_pages SET update_at = ? WHERE id = ?", (iso(at or now()), r["id"]))
 
     def resume(self) -> None:
         """After a start: whatever came due while Dispatch was down waits for ``settle``, so an answer or a close in the
@@ -590,13 +621,17 @@ class Paging:
         page isn't. It rings again in today's words, to whoever is on now, once ``settle`` has let an answer in the
         backlog arrive; one that is over by then doesn't ring at all."""
         tag = data.get("tag")
-        if kind == "work.page.updated" and not data.get("withdraw"):
+        if kind == "work.page.updated":
+            if data.get("withdraw"):  # unless another page has taken its place on their phone since
+                return not {p for r in self._on(str(tag)) for p in loads(r["paged"])} & set(data.get("to") or [])
             self._refresh({tag})
             return False
         if kind != "work.page.requested":
             return True
         over = iso(now() + self.settle)
         for r in self.db.query("SELECT * FROM dispatch_pages WHERE tag = ? AND state IN ('sent', 'told')", (tag,)):
+            if data.get("count", 1) == 1 and r["id"] != data.get("page_id"):
+                continue  # another page about the same case, which arrived; one about several has a tag of its own
             if r["state"] == "told" and not self._still_theirs(r):
                 continue
             self.db.execute(
@@ -702,6 +737,11 @@ class Paging:
             "AND next_at <= ? ORDER BY created, id",
             (iso(at),),
         )
+        # first, because a new page can take the place of one that goes
+        for r in self.db.query(
+            "SELECT DISTINCT tag FROM dispatch_pages WHERE state = 'over' AND update_at <= ?", (iso(at),)
+        ):
+            self._alone(partial(self._take_off, r["tag"], at))
         steps: list[Callable[[], int]] = []
         groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
         for r in rows:
@@ -839,7 +879,7 @@ class Paging:
         kind = "page.cleared" if clearing else "page.requested"
         self._record(kind, rows, body | {"quiet": clearing or quiet, "withdraw": withdraw, "final": clearing or quiet})
         for old, paged in left.items():  # these cases moved to another page: the one they were on goes, or says less
-            if not self._open_on(old):
+            if not self._on(old):
                 gone = body | {"tag": old, "to": paged, "quiet": True, "withdraw": True, "final": True}
                 self._record("page.updated", rows, gone)
         self._refresh(set(left))
@@ -850,16 +890,34 @@ class Paging:
         next level takes its place. Otherwise a new one, so it can't replace a page that still says something else."""
         tags = {r["tag"] for r in rows}
         if len(tags) == 1 and (tag := tags.pop()):
-            if {x["id"] for x in self._open_on(tag)} <= {r["id"] for r in rows}:
+            if {x["id"] for x in self._on(tag)} <= {r["id"] for r in rows}:
                 return str(tag)
         if len(rows) > 1:
             return f"pages_{new_id()}"
         return str(rows[0]["ref"] if rows[0]["reason"] == "event" else rows[0]["case_id"])
 
+    def _take_off(self, tag: str, at: datetime) -> int:
+        """Take a page off the phone of whoever had the step it was about, or say what is left when it was about several."""
+        gone = self.db.query(
+            "SELECT * FROM dispatch_pages WHERE tag = ? AND state = 'over' AND update_at IS NOT NULL ORDER BY created, id", (tag,)
+        )
+        for r in gone:
+            self.db.execute("UPDATE dispatch_pages SET update_at = NULL WHERE id = ?", (r["id"],))
+        had = dict.fromkeys(p for r in gone for p in loads(r["paged"]))
+        have = {p for r in self._on(tag, sent=True) for p in loads(r["paged"])}  # it still says something to them
+        if have & set(had):
+            self._refresh({tag}, at)
+        people = [p for p in had if p not in have]
+        if not people:
+            return 0
+        body = self._body(gone[:1], gone[0]["reason"], people, at)
+        self._record("page.updated", gone[:1], body | {"quiet": True, "withdraw": True, "final": True})
+        return 0
+
     def _update(self, tag: str, at: datetime) -> int:
         """Say again, without a sound, what an unanswered page is about now."""
         self.db.execute("UPDATE dispatch_pages SET update_at = NULL WHERE tag = ?", (tag,))
-        rows = [r for r in self._open_on(tag) if r["state"] == "sent" and r["reason"] != "event"]
+        rows = [r for r in self._on(tag, sent=True) if r["reason"] != "event"]
         if rows:
             why = rows[0]["reason"] if int(rows[0]["level"]) <= 1 else "unanswered"
             body = self._body(rows, why, loads(rows[0]["paged"]), at)
