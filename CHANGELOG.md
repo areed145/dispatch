@@ -11,6 +11,8 @@ versions follow [Semantic Versioning](https://semver.org/).
   (areed145/relay#54, areed145/relay#68). Neither pages nor runs late until then, and both end by themselves: an alarm that is still on
   opens its case, and a deferred repair escalates. `POST /cases/{id}/shelve`, `/defer` and `/resume`, `/shelved`, `/deferrals`, the MCP
   tool `list_set_aside`, and `shelving` and `deferral` in the config. A handover lists both.
+- A page rule can say `{thing}`: the name Lattice has for what the event is about, so a page to approve a command says which equipment
+  (#120). It is the id when Lattice has no name for it or can't be asked. It needs `lattice.url`.
 - A step can ask Helm for a command and wait for it (areed145/relay#225): `command` on a step, with its `action`, `params`, `target`, `reason`,
   `otherwise` and `close`. Helm decides as always. The case moves on once Helm saw the command take effect, and otherwise goes to another step
   or stays with a person, saying who said no and why. Update Helm first: one that doesn't know
@@ -20,6 +22,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A step keeps what became of its command, also when the alarm cleared and closed the case first (#124). Dispatch looked at Helm once more
+  and stopped, so the step could say `confirming` for good, whether the command then worked or not.
 - Over MCP a caller without a token is an agent, whatever name it gives (#117). One that gave a person's name could accept, decline or merge a
   case, or make a decision, as that person.
 - What was learned from a big case is asked of whoever had it as it closed (#114). It went to who had an earlier step, or to who was on call
