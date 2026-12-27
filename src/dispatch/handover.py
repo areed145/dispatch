@@ -18,7 +18,7 @@ import logging
 from collections.abc import Iterable
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from relay import new_id
@@ -120,6 +120,21 @@ class HandedCommand(BaseModel):
     detail: str = ""
 
 
+class HandedAside(BaseModel):
+    """An alarm that is shelved or a repair that is deferred, whoever did it: whoever comes on has to know what won't ring."""
+
+    kind: Literal["shelved", "deferred"]
+    id: str
+    title: str
+    reason: str
+    by: str
+    until: datetime
+    limits: list[str] = Field(default_factory=list)
+    still_ring: list[str] = Field(default_factory=list, description="A deferral's alarms that ring all the same")
+    case_id: str | None = None
+    site: str | None = None
+
+
 class Handover(BaseModel):
     id: str
     state: HandoverState = HandoverState.OFFERED
@@ -131,6 +146,7 @@ class Handover(BaseModel):
     cases: list[HandedCase] = Field(default_factory=list)
     tasks: list[HandedTask] = Field(default_factory=list)
     commands: list[HandedCommand] = Field(default_factory=list)
+    aside: list[HandedAside] = Field(default_factory=list, description="What was shelved or deferred when it was offered")
     problems: list[str] = Field(default_factory=list, description="What it could not list, for the next person to check")
     skipped: list[str] = Field(default_factory=list, description="What had already ended or gone elsewhere when accepted")
     reason: str = Field("", description="Why it was declined")
@@ -321,7 +337,7 @@ class Handovers:
             queued = [self._item(t).model_dump(mode="json") | {"queue": t.queue} for t in waiting]
             to = self._next(person)
         h.note.summary = drafted(h)
-        out = h.model_dump(mode="json", include={"by", "note", "cases", "tasks", "commands", "problems"})
+        out = h.model_dump(mode="json", include={"by", "note", "cases", "tasks", "commands", "aside", "problems"})
         return out | {"next": to, "queued": queued}
 
     # -- offering ----------------------------------------------------------------------------------------------
@@ -361,10 +377,25 @@ class Handovers:
             ],
             tasks=[self._item(x) for x in tasks if x.id not in offered],
             commands=[c for c in commands if c.id not in offered],
+            aside=self._aside(),
             problems=problems + [f"{what} isn't included: it is already offered to {h.to}" for what, h in already],
             offered=t,
             due=t + parse_duration(self.cfg.accept_within),
         )
+
+    def _aside(self) -> list[HandedAside]:
+        """What won't ring for the next person: every deferral, and every shelved alarm that isn't part of one."""
+        said = {"id", "title", "reason", "by", "case_id", "site"}
+        put_off = [
+            HandedAside(kind="deferred", until=d.due, limits=d.limits, still_ring=d.still_ring, **d.model_dump(include=said))
+            for d in self.svc.shelf.deferrals()
+        ]
+        shelved = [
+            HandedAside(kind="shelved", until=s.until, **s.model_dump(include=said))
+            for s in self.svc.shelf.shelved()
+            if s.deferral_id is None
+        ]
+        return put_off + shelved
 
     async def offer(
         self,

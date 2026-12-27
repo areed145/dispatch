@@ -7,6 +7,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A person can shelve one alarm for a while with a reason, or defer a case's repair until a date with the limits that hold meanwhile
+  (areed145/relay#54, areed145/relay#68). Neither pages nor runs late until then, and both end by themselves: an alarm that is still on
+  opens its case, and a deferred repair escalates. `POST /cases/{id}/shelve`, `/defer` and `/resume`, `/shelved`, `/deferrals`, the MCP
+  tool `list_set_aside`, and `shelving` and `deferral` in the config. A handover lists both.
 - `GET /api/measures` and the MCP tool `get_measures` say how well the last days of alarms and cases were handled: the time to accept
   and to decide, what ended with nobody accepting it, late steps, pages and handovers (#113).
 - A page rule can say `{thing}`: the name Lattice has for what the event is about, so a page to approve a command says which equipment
