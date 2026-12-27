@@ -42,10 +42,11 @@ and put it under `never`.
 `POST /cases/{id}/defer` puts a case's repair off until its `due` date, once the case is accepted. It is what airlines do with a minimum
 equipment list: fly with a known defect, but only under written limits and a deadline.
 
-- The alarms that opened the case, or a case that is merged into it, are out of service until then: shelved, for longer than a person
-  could by hand. When two repairs wait on the same alarm, it is out of service until both are over.
+- The alarms that opened the case are out of service until then: shelved, for longer than a person could by hand. So are those of a case
+  that is merged into it by a person who may defer a repair. Merged by anybody else, they stay in service. When two repairs wait on the same alarm, it is out of service until both are over.
 - The case is quiet, and stays open when its alarm clears. A sensor that comes and goes is still broken.
 - The case takes in no knock-ons. What goes wrong next is another case, or rings in this one when its trigger's `key` puts it there.
+  Each such alarm rings once for as long as it is on, and stops ringing when it clears.
 - Every open step is due on that date, and so is one that opens meanwhile.
 
 On the day, the alarms are back and the steps escalate as any late step does, with the reason as their mark, whether the alarm is still on
@@ -54,7 +55,8 @@ the repair up sooner, and its steps have the time they had left. Closing the cas
 reason and the limits, and the one before is kept.
 
 An alarm under `shelving.never`, or one without a name, still rings when it goes off again while its case is deferred. The deferral says so
-in `still_ring`.
+in `still_ring`, and so does a handover. The case's `deferral` stays on `GET /cases/{id}` while another alarm makes it loud, when its
+`aside` is empty.
 
 Dispatch keeps the limits and shows them. Nothing enforces them: to stop a command, put a
 [hold](https://areed145.github.io/helm/) on the equipment in Helm.

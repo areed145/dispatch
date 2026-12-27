@@ -526,7 +526,8 @@ def create_app(
     @app.post("/cases/{case_id}/merge")
     async def merge(who: Worker, case_id: str, body: MergeIn) -> dict[str, Any]:
         """The same problem as another open case: closes into it, and the source is told it was consequential."""
-        return await call(lambda: svc.merge(case_id, body.into, who.named(body.by, "by")))
+        by = who.named(body.by, "by")
+        return await call(lambda: svc.merge(case_id, body.into, by, roles=svc.roles_of(by, who.roles)))
 
     @app.post("/cases/{case_id}/shelve", summary="Shelve a case's alarms for a while")
     async def shelve_case(who: Worker, case_id: str, body: ShelveCaseIn) -> dict[str, Any]:

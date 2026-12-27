@@ -364,17 +364,20 @@ class Paging:
         """A knock-on more urgent than the case it joined rings (relay#340), with a page of its own named for the alarm:
         the root's is answered, or was heard as less urgent. Who it goes to is settled as it goes out (:meth:`_on_it`).
         A case can only be raised a few times, so a flood of knock-ons still rings once."""
-        source = start.get("source") or {}
+        site = (start.get("source") or {}).get("site") or case.site
+        message = f"{priority.value.capitalize()} priority. At {site}. It joined an open case: {case.title}."
+        self._rings(case, alert, start, priority, message)
+
+    def _rings(self, case: Case, alert: str, start: dict[str, Any], priority: Priority, message: str) -> None:
         self._add(
             f"raised:{case.id}:{alert}",
             "event",
             case=case,
             title=start["title"],
-            message=f"{priority.value.capitalize()} priority. At {source.get('site') or case.site}. "
-            f"It joined an open case: {case.title}.",
+            message=message,
             data={"alert": alert, "queues": [start.get("to"), start.get("queue")]},
             priority=priority,
-            published=parse_time(source.get("sent")),
+            published=parse_time((start.get("source") or {}).get("sent")),
             prefix=RAISED,
         )
 
@@ -463,30 +466,14 @@ class Paging:
             (iso(at), case.id),
         )
 
-    def broke(self, case: Case, was: Aside, title: str) -> None:
-        """An alarm that nobody set aside joined a case that was. Whoever has its step hears, else the role it waits for. A page
-        about it that nobody answered yet rings from its first level instead."""
-        ring = f"case_id = ? AND state IN {OPEN_STATES} AND reason != 'event'"
-        task = self.svc.open_step(case)
-        person = task.assignee if task else None
-        queue = task.queue if task and person is None else None
-        if (person or queue or "agent:").startswith("agent:"):
-            person, queue = case.data.get("assignee") or was.by, None
-        if queue and self.db.one(f"SELECT id FROM dispatch_pages WHERE {ring}", (case.id,)):
-            self.db.execute(
-                f"UPDATE dispatch_pages SET state = 'waiting', level = 0, next_at = ? WHERE {ring}", (iso(now()), case.id)
-            )
-            return
-        self._add(
-            f"broke:{was.id}:{case.id}",
-            "event",
-            case=case,
-            task=task if queue else None,
-            queue=queue,
-            person=person,
-            title=title,
-            message=f"It went off in a case that {was.by} set aside until {self._clock(was.until)}: {case.title}",
-            priority=case.priority,
+    def broke(self, case: Case, alert: str, start: dict[str, Any], by: str, until: datetime) -> None:
+        """An alarm that nobody set aside joined a case that ``by`` did. It rings as a raised one does, until it clears."""
+        self._rings(
+            case,
+            alert,
+            start,
+            case.priority,
+            f"It went off in a case that {by} set aside until {self._clock(until)}: {case.title}",
         )
 
     def fell_due(self, case: Case, ref: str, by: str, reason: str) -> None:

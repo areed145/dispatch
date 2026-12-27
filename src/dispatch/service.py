@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -148,6 +149,7 @@ CREATE TABLE IF NOT EXISTS dispatch_overrides (
 
 # A case's members: every alert counted against it, by the id its trigger gives it, open or cleared.
 ALERTS = "_alerts"
+RANG = "_rang"  # the alarms that rang since they joined a case that was set aside, by alert
 MERGED_INTO = "_merged_into"
 # What a case may be joined on: the trigger that opened it and the entity its first alert is about, or is a knock-on of.
 GROUP = "_group"
@@ -1281,7 +1283,9 @@ class DispatchService:
         rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (c.id,))
         tasks = self._as_they_are([_task(r) for r in rows])
         kept = self.db.one("SELECT steps FROM dispatch_cases WHERE id = ?", (c.id,))
+        put_off = self.shelf.deferral_of(c.id)
         return c.model_dump(mode="json") | {
+            "deferral": put_off.model_dump(mode="json") if put_off else None,  # also when another alarm made the case loud
             "about": self.processes.get(c.process).description if c.process in self.processes else "",
             "steps": loads(kept["steps"])["steps"] if kept and kept["steps"] else [],  # those it opened with
             "tasks": [t.model_dump(mode="json") for t in tasks],
@@ -1599,14 +1603,18 @@ class DispatchService:
             if key and (existing := self.open_case_by_key(key)):
                 if member is not None:
                     alerts = dict(existing.data.get(ALERTS) or {})
-                    was = self.shelf.aside(existing)
-                    if was and alerts.get(member) == "open":
-                        self.shelf.another(existing, member, alarm)
+                    was, on = self.shelf.aside(existing), alerts.get(member) == "open"
+                    apart = was is not None or self.shelf.due_in(existing.id) is not None
+                    new = not on
+                    if apart and self.shelf.another(existing, member, alarm, on=on):
+                        new = True
                     alerts[member] = "open"
                     existing.data[ALERTS] = alerts
                     self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(existing.data), existing.id))
                     self._add_alert(existing.id, member, key, title, entities or [], "repeated", alarm=alarm, source=source)
-                    self._no_longer_quiet(existing, was, title)
+                    if new:
+                        start = {"title": title, "to": to, "queue": queue, "source": source, "alarm": alarm}
+                        self._no_longer_quiet(existing, was, member, start, entities or [])
                 self.db.execute("UPDATE dispatch_cases SET occurrences = occurrences + 1 WHERE id = ?", (existing.id,))
                 self.outbox.record(
                     "case.repeated",
@@ -1783,14 +1791,30 @@ class DispatchService:
             if raised:
                 self.paging.raised(case, member, priority, start)
             else:
-                self._no_longer_quiet(case, was, start["title"])
+                self._no_longer_quiet(case, was, member, start, start["entities"])
         self._take_held(case, key, member)
 
-    def _no_longer_quiet(self, case: Case, was: Aside | None, title: str) -> None:
+    def _no_longer_quiet(self, case: Case, was: Aside | None, member: str, start: dict[str, Any], about: list[str]) -> None:
         """An alarm joined a case. When a person had set that aside and this alarm isn't part of it, somebody hears now: the
-        case's page was answered long ago, and its steps may not be due for weeks."""
-        if was and self.paging and self.shelf.aside(case) is None:
-            self.paging.broke(case, was, title)
+        case's page was answered long ago, and its steps may not be due for weeks. While a repair is put off, so does each one
+        after it, once for as long as it is on."""
+        if not self.paging or self.shelf.aside(case) is not None:
+            return
+        alarm, site = start.get("alarm"), (start.get("source") or {}).get("site") or case.site
+        if was is None:
+            put_off = self.shelf.deferral_of(case.id)
+            if put_off is None or self.shelf.covers(alarm, about, site):
+                return
+            by, until = put_off.by, put_off.due
+        else:
+            by, until = was.by, was.until
+        rang = dict(case.data.get(RANG) or {})
+        name = alarm if isinstance(alarm, str) else ""
+        if name in rang.get(member, []):
+            return
+        case.data[RANG] = rang | {member: [*rang.get(member, []), name]}
+        self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
+        self.paging.broke(case, member, start, by, until)
 
     def _set_priority(self, case: Case, priority: Priority, actor: str) -> None:
         self.db.execute("UPDATE dispatch_cases SET priority = ? WHERE id = ?", (priority.value, case.id))
@@ -2432,6 +2456,8 @@ class DispatchService:
             return  # the same close again
         alerts = {**alerts, member: "cleared"}
         case.data[ALERTS] = alerts
+        if rang := case.data.get(RANG):  # when it goes off again, that is news
+            case.data[RANG] = {m: names for m, names in rang.items() if m != member}
         self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
         self.shelf.forget(case.id, member)
         # a repair that is put off is still to do when its alarm clears, as that of a sensor that comes and goes
@@ -2631,8 +2657,9 @@ class DispatchService:
         usual = trigger.cfg.process if isinstance(trigger, RuleTrigger) else root.process
         return next((p for p in (process, usual, root.process) if p in self.processes), "queue_item")
 
-    async def merge(self, case_id: str, into: str, by: str) -> dict[str, Any]:
-        """The same problem as an open case: this one closes into it, and the source learns it was consequential."""
+    async def merge(self, case_id: str, into: str, by: str, *, roles: Iterable[str] | None = None) -> dict[str, Any]:
+        """The same problem as an open case: this one closes into it, and the source learns it was consequential. When that
+        one's repair is deferred, its alarms wait for the repair too if ``by`` may defer one."""
         if into == case_id:
             raise WorkError("a case can't be merged into itself")
         with self.db.transaction():
@@ -2652,7 +2679,7 @@ class DispatchService:
                 "WHERE case_id = ? AND member NOT IN (SELECT member FROM dispatch_alerts WHERE case_id = ?)",
                 (target.id, case.id, target.id),
             )
-            self.shelf.merged(case, target)
+            self.shelf.merged(case, target, by, roles)
             case.data[MERGED_INTO] = target.id
             case.data.pop(ALERTS, None)
             self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))

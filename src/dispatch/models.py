@@ -131,6 +131,7 @@ class Aside(BaseModel):
     by: str
     reason: str
     limits: list[str] = Field(default_factory=list)  # what holds while the repair is deferred
+    case_id: str | None = None  # the case it was set aside from: none when a person shelved the alarm itself
 
 
 class Copied(BaseModel):

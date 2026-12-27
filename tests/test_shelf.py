@@ -756,3 +756,83 @@ async def test_a_case_merged_into_a_deferred_one_waits_with_it() -> None:
     assert svc.shelf.deferrals()[0].alarms == ["front-door", "hall"]
     await deliver(svc, hall("b-1", "closed"), hall("b-2"))
     assert len(svc.cases(state=CaseState.OPEN)) == 1
+
+
+@pytest.mark.parametrize("told_apart", [False, True])
+async def test_each_alarm_that_is_not_put_off_rings_once_for_as_long_as_it_is_on(told_apart: bool) -> None:
+    trigger = {**KEYED, "key": ["entities"], **({"feedback": "data.alert_id"} if told_apart else {})}
+    svc = await node(triggers=[trigger])
+    await deliver(svc, went_off("a-1"))
+    svc.page()
+    [case] = svc.cases()
+    await svc.claim(svc.work_for("adam")[0].id, "adam")
+    await svc.shelf.defer(case.id, "adam", due=now() + 14 * DAY, reason="The part is on order")
+
+    async def rings(*what: Any) -> list[str]:
+        before = len(await pages(svc))
+        await deliver(svc, *what)
+        svc.page()
+        return [p["title"] for p in (await pages(svc))[before:]]
+
+    assert await rings(went_off("h-1", record="hall", summary="Hall")) == ["Hall"]
+    assert await rings(went_off("g-1", record="gas-high", summary="Gas")) == ["Gas"]  # the case is loud already
+    assert await rings(went_off("g-1", record="gas-high", summary="Gas"), went_off("a-1")) == []
+    if told_apart:
+        assert await rings(went_off("g-1", record="gas-high", kind="closed")) == []
+        assert await rings(went_off("g-1", record="gas-high", summary="Gas")) == ["Gas"]
+        await rings(went_off("g-1", record="gas-high", kind="closed"), went_off("h-1", record="hall", kind="closed"))
+        assert svc.case_detail(case.id)["aside"]
+    detail = svc.case_detail(case.id)
+    assert detail["deferral"]["reason"] == "The part is on order"  # whether or not another alarm made it loud
+
+
+async def test_a_page_about_an_alarm_that_cleared_climbs_no_further() -> None:
+    svc = await node(triggers=[{**KEYED, "key": ["entities"], "feedback": "data.alert_id"}])
+    await deliver(svc, went_off("a-1"))
+    [case] = svc.cases()
+    svc.page()
+    await svc.shelf.defer(case.id, "adam", due=now() + 14 * DAY, reason="The part is on order")
+    await deliver(svc, went_off("h-1", record="hall"))
+    svc.page()
+    heard = len(await pages(svc))
+    await deliver(svc, went_off("h-1", record="hall", kind="closed"))
+    await later(svc, HOUR)
+    assert len(await pages(svc)) == heard
+
+
+async def test_another_alarm_in_a_shelved_case_is_heard_after_the_first_cleared() -> None:
+    open_on = {"alarm": {"steps": NODE["processes"]["alarm"]["steps"]}}  # it doesn't close when its alarm clears
+    svc = await node(triggers=[{**KEYED, "key": ["entities"]}], processes=open_on)
+    await deliver(svc, went_off("a-1"))
+    svc.page()
+    [case] = svc.cases()
+    await svc.claim(svc.work_for("adam")[0].id, "adam")
+    await svc.shelf.shelve_case(case.id, "adam", until=now() + 20 * HOUR, reason="Painting the door")
+    heard = len(await pages(svc))
+    await deliver(svc, went_off("a-1", kind="closed"), went_off("g-1", record="gas-high", summary="Gas"))
+    svc.page()
+    assert [p["title"] for p in (await pages(svc))[heard:]] == ["Gas"]
+
+
+@pytest.mark.parametrize("by", ["sam", "adam"])
+async def test_merging_puts_an_alarm_off_only_for_who_may_defer(by: str) -> None:
+    trigger = {**KEYED, "key": ["entities"], "feedback": "data.alert_id", "triage": True}
+    svc = await node(triggers=[trigger], deferral={"approve_by": "owner"}, shelving={"never": ["gas-high"]})
+    await deliver(svc, went_off("a-1"))
+    [case] = svc.cases()
+    await svc.accept(case.id, "adam")
+    await svc.shelf.defer(case.id, "sam", due=now() + 14 * DAY, reason="The part is on order")
+    hall = went_off("h-1", record="hall")
+    hall.entities = ["ent_HALL"]
+    await deliver(svc, hall)
+    [other] = [c for c in svc.cases() if c.id != case.id]
+    await svc.merge(other.id, case.id, by)
+    assert ("hall" in svc.shelf.deferrals()[0].alarms) is (by == "sam")
+    assert (svc.case_detail(case.id)["aside"] is not None) is (by == "sam")
+    await deliver(svc, went_off("g-1", record="gas-high"))  # one that is on and never shelved stays loud through a merge
+    porch = went_off("p-1", record="porch")
+    porch.entities = ["ent_PORCH"]
+    await deliver(svc, porch)
+    [third] = [c for c in svc.cases(state=CaseState.OPEN) if c.id != case.id]
+    await svc.merge(third.id, case.id, "sam")
+    assert svc.case_detail(case.id)["aside"] is None

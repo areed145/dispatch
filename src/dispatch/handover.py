@@ -130,6 +130,7 @@ class HandedAside(BaseModel):
     by: str
     until: datetime
     limits: list[str] = Field(default_factory=list)
+    still_ring: list[str] = Field(default_factory=list, description="A deferral's alarms that ring all the same")
     case_id: str | None = None
     site: str | None = None
 
@@ -381,7 +382,7 @@ class Handovers:
         """What won't ring for the next person: every deferral, and every shelved alarm that isn't part of one."""
         said = {"id", "title", "reason", "by", "case_id", "site"}
         put_off = [
-            HandedAside(kind="deferred", until=d.due, limits=d.limits, **d.model_dump(include=said))
+            HandedAside(kind="deferred", until=d.due, limits=d.limits, still_ring=d.still_ring, **d.model_dump(include=said))
             for d in self.svc.shelf.deferrals()
         ]
         shelved = [
