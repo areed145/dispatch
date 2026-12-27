@@ -26,6 +26,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The review check on a pull request fails when nothing was reviewed, and the drills job runs every drill in Relay's `drill/`
+  (areed145/relay#406).
 - An agent or a service can no longer finish a step that a person has (#34). Any person still can, and can hand it off, so that work
   goes on while its holder is away. `work.task.completed` and `work.task.handed_off` then say who had it (`assignee`).
 - What a decision says about the steps it came under is labeled *steps*, in the terminal console, where it said *playbook* (#102).
