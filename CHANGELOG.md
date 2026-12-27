@@ -24,6 +24,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- When Dispatch refuses its config, the error names the setting and no longer repeats its value, which can be a token (#122).
 - Dispatch doesn't start when the config file it was given isn't there (areed145/relay#422). It ran on its defaults, without the token the
   file asks for. The image names `/etc/dispatch/dispatch.yaml`: to run it without a file, set `DISPATCH_CONFIG` to nothing.
 - A step keeps what became of its command, also when the alarm cleared and closed the case first (#124). Dispatch looked at Helm once more
