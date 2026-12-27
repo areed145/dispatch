@@ -107,6 +107,20 @@ kinds:
   - kind: work.setup.removed
     description: What a site added to Dispatch was taken away
     versions: {1: *setup}
+  - kind: work.alarm.shelved
+    description: A person shelved one alarm until a time, so it opens no case and pages nobody; or changed until when
+    versions:
+      1: &shelved {type: object, required: [shelved_id, alarm, title, reason, by, until], properties: {shelved_id: {type: string}, alarm: {type: string, description: "The alarm's name, its record"}, entity: {type: string, description: "Only when it is about this thing; empty is about none"}, site: {type: string, description: "Only at this site"}, title: {type: string}, reason: {type: string}, by: {type: string, description: "Who shelved it, or for a return who returned it: sla when its time was up"}, until: {type: string}, case_id: {type: string, description: "The case it was shelved from"}, deferral_id: {type: string, description: "The deferral it is out of service for"}, why: {enum: [expired, returned, resumed, due, closed, never]}, times: {type: integer, description: "How often it went off while shelved"}, "on": {type: integer, description: "How many of those are still on"}}}
+  - kind: work.alarm.returned
+    description: A shelved alarm is back in service, because its time was up, a person returned it, or its deferral ended
+    versions: {1: *shelved}
+  - kind: work.case.deferred
+    description: A person put a case's repair off until a date, with the limits that hold meanwhile; or changed that
+    versions:
+      1: &deferral {type: object, required: [deferral_id, case_id, title, reason, limits, by, due], properties: {deferral_id: {type: string}, case_id: {type: string}, title: {type: string}, reason: {type: string}, limits: {type: array, items: {type: string}, description: "What must or must not be done meanwhile"}, by: {type: string}, due: {type: string}, alarms: {type: array, items: {type: string}, description: "The alarms out of service for it"}, still_ring: {type: array, items: {type: string}, description: "The case's alarms that are never shelved"}, why: {enum: [due, resumed, closed]}}}
+  - kind: work.case.resumed
+    description: A deferral ended, because it was due, a person took the case up again, or the case closed
+    versions: {1: *deferral}
   - kind: work.recipient.changed
     description: A person said who hears about one alarm
     versions:

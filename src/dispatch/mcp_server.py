@@ -169,6 +169,15 @@ def build_server(svc: DispatchService) -> Any:
         state = HandoverState.OFFERED if open_only else None
         return [h.model_dump(mode="json") for h in svc.handovers.find(person, state)]
 
+    @mcp.tool(annotations={"readOnlyHint": True})
+    def list_set_aside() -> dict[str, list[dict[str, Any]]]:
+        """What nobody is paged about for now: alarms a person shelved (until when, why, how often each went off since) and
+        repairs they deferred, with the limits that hold until each is due. Shelving and deferring are for people."""
+        return {
+            "shelved": [s.model_dump(mode="json") for s in svc.shelf.shelved()],
+            "deferrals": [d.model_dump(mode="json") for d in svc.shelf.deferrals()],
+        }
+
     @mcp.tool
     def triage_queue() -> list[dict[str, Any]]:
         """Open cases waiting in triage (accept, decline or merge), oldest first."""

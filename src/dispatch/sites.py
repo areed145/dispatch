@@ -44,7 +44,8 @@ ASK_S, PASS_S = 5.0, 10.0  # seconds to wait for each
 MOST = 50  # cases in one answer
 ROOM = 400_000  # bytes of cases in one answer: NATS carries a megabyte
 LATE = timedelta(seconds=15)  # an answer that took longer than this to arrive waited out a dead link, so it isn't used
-PASSED = re.compile(r"^/(cases|tasks)/(\w+)(/[a-z]+|/retrospective/skip)?\Z", re.ASCII)  # the routes that change one case
+# the routes that change one case or one shelved alarm
+PASSED = re.compile(r"^/(cases|tasks|shelved)/(\w+)(/[a-z]+|/retrospective/skip)?\Z", re.ASCII)
 
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_copies (
@@ -69,7 +70,8 @@ CREATE TABLE IF NOT EXISTS dispatch_sites (
   store   TEXT NOT NULL,
   version INTEGER NOT NULL,
   heard   TEXT NOT NULL,
-  roles   TEXT NOT NULL
+  roles   TEXT NOT NULL,
+  aside   TEXT
 );
 CREATE TABLE IF NOT EXISTS dispatch_store (
   id    TEXT PRIMARY KEY,
@@ -83,7 +85,11 @@ CREATE INDEX IF NOT EXISTS dispatch_changed_case ON dispatch_changed (case_id)
 """
 
 # Columns added after the first release, for stores made before them.
-ADDED_COLUMNS = [("dispatch_copies", "asks", "TEXT"), ("dispatch_copies", "learned", "INTEGER")]
+ADDED_COLUMNS = [
+    ("dispatch_copies", "asks", "TEXT"),
+    ("dispatch_copies", "learned", "INTEGER"),
+    ("dispatch_sites", "aside", "TEXT"),
+]
 
 # What a case shows is in these tables, by the column that names it. The database itself notes each change to one, since not
 # every change records an event about the case: an alert that clears after its case closed, or one page about several.
@@ -166,10 +172,12 @@ class Sites:
         self._up: dict[str, bool] = {}  # whether each answered when last asked
         self._heard: dict[str, datetime] = {}
         self._roles: dict[str, dict[str, list[str]]] = {}
+        self._aside: dict[str, dict[str, list[dict[str, Any]]]] = {}  # what is shelved or deferred at each
         self._asking: dict[str, asyncio.Lock] = {}
         self._problems: dict[str, list[str]] = {}  # what each site couldn't do with what it was told
         for r in self.db.query("SELECT * FROM dispatch_sites"):
             self._roles[r["site"]] = loads(r["roles"])
+            self._aside[r["site"]] = loads(r.get("aside") or "{}")
             if heard := parse_time(r["heard"]):
                 self._heard[r["site"]] = heard
 
@@ -231,7 +239,13 @@ class Sites:
     def _take(self, site: str, store: str | None, version: int, got: dict[str, Any]) -> bool:
         self._heard[site], self._up[site] = now(), True
         self._problems[site] = list(got.get("problems") or [])
-        if (got["store"], got["version"], got["roles"]) == (store, version, self._roles.get(site)):
+        aside = got.get("aside") or {}  # an older one doesn't say
+        if (got["store"], got["version"], got["roles"], aside) == (
+            store,
+            version,
+            self._roles.get(site),
+            self._aside.get(site, {}),
+        ):
             return False
         with self.db.transaction():
             if got["store"] != store:  # its database was made anew, so nothing in the old one can change again
@@ -262,12 +276,12 @@ class Sites:
                     list(row.values()),
                 )
             self.db.execute(
-                "INSERT INTO dispatch_sites (site, store, version, heard, roles) VALUES (?, ?, ?, ?, ?) ON CONFLICT (site) "
-                "DO UPDATE SET store = excluded.store, version = excluded.version, heard = excluded.heard, "
-                "roles = excluded.roles",
-                (site, got["store"], got["version"], iso(self._heard[site]), dumps(got["roles"])),
+                "INSERT INTO dispatch_sites (site, store, version, heard, roles, aside) VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (site) DO UPDATE SET store = excluded.store, version = excluded.version, heard = excluded.heard, "
+                "roles = excluded.roles, aside = excluded.aside",
+                (site, got["store"], got["version"], iso(self._heard[site]), dumps(got["roles"]), dumps(aside)),
             )
-        self._roles[site] = got["roles"]
+        self._roles[site], self._aside[site] = got["roles"], aside
         return bool(got["more"])
 
     # -- reading them ----------------------------------------------------------------------------------------
@@ -297,8 +311,14 @@ class Sites:
             return body | {"history": loads(kept.get("history") or "[]")}
         return None
 
+    def aside(self, what: str) -> list[dict[str, Any]]:
+        """What is ``shelved``, or the ``deferrals``, at the sites, as each last said."""
+        return [x | {"site": s} for s in self.names for x in self._aside.get(s, {}).get(what) or []]
+
     def owner(self, what: str, ref: str) -> str | None:
-        """The site that works a case, or the case a task is in."""
+        """The site that works a case, or the case a task is in, or where an alarm is shelved."""
+        if what == "shelved":
+            return next((str(x["site"]) for x in self.aside("shelved") if x["id"] == ref), None)
         found = self._bodies(1, **{"id" if what == "cases" else "tasks": ref})
         return str(found[0]["copied"]["site"]) if found else None
 
@@ -460,6 +480,7 @@ class Hub:
             "cases": cases,
             "roles": {p: self.svc.roles_of(p) for p in sorted(people)},
             "problems": self._problems,
+            "aside": self.svc.shelf.own(),
         }
 
     def _on_call(self, given: list[dict[str, Any]]) -> None:
