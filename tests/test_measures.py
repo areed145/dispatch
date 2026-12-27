@@ -108,6 +108,17 @@ async def test_an_answer_counts_from_the_first_ring_also_after_the_step_ran_late
     assert p.answered.median_s == pytest.approx(76 * 60, abs=5)
 
 
+async def test_who_had_a_step_before_it_rang_and_gave_it_up_didnt_answer_the_ring(svc: DispatchService) -> None:
+    case = await alert(svc, "cold")
+    svc.db.execute("UPDATE dispatch_pages SET sent = NULL, state = 'waiting'")
+    task = svc.case_detail(case)["tasks"][0]["id"]
+    await svc.claim(task, "kate")
+    await svc.release(task, "kate")
+    svc.page(now() + timedelta(minutes=1))
+    p = svc.measures().pages
+    assert (p.asked, p.answered.count, p.waiting) == (1, 0, 1)
+
+
 async def test_a_note_about_an_alarm_that_was_over_already_is_no_ring() -> None:
     svc = make(paging=PAGING | {"escalation": {"ops": [{"to": "ops", "after": "10m"}]}})
     await svc.connect()

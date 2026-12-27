@@ -23,5 +23,7 @@ comes first for a reason: a median of two cases says little. One that hasn't hap
 accepted for a day isn't in the median. It shows as `waiting`, or as `passed`. Read the two together. An
 alarm whose step somebody finished without accepting it first is one of those too.
 
+Handovers offered before Dispatch counted this never count as `written`, so that number is low until they are out of the days asked for.
+
 Dispatch doesn't say what a good number is. That is for the site's
 [alarm philosophy](https://areed145.github.io/relay/ops-os/).

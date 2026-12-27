@@ -127,6 +127,7 @@ def _pages(db: Database, since: str) -> PagesAnswered:
             unrouted += any(r["state"] == "unrouted" for r in of)
             continue
         asked += 1
+        by_person = [t for t in by_person if t > min(rang)]  # one who had it before it rang, and gave it up
         if by_person:
             waits.append((min(rang), min(by_person)))
         else:
