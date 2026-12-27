@@ -135,6 +135,12 @@ def build_server(svc: DispatchService) -> Any:
         Lattice id. Writing one is for people."""
         return [r.model_dump(mode="json") for r in svc.find_retrospectives(entity=entity, process=process, limit=limit)]
 
+    @mcp.tool(annotations={"readOnlyHint": True})
+    def get_measures(days: int = 7) -> dict[str, Any]:
+        """How well the last days (up to 90) of alarms and cases were handled: the median and longest time to accept and decide,
+        in seconds, each with how many it is of; what ended with nobody accepting it; late steps; pages and handovers."""
+        return svc.measures(days).model_dump(mode="json")
+
     @mcp.tool
     async def hand_off_task(
         task_id: str, by: str, queue: str | None = None, agent: str | None = None, note: str = ""
@@ -162,6 +168,15 @@ def build_server(svc: DispatchService) -> Any:
         """Handovers with their notes, newest first: all, or those a person offered, was offered or accepted."""
         state = HandoverState.OFFERED if open_only else None
         return [h.model_dump(mode="json") for h in svc.handovers.find(person, state)]
+
+    @mcp.tool(annotations={"readOnlyHint": True})
+    def list_set_aside() -> dict[str, list[dict[str, Any]]]:
+        """What nobody is paged about for now: alarms a person shelved (until when, why, how often each went off since) and
+        repairs they deferred, with the limits that hold until each is due. Shelving and deferring are for people."""
+        return {
+            "shelved": [s.model_dump(mode="json") for s in svc.shelf.shelved()],
+            "deferrals": [d.model_dump(mode="json") for d in svc.shelf.deferrals()],
+        }
 
     @mcp.tool
     def triage_queue() -> list[dict[str, Any]]:

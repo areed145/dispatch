@@ -36,6 +36,10 @@ is stored once and causation can name it.
 | `work.handover.offered`, `.accepted`, `.declined`, `.withdrawn` | A [handover](../explanation/handover.md), with its `note` and the ids of its `cases`, `tasks` and `commands`. One step's is in its case's chain; a shift's starts its own |
 | `work.handover.lapsed` | The one step it offered ended or went elsewhere first |
 | `work.handover.escalated` | Nobody answered it in time |
+| `work.alarm.shelved` | A person [shelved](../explanation/shelving.md) an alarm, or changed until when: the `alarm`, its `title`, the `entity` if it is only on that, `reason`, `until`, `by`, and the `case_id` or `deferral_id` it is for |
+| `work.alarm.returned` | It is back in service: `why` (`expired`, `returned`, `due`, `resumed` or `closed`), how many `times` it went off meanwhile, and how many of those are still `on` |
+| `work.case.deferred` | A person put a case's repair off: `due`, the `reason`, the `limits`, `by`, and the `alarms` out of service for it |
+| `work.case.resumed` | That ended: `why` is `due`, `resumed` or `closed` |
 | `work.rota.overridden`, `.restored` | Someone was put on call for a while, or taken off again |
 | `work.setup.changed`, `.removed` | What a [site adds](../how-to/set-up-a-site.md) to this node was changed or taken away: the `site`, who did it (`by`) and the names of its processes, triggers and the rest |
 | `work.recipient.changed`, `.removed` | A person said [who hears about one alarm](../explanation/triggers.md#who-hears-about-one-alarm), or took that back: the `alarm`, the rule's `trigger`, the role it goes `to`, whether it is `quiet`, and who did it (`by`) |

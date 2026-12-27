@@ -149,6 +149,10 @@ for a case only when the command was requested with the case's `correlation`, wh
 |---|---|
 | `handover.accept_within` | How long an offered [handover](../explanation/handover.md) may wait before it is escalated (15m) |
 | `handover.escalate_to` | The role paged then, besides the person who offered it |
+| `shelving.longest` | How long an alarm may be [shelved](../explanation/shelving.md) (24h) |
+| `shelving.never` | The alarms, by the name their trigger's `record` reads, that can't be shelved and still ring while a repair is deferred |
+| `deferral.longest` | How long a [repair may be put off](../explanation/shelving.md#deferring-a-repair) (90d) |
+| `deferral.approve_by` | The role whose holder may do that. Any person, without it |
 | `helm.url` | Helm's address, so a handover holds the commands waiting on someone and a step can [ask for a command](../explanation/processes.md#asking-helm-for-a-command). Without it, a handover holds none and such a step is left to a person |
 | `helm.token` | Dispatch's own token there, normally `${ENV_VAR}`. It needs to be allowed to request commands, never to approve them |
 | `helm.name` | What Helm calls Dispatch (`service:dispatch`): the name of the caller that token belongs to |

@@ -18,10 +18,12 @@ claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
 | `list_decisions` | What people decided on past cases, optionally about one entity: what, why, on what evidence |
 | `decide_case` | Keep what a person decided on a case, open or ended. Only a person may, so it is refused; a person does it over HTTP |
 | `list_retrospectives` | What people learned from past cases, optionally about one entity. Writing one is for people, over HTTP |
+| `get_measures` | [How well](../explanation/measures.md) the last `days` of alarms and cases were handled |
 | `hand_off_task` | Put a task in a queue or give it to an agent, whoever has it, such as when its assignee is away. Offering it to a person is for people, over HTTP |
 | `send_message` | Send a named message into a running case |
 | `who_is_on_call` | Who holds each role now, until when, and who is next. Overrides are a person's to make, over HTTP |
 | `draft_handover` | What a person would hand over now, and who is on next |
+| `list_set_aside` | The alarms that are [shelved and the repairs that are deferred](../explanation/shelving.md), with their limits. Doing either is for people |
 | `list_handovers` | [Handovers](../explanation/handover.md) with their notes. Offering and accepting are for people, over HTTP |
 | `triage_queue` | Open cases waiting in triage, oldest first |
 | `accept_case`, `decline_case`, `merge_case` | Triage a case. Only a person may, so these are refused; a person does it over HTTP |

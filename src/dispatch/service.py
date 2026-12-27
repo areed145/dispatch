@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -43,7 +44,8 @@ from .errors import WorkError
 from .handover import Handovers, HandoverState
 from .helm import Helm
 from .lattice import Lattice
-from .models import ActorKind, Case, CaseState, Priority, Step, StepDecision, Task, TaskState, Triage
+from .measures import MOST_DAYS, Measures, measure
+from .models import ActorKind, Aside, Case, CaseState, Priority, Step, StepDecision, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging
 from .processes import NextSteps, Process, Processes, StepsProcess
@@ -61,9 +63,10 @@ from .retrospectives import (
 from .rules import WORDS, KeptChange, RuleChange, RuleChanges, RulePlan, StandingRule, rule_id
 from .settings import TOKEN, parse_duration
 from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warnings
+from .shelf import Shelf
 from .sites import ADDED_COLUMNS as COPY_COLUMNS
 from .sites import Hub, Sites
-from .triggers import AreaRule, Group, RuleTrigger, Trigger, covering
+from .triggers import AreaRule, Group, RuleTrigger, Trigger, covering, fits, lookup
 
 log = logging.getLogger("dispatch.service")
 
@@ -132,6 +135,8 @@ CREATE TABLE IF NOT EXISTS dispatch_alerts (
   joined   TEXT NOT NULL,
   at       TEXT NOT NULL,
   start    TEXT,
+  alarm    TEXT,
+  site     TEXT,
   PRIMARY KEY (case_id, member)
 );
 CREATE INDEX IF NOT EXISTS dispatch_alerts_key ON dispatch_alerts (key);
@@ -149,6 +154,7 @@ CREATE TABLE IF NOT EXISTS dispatch_overrides (
 
 # A case's members: every alert counted against it, by the id its trigger gives it, open or cleared.
 ALERTS = "_alerts"
+RANG = "_rang"  # the alarms that rang since they joined a case that was set aside, by alert
 MERGED_INTO = "_merged_into"
 # What a case may be joined on: the trigger that opened it and the entity its first alert is about, or is a knock-on of.
 GROUP = "_group"
@@ -175,6 +181,8 @@ ADDED_COLUMNS = [
     ("dispatch_cases", "retrospective_owed_by", "TEXT"),
     ("dispatch_cases", "retrospective_because", "TEXT"),
     ("dispatch_tasks", "mark", "TEXT"),
+    ("dispatch_alerts", "alarm", "TEXT"),
+    ("dispatch_alerts", "site", "TEXT"),
     ("dispatch_tasks", "command", "TEXT"),
     ("dispatch_tasks", "asking", "INTEGER NOT NULL DEFAULT 0"),
     ("dispatch_consumers", "lender", "TEXT"),
@@ -295,6 +303,7 @@ class DispatchService:
         self.helm = Helm(cfg.helm)
         self.commands = Commands(self)
         self.handovers = Handovers(self, cfg.handover)
+        self.shelf = Shelf(self)
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
         self.decisions = DecisionStore(db)
@@ -1100,6 +1109,7 @@ class DispatchService:
             rules = self._page_rules(name)
             if self.paging is None or not rules:
                 return
+            alarm = lookup(env, "data.record")
             # Rules may share a name: each hears its own consumer, and its pages go by a name of their own.
             named = [(r, f"{name}#{n}" if n > 1 else name) for n, r in enumerate(rules, 1)]
             mine = [x for x in named if pattern in covering(x[0].patterns())]
@@ -1118,10 +1128,35 @@ class DispatchService:
             with caused_by(env.id):
                 with self.db.transaction():
                     for rule, key in tells:
-                        self.paging.event(rule, env, key, off=off, thing=thing)
+                        self.paging.event(rule, env, key, off=off or self._page_shelved(rule, key, alarm, env), thing=thing)
                 self.page()
 
         return on
+
+    def _page_shelved(self, rule: PageRule, key: str, alarm: Any, env: Envelope) -> bool:
+        """Whether an event a page rule names is an alarm that a person shelved."""
+        source, ref = f"page:{key}", str(lookup(env, rule.ref) or env.id)
+        if matches(rule.match, str(env.subject)) and fits(env, rule.when):
+            return self.shelf.keep(source, ref, alarm, env)
+        self.shelf.cleared(source, ref)
+        return False
+
+    async def hear_again(self, source: str, env: Envelope, into: str | None = None) -> None:
+        """An alarm that is back from the shelf and still on, for the trigger or the page rule that heard it. It joins the case it
+        was shelved from (``into``) while that is open, as it is the same fault."""
+        if source.startswith("page:"):
+            for rule in self._page_rules(source.removeprefix("page:").partition("#")[0]):
+                if matches(rule.match, str(env.subject)) and fits(env, rule.when):
+                    await self._page_on(rule.name, rule.match)(env)
+                    return
+        elif trigger := next((t for t in self.triggers if t.name == source), None):
+            if isinstance(trigger, RuleTrigger):
+                with caused_by(env.id):
+                    await trigger.handle(env, self, into=into)
+            else:
+                await self._handler(source)(env)
+            return
+        log.warning("%s isn't here any more, so nothing opens for %s, which was shelved", source, env.id)
 
     def page(self, at: datetime | None = None) -> int:
         """Send every page that is due now; the number sent. Nothing without a ``paging`` section."""
@@ -1157,6 +1192,11 @@ class DispatchService:
                 self.sweep()
             except Exception:
                 log.exception("SLA sweep failed")
+            try:
+                if await self.shelf.give_back():
+                    self.page()
+            except Exception:
+                log.exception("giving back shelved alarms failed")
             if self.hub:
                 if self.hub.waiting and self._reading.is_set():
                     await self.hub.answer()
@@ -1251,21 +1291,28 @@ class DispatchService:
         """The same tasks, each saying who it is offered to while they haven't answered, and whether it needs a decision."""
         offers = self.handovers.offers() if tasks else {}
         cases: dict[str, Case] = {}
+        quiet: dict[str, Aside | None] = {}
         for t in tasks:
             t.offer = offers.get(t.id)
             if t.open:
                 case = cases.get(t.case_id) or cases.setdefault(t.case_id, self.case(t.case_id))
                 t.decision = self._undecided(case, t)
+                if t.case_id not in quiet:
+                    quiet[t.case_id] = self.shelf.aside(case)
+                t.aside = quiet[t.case_id]
         return tasks
 
     def case_detail(self, case_id: str) -> dict[str, Any]:
         if copy := self.sites.detail(case_id):
             return copy
         c = self.case(case_id)
+        c.aside = self.shelf.aside(c)
         rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (c.id,))
         tasks = self._as_they_are([_task(r) for r in rows])
         kept = self.db.one("SELECT steps FROM dispatch_cases WHERE id = ?", (c.id,))
+        put_off = self.shelf.deferral_of(c.id)
         return c.model_dump(mode="json") | {
+            "deferral": put_off.model_dump(mode="json") if put_off else None,  # also when another alarm made the case loud
             "about": self.processes.get(c.process).description if c.process in self.processes else "",
             "steps": loads(kept["steps"])["steps"] if kept and kept["steps"] else [],  # those it opened with
             "tasks": [t.model_dump(mode="json") for t in tasks],
@@ -1341,6 +1388,8 @@ class DispatchService:
         sql += " ORDER BY opened DESC LIMIT ?"
         args.append(limit)
         own = [_case(r) for r in self.db.query(sql, args)] if site in (None, self.cfg.site) else []
+        for c in own:
+            c.aside = self.shelf.aside(c)
         copies = self.sites.cases(
             state=state,
             process=process,
@@ -1371,6 +1420,12 @@ class DispatchService:
         found = self.sites.retrospectives(entity=entity, case_id=case_id, process=process)
         copies = [Retrospective.model_validate(r) for r in found]
         return sorted([*own, *copies], key=lambda r: r.at, reverse=True)[:limit] if copies else own
+
+    def measures(self, days: int = 7) -> Measures:
+        """How well the last ``days`` of alarms and cases were handled: the ones worked here, not the copies a hub has."""
+        if not 1 <= days <= MOST_DAYS:
+            raise WorkError(f"days is from 1 to {MOST_DAYS}")
+        return measure(self.db, self.handovers, self.cfg.site, days)
 
     def open_case_by_key(self, key: str) -> Case | None:
         r = self.db.one("SELECT * FROM dispatch_cases WHERE key = ? AND state = ?", (key, CaseState.OPEN.value))
@@ -1480,8 +1535,8 @@ class DispatchService:
         """What's waiting on someone: their own tasks, unclaimed tasks in their roles' queues, and steps handed to them
         that they haven't accepted yet (``offer`` says by whom; claiming one accepts it).
 
-        Escalated first, then by priority, then by due date. An agent is a person named ``agent:<name>``. With ``copies``,
-        what waits on them at the sites this one has copies from too.
+        Escalated first, then by priority, then by due date, and what is shelved or deferred last. An agent is a person
+        named ``agent:<name>``. With ``copies``, what waits on them at the sites this one has copies from too.
         """
         roles = roles if roles is not None else self.roles_of(person)
         queues = [person, *roles]
@@ -1498,7 +1553,7 @@ class DispatchService:
         if copies:
             tasks += self.sites.work_for(person, roles)
         far = datetime.max.replace(tzinfo=now().tzinfo)
-        return sorted(tasks, key=lambda t: (not t.escalated, t.priority.rank, t.due or far, t.created))
+        return sorted(tasks, key=lambda t: (t.aside is not None, not t.escalated, t.priority.rank, t.due or far, t.created))
 
     def queues(self) -> list[dict[str, Any]]:
         rows = self.db.query(
@@ -1534,6 +1589,8 @@ class DispatchService:
         impact: list[dict[str, Any]] | None = None,
         to: str | None = None,
         area: dict[str, Any] | None = None,
+        alarm: str | None = None,
+        into: str | None = None,
     ) -> Case:
         """Start a case. With a ``key`` that matches an open case, that case is returned and counted again instead.
 
@@ -1546,11 +1603,14 @@ class DispatchService:
         ``group`` lets a knock-on alert join the open case about its root instead of opening one (:meth:`joins`).
         ``impact`` is what Lattice says is downstream of the entities, kept on the case and sent when it opens.
         ``to`` is the role whose queue the first step goes to, whoever the process names (:mod:`dispatch.recipients`),
-        and ``area`` the place that role has, or why no area says who hears."""
+        and ``area`` the place that role has, or why no area says who hears. ``alarm`` is the name of the alarm it is
+        about, which a person can shelve it by (:mod:`dispatch.shelf`), and ``into`` a case it joins if that is open."""
         proc = self.processes.get(process)
         root: Case | None = None
         with self.db.transaction():
-            if key and member is not None and not self.open_case_by_key(key) and (root := self.joins(key, group, member)):
+            if key and member is not None and not self.open_case_by_key(key) and (
+                root := self._if_open(into) or self.joins(key, group, member)
+            ):
                 # enough to open a case for it after all, if its root turns out to be a false alarm
                 start = {
                     "process": process,
@@ -1566,6 +1626,7 @@ class DispatchService:
                     "respond_steps": respond_steps,
                     "group": group.model_dump(mode="json") if group else None,
                     **({"to": to} if to else {}),
+                    **({"alarm": alarm} if alarm else {}),
                 }
                 self._group(root, key, member, priority, start, actor)
         if root:
@@ -1575,10 +1636,18 @@ class DispatchService:
             if key and (existing := self.open_case_by_key(key)):
                 if member is not None:
                     alerts = dict(existing.data.get(ALERTS) or {})
+                    was, on = self.shelf.aside(existing), alerts.get(member) == "open"
+                    apart = was is not None or self.shelf.due_in(existing.id) is not None
+                    new = not on
+                    if apart and self.shelf.another(existing, member, alarm, on=on):
+                        new = True
                     alerts[member] = "open"
                     existing.data[ALERTS] = alerts
                     self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(existing.data), existing.id))
-                    self._add_alert(existing.id, member, key, title, entities or [], "repeated")
+                    self._add_alert(existing.id, member, key, title, entities or [], "repeated", alarm=alarm, source=source)
+                    if new:
+                        start = {"title": title, "to": to, "queue": queue, "source": source, "alarm": alarm}
+                        self._no_longer_quiet(existing, was, member, start, entities or [])
                 self.db.execute("UPDATE dispatch_cases SET occurrences = occurrences + 1 WHERE id = ?", (existing.id,))
                 self.outbox.record(
                     "case.repeated",
@@ -1659,7 +1728,7 @@ class DispatchService:
             if impact:
                 opened["impact"] = impact
             if member is not None:
-                self._add_alert(case.id, member, key, title, case.entities, "opened")
+                self._add_alert(case.id, member, key, title, case.entities, "opened", alarm=alarm, source=source)
             self.outbox.record("case.opened", case.id, opened, entities=case.entities, correlation=case.correlation, actor=actor)
             self._apply(case, proc.start(case), actor)
             if key and member is not None:
@@ -1676,10 +1745,12 @@ class DispatchService:
         entities: list[str],
         joined: str,
         start: dict[str, Any] | None = None,
+        alarm: str | None = None,
+        source: dict[str, Any] | None = None,
     ) -> None:
         self.db.execute(
-            "INSERT INTO dispatch_alerts (case_id, member, key, title, entities, joined, at, start) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (case_id, member) DO NOTHING",
+            "INSERT INTO dispatch_alerts (case_id, member, key, title, entities, joined, at, start, alarm, site) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (case_id, member) DO NOTHING",
             (
                 case_id,
                 member,
@@ -1689,8 +1760,13 @@ class DispatchService:
                 joined,
                 now().isoformat(timespec="microseconds"),  # a flood's alerts join within a millisecond, in order
                 dumps(start) if start else None,
+                alarm if isinstance(alarm, str) else None,
+                (source or {}).get("site"),
             ),
         )
+
+    def _if_open(self, case_id: str | None) -> Case | None:
+        return self._follow(self.case(case_id)) if case_id else None
 
     def joins(self, key: str, group: Group | None, member: str) -> Case | None:
         """The open case the alert ``member`` on ``key`` would join instead of opening one: the one on its key, the one that
@@ -1709,7 +1785,8 @@ class DispatchService:
             on = case.data.get(GROUP) or {}
             if on.get("trigger") != group.trigger or group.root not in on.get("about", []) or case.opened < group.since:
                 continue
-            if root := self._follow(case):
+            root = self._follow(case)
+            if root and self.shelf.due_in(root.id) is None:  # a repair that is put off mustn't take in what goes wrong next
                 return root
         return None
 
@@ -1758,9 +1835,12 @@ class DispatchService:
         if group and group.get("same") not in alerts and (named := self._named_by(group["trigger"], member)):
             group["same"] = named[1]  # the other one named this one: kept here too, for when the case is declined
         same = group.get("same") in alerts
+        was = self.shelf.aside(case)
         alerts[member] = "open"
         case.data[ALERTS] = alerts
-        self._add_alert(case.id, member, key, start["title"], start["entities"], "same" if same else "grouped", start)
+        alarm, source = start.get("alarm"), start.get("source")
+        joined = "same" if same else "grouped"
+        self._add_alert(case.id, member, key, start["title"], start["entities"], joined, start, alarm, source)
         self.db.execute(
             "UPDATE dispatch_cases SET data = ?, occurrences = occurrences + 1 WHERE id = ?", (dumps(case.data), case.id)
         )
@@ -1790,7 +1870,31 @@ class DispatchService:
             self.paging.joined(case)
             if raised:
                 self.paging.raised(case, member, priority, start)
+            else:
+                self._no_longer_quiet(case, was, member, start, start["entities"])
         self._take_held(case, key, member)
+
+    def _no_longer_quiet(self, case: Case, was: Aside | None, member: str, start: dict[str, Any], about: list[str]) -> None:
+        """An alarm joined a case. When a person had set that aside and this alarm isn't part of it, somebody hears now: the
+        case's page was answered long ago, and its steps may not be due for weeks. While a repair is put off, so does each one
+        after it, once for as long as it is on."""
+        if not self.paging or self.shelf.aside(case) is not None:
+            return
+        alarm, site = start.get("alarm"), (start.get("source") or {}).get("site") or case.site
+        if was is None:
+            put_off = self.shelf.deferral_of(case.id)
+            if put_off is None or self.shelf.covers(alarm, about, site):
+                return
+            by, until = put_off.by, put_off.due
+        else:
+            by, until = was.by, was.until
+        rang = dict(case.data.get(RANG) or {})
+        name = alarm if isinstance(alarm, str) else ""
+        if name in rang.get(member, []):
+            return
+        case.data[RANG] = rang | {member: [*rang.get(member, []), name]}
+        self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
+        self.paging.broke(case, member, start, by, until)
 
     def _set_priority(self, case: Case, priority: Priority, actor: str) -> None:
         self.db.execute("UPDATE dispatch_cases SET priority = ? WHERE id = ?", (priority.value, case.id))
@@ -1814,7 +1918,7 @@ class DispatchService:
             self._open_task(case, step, actor)
         if out.close is not None:
             self._close(case, out.close, CaseState.CLOSED, actor)
-        self._refresh_due(case.id)
+        self.refresh_due(case.id)
 
     def _people_had_one(self, case: Case) -> bool:
         """Whether a step of a case has gone to people yet, by where each one opened: an agent's can move to people when it
@@ -1826,7 +1930,7 @@ class DispatchService:
         """Open a step out of its order: the one for when a command wasn't done. A person gets it, unless the step itself says
         an agent does."""
         task = self._open_task(case, step, actor, for_people=True)
-        self._refresh_due(case.id)
+        self.refresh_due(case.id)
         return task
 
     def _open_task(self, case: Case, step: Step, actor: str, *, for_people: bool = False) -> Task:
@@ -1850,6 +1954,7 @@ class DispatchService:
         respond = case.data.get(RESPOND)
         if respond and (not respond.get("steps") or step.name in respond["steps"]):
             due = parse_time(respond["by"])  # the alarm's time to respond, counted from when the case opened
+        due = self.shelf.due_in(case.id) or due
         task = Task(
             id=f"task_{new_id()}",
             case_id=case.id,
@@ -1926,7 +2031,7 @@ class DispatchService:
         self.db.execute("UPDATE dispatch_tasks SET mark = ?, updated = ? WHERE id = ?", (text, iso(now()), task.id))
         self.event("marked", task, case, actor, step=task.step, mark=text)
 
-    def _refresh_due(self, case_id: str) -> None:
+    def refresh_due(self, case_id: str) -> None:
         r = self.db.one(
             "SELECT MIN(due) AS due FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed')", (case_id,)
         )
@@ -1955,7 +2060,7 @@ class DispatchService:
 
     def _undecided(self, case: Case, task: Task) -> StepDecision | None:
         """What a person has to decide before a task can be done, or None when nothing is, or they have."""
-        step = self._step_of(case, task)
+        step = self.step_named(case, task.step)
         if step is None:
             return None
         if step.decision is not None:
@@ -1983,7 +2088,7 @@ class DispatchService:
             raise WorkError(f"what is decided on a case is a person's to say, and {by} is not one")
         if not made.decided:
             raise WorkError("say what was decided")
-        step = self._step_of(case, task) if task else None
+        step = self.step_named(case, task.step) if task else None
         offered = step.decision.options if step and step.decision else []
         if not made.why and made.decided not in offered:
             raise WorkError("say why: " + ("it isn't one of the step's own options" if offered else "that is worth keeping"))
@@ -2048,6 +2153,7 @@ class DispatchService:
             "UPDATE dispatch_cases SET state = ?, outcome = ?, closed = ?, due = NULL, decision_owed_by = ? WHERE id = ?",
             (state.value, outcome, iso(t), owed, case.id),
         )
+        self.shelf.closed(case, actor)
         if self.paging:
             alerts = case.data.get(ALERTS) or {}
             cleared = state is CaseState.CLOSED and bool(alerts) and "open" not in alerts.values()
@@ -2431,6 +2537,15 @@ class DispatchService:
         self.page()
         return self.case(case.id)
 
+    def has_open(self, key: str, member: str) -> bool:
+        """Whether an alert is one of an open case's already, and still on."""
+        case = self._case_of(key, member)
+        return case is not None and case.state is CaseState.OPEN
+
+    def drop_held(self, key: str, member: str) -> bool:
+        """Forget a close that came before its open, if one is held."""
+        return bool(self.db.execute("DELETE FROM dispatch_held WHERE key = ? AND member = ?", (key, member)))
+
     def _case_of(self, key: str, member: str) -> Case | None:
         """The latest case that an alert was in while it was open, open or ended, following merges. None when that case has
         its close already, or it never had one."""
@@ -2451,8 +2566,13 @@ class DispatchService:
             return  # the same close again
         alerts = {**alerts, member: "cleared"}
         case.data[ALERTS] = alerts
+        if rang := case.data.get(RANG):  # when it goes off again, that is news
+            case.data[RANG] = {m: names for m, names in rang.items() if m != member}
         self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
-        self._message(case, name, {**data, "member": member}, actor, deliver="open" not in alerts.values())
+        self.shelf.forget(case.id, member)
+        # a repair that is put off is still to do when its alarm clears, as that of a sensor that comes and goes
+        over = "open" not in alerts.values() and self.shelf.due_in(case.id) is None
+        self._message(case, name, {**data, "member": member}, actor, deliver=over)
 
     def _merged_root(self, key: str) -> Case | None:
         """The open case that the latest case on ``key`` was merged into, following merges into merged cases."""
@@ -2654,8 +2774,9 @@ class DispatchService:
         usual = trigger.cfg.process if isinstance(trigger, RuleTrigger) else root.process
         return next((p for p in (process, usual, root.process) if p in self.processes), "queue_item")
 
-    async def merge(self, case_id: str, into: str, by: str) -> dict[str, Any]:
-        """The same problem as an open case: this one closes into it, and the source learns it was consequential."""
+    async def merge(self, case_id: str, into: str, by: str, *, roles: Iterable[str] | None = None) -> dict[str, Any]:
+        """The same problem as an open case: this one closes into it, and the source learns it was consequential. When that
+        one's repair is deferred, its alarms wait for the repair too if ``by`` may defer one."""
         if into == case_id:
             raise WorkError("a case can't be merged into itself")
         with self.db.transaction():
@@ -2675,6 +2796,7 @@ class DispatchService:
                 "WHERE case_id = ? AND member NOT IN (SELECT member FROM dispatch_alerts WHERE case_id = ?)",
                 (target.id, case.id, target.id),
             )
+            self.shelf.merged(case, target, by, roles)
             case.data[MERGED_INTO] = target.id
             case.data.pop(ALERTS, None)
             self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
@@ -2702,6 +2824,7 @@ class DispatchService:
         """Escalate every open task past its due time, once: raise its priority, and move it if its step says where."""
         at = at or now()
         done: list[str] = []
+        self.shelf.sweep(at)  # first: a deferral that is due makes its steps late now
         with self.db.transaction():
             self.db.execute("DELETE FROM dispatch_held WHERE until < ?", (iso(at),))
             rows = self.db.query(
@@ -2711,6 +2834,8 @@ class DispatchService:
             )
             for r in rows:
                 task, case = _task(r), self.case(r["case_id"])
+                if self.shelf.aside(case):
+                    continue
                 to = r["escalate_to"]
                 if str(to or "").startswith("agent:") and self._undecided(case, task) is not None:
                     log.warning("late step %s of case %s stays where it is: %s can't decide", task.step, case.id, to)

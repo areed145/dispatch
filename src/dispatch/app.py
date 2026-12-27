@@ -27,6 +27,7 @@ from .db import Database
 from .decisions import DecisionMade
 from .errors import Unreachable, WorkError
 from .handover import HandoverState, Note, Scope
+from .measures import MOST_DAYS
 from .models import CaseState, Priority, Triage
 from .node import make_bus, mount_basics
 from .recipients import RecipientRule
@@ -119,6 +120,26 @@ class CaseUpdate(BaseModel):
     close: str | None = None
     cancel: str | None = None
     decision: DecisionMade | None = Field(None, description="Needed to end a case whose process requires one, if it has none")
+
+
+class ShelveCaseIn(BaseModel):
+    by: str | None = Named
+    until: datetime = Field(description="When it comes back by itself, with an offset")
+    reason: str = Field(description="Why nobody needs to hear of it until then")
+
+
+class ShelveIn(ShelveCaseIn):
+    alarm: str = Field(description="The alarm's name: its record", examples=["front-door-open"])
+    entity: str | None = Field(None, description="Only when it is about this thing. Left out: wherever it goes off")
+    title: str = Field("", description="What it is called in lists. Its name, when left out")
+    site: str | None = Field(None, description="Only at this site. Refused when another Dispatch works its cases")
+
+
+class DeferIn(BaseModel):
+    by: str | None = Named
+    due: datetime = Field(description="When the repair is due after all, with an offset")
+    reason: str = Field(description="Why it can't be done now")
+    limits: list[str] = Field(default_factory=list, description="What must or must not be done meanwhile")
 
 
 class OverrideIn(BaseModel):
@@ -473,6 +494,12 @@ def create_app(
         rows = svc.find_retrospectives(entity=entity, case_id=case_id, process=process, limit=limit)
         return [r.model_dump(mode="json") for r in rows]
 
+    @app.get("/api/measures", summary="How well alarms and cases are handled")
+    async def measures(who: Reader, days: int = Query(7, ge=1, le=MOST_DAYS)) -> dict[str, Any]:
+        """The last ``days``: how soon cases were accepted and decided, and how pages and handovers went. Only what this Dispatch
+        works, not a hub's copies."""
+        return svc.measures(days).model_dump(mode="json")
+
     @app.get("/api/retrospective-rule", summary="Which cases are big enough to look back on")
     async def retrospective_rule(who: Reader) -> dict[str, Any]:
         """The rule in use, what the config file says, and the ``version`` to send back with a change."""
@@ -506,7 +533,52 @@ def create_app(
     @app.post("/cases/{case_id}/merge")
     async def merge(who: Worker, case_id: str, body: MergeIn) -> dict[str, Any]:
         """The same problem as another open case: closes into it, and the source is told it was consequential."""
-        return await call(lambda: svc.merge(case_id, body.into, who.named(body.by, "by")))
+        by = who.named(body.by, "by")
+        return await call(lambda: svc.merge(case_id, body.into, by, roles=svc.roles_of(by, who.roles)))
+
+    @app.post("/cases/{case_id}/shelve", summary="Shelve a case's alarms for a while")
+    async def shelve_case(who: Worker, case_id: str, body: ShelveCaseIn) -> dict[str, Any]:
+        """Nobody is paged about the case, and its steps don't run late, until then. Its alarms open no other case meanwhile.
+        409 for longer than the site allows, for an alarm that is never shelved, and when an agent asks."""
+        by = who.named(body.by, "by")
+        return await call(lambda: svc.shelf.shelve_case(case_id, by, until=body.until, reason=body.reason))
+
+    @app.post("/cases/{case_id}/defer", summary="Put a case's repair off until a date")
+    async def defer(who: Worker, case_id: str, body: DeferIn) -> dict[str, Any]:
+        """Its alarms are out of service and its steps are due then, when they escalate. Deferring it again changes the date, the
+        reason and the limits. 409 while it is in triage, when the caller doesn't hold `deferral.approve_by`, and when an agent
+        asks."""
+        by = who.named(body.by, "by")
+        said = body.model_dump(exclude={"by"})
+        return await call(lambda: svc.shelf.defer(case_id, by, **said, roles=svc.roles_of(by, who.roles)))
+
+    @app.post("/cases/{case_id}/resume", summary="Take a deferred or shelved case up again")
+    async def resume(who: Worker, case_id: str, body: Who) -> dict[str, Any]:
+        """Its alarms are back in service, and its steps have the time they had left."""
+        return await call(lambda: svc.shelf.resume(case_id, who.named(body.person, "person")))
+
+    @app.get("/deferrals", summary="The repairs that are put off")
+    async def deferrals(who: Reader, ended: bool = False) -> list[dict[str, Any]]:
+        """The first due first. ``ended`` adds those that are over."""
+        return [d.model_dump(mode="json") for d in svc.shelf.deferrals(ended=ended)]
+
+    @app.get("/shelved", summary="The alarms that are shelved")
+    async def shelved(who: Reader, ended: bool = False) -> list[dict[str, Any]]:
+        """The first to come back first, those out of service for a deferral too. ``times`` says how often each went off
+        meanwhile, and ``on`` how many of those are still on. ``ended`` adds those that are back."""
+        return [s.model_dump(mode="json") for s in svc.shelf.shelved(ended=ended)]
+
+    @app.post("/shelved", status_code=201, summary="Shelve one alarm by its name")
+    async def shelve(who: Worker, body: ShelveIn) -> dict[str, Any]:
+        """Until then it opens no case and pages nobody. One that is still on then opens its case. Shelving it again changes the
+        time and the reason."""
+        by, about = who.named(body.by, "by"), body.model_dump(exclude={"by", "alarm"})
+        return (await call(lambda: svc.shelf.shelve(body.alarm, by, **about))).model_dump(mode="json")
+
+    @app.post("/shelved/{shelved_id}/return", summary="Return a shelved alarm to service")
+    async def take_back(who: Worker, shelved_id: str, body: Who) -> dict[str, Any]:
+        """Before its time. If it is on, its case opens now."""
+        return (await call(lambda: svc.shelf.take_back(shelved_id, who.named(body.person, "person")))).model_dump(mode="json")
 
     @app.post("/cases/{case_id}/message")
     async def message(who: Worker, case_id: str, body: MessageIn) -> dict[str, Any]:

@@ -104,12 +104,15 @@ nav:
       - Processes: explanation/processes.md
       - Triggers: explanation/triggers.md
       - Handover: explanation/handover.md
+      - Living with a known fault: explanation/shelving.md
       - On call and paging: explanation/paging.md
       - Several sites: explanation/sites.md
+      - Measures: explanation/measures.md
       - Decisions:
           - 1. An alarm's case closes before its decision: explanation/decisions/0001-closes-before-its-decision.md
           - 2. A big case is asked about once it is over: explanation/decisions/0002-big-cases-are-looked-back-on.md
           - 3. A step asks Helm once, and follows the answer by looking: explanation/decisions/0003-a-step-asks-helm-once.md
+          - 4. What is set aside comes back: explanation/decisions/0004-what-is-set-aside-comes-back.md
   - Project:
       - project/index.md
       - Plan: project/plan.md

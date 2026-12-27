@@ -18,7 +18,7 @@ import logging
 from collections.abc import Iterable
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from relay import new_id
@@ -120,6 +120,21 @@ class HandedCommand(BaseModel):
     detail: str = ""
 
 
+class HandedAside(BaseModel):
+    """An alarm that is shelved or a repair that is deferred, whoever did it: whoever comes on has to know what won't ring."""
+
+    kind: Literal["shelved", "deferred"]
+    id: str
+    title: str
+    reason: str
+    by: str
+    until: datetime
+    limits: list[str] = Field(default_factory=list)
+    still_ring: list[str] = Field(default_factory=list, description="A deferral's alarms that ring all the same")
+    case_id: str | None = None
+    site: str | None = None
+
+
 class Handover(BaseModel):
     id: str
     state: HandoverState = HandoverState.OFFERED
@@ -131,6 +146,7 @@ class Handover(BaseModel):
     cases: list[HandedCase] = Field(default_factory=list)
     tasks: list[HandedTask] = Field(default_factory=list)
     commands: list[HandedCommand] = Field(default_factory=list)
+    aside: list[HandedAside] = Field(default_factory=list, description="What was shelved or deferred when it was offered")
     problems: list[str] = Field(default_factory=list, description="What it could not list, for the next person to check")
     skipped: list[str] = Field(default_factory=list, description="What had already ended or gone elsewhere when accepted")
     reason: str = Field("", description="Why it was declined")
@@ -139,6 +155,7 @@ class Handover(BaseModel):
     escalated: bool = False
     settled: datetime | None = None
     settled_by: str | None = None
+    written: bool = Field(False, description="Whether a person put something in the note, beside the first draft of it")
 
     @property
     def to(self) -> str:
@@ -157,6 +174,20 @@ class Handover(BaseModel):
         n = [(len(self.cases), "case"), (len(self.tasks), "step"), (len(self.commands), "command")]
         parts = [f"{i} {what}{'s' if i > 1 else ''}" for i, what in n if i]
         return " and ".join(x for x in (", ".join(parts[:-1]), *parts[-1:]) if x) or "nothing open"
+
+
+def drafted(h: Handover) -> str:
+    """A first draft of the note, for the person leaving to put right."""
+    by_case: dict[str, list[HandedTask]] = {}
+    for t in h.tasks:
+        by_case.setdefault(t.case_id, []).append(t)
+    lines = [
+        f"{c.title} ({c.priority}): " + ("; ".join(t.title for t in by_case.pop(c.id, [])) or "no step of mine open")
+        for c in h.cases
+    ]
+    lines += [f"{ts[0].case_title}: " + "; ".join(t.title for t in ts) for ts in by_case.values()]
+    lines += [f"Waiting for approval: {c.action}" + (f" ({c.reason})" if c.reason else "") for c in h.commands]
+    return "\n".join(lines) or "Nothing open."
 
 
 # Columns of their own; everything else is in ``body``.
@@ -233,6 +264,10 @@ class Handovers:
         rows = self.db.query(sql + " ORDER BY offered DESC, id DESC LIMIT ?", [*args, limit])
         return _readable(rows)
 
+    def shifts(self, since: datetime) -> list[Handover]:
+        """Every shift's handover offered since then. One that hands off a single step isn't one."""
+        return _readable(self.db.query("SELECT * FROM dispatch_handovers WHERE task_id IS NULL AND offered >= ?", (iso(since),)))
+
     def _offered(self) -> list[Handover]:
         return _readable(self.db.query("SELECT * FROM dispatch_handovers WHERE state = 'offered' ORDER BY offered"))
 
@@ -301,23 +336,9 @@ class Handovers:
             waiting = [t for t in self.svc.work_for(person, copies=False) if t.assignee is None]
             queued = [self._item(t).model_dump(mode="json") | {"queue": t.queue} for t in waiting]
             to = self._next(person)
-        h.note.summary = self._summary(h)
-        out = h.model_dump(mode="json", include={"by", "note", "cases", "tasks", "commands", "problems"})
+        h.note.summary = drafted(h)
+        out = h.model_dump(mode="json", include={"by", "note", "cases", "tasks", "commands", "aside", "problems"})
         return out | {"next": to, "queued": queued}
-
-    @staticmethod
-    def _summary(h: Handover) -> str:
-        """A first draft of the note, for the person leaving to put right."""
-        by_case: dict[str, list[HandedTask]] = {}
-        for t in h.tasks:
-            by_case.setdefault(t.case_id, []).append(t)
-        lines = [
-            f"{c.title} ({c.priority}): " + ("; ".join(t.title for t in by_case.pop(c.id, [])) or "no step of mine open")
-            for c in h.cases
-        ]
-        lines += [f"{ts[0].case_title}: " + "; ".join(t.title for t in ts) for ts in by_case.values()]
-        lines += [f"Waiting for approval: {c.action}" + (f" ({c.reason})" if c.reason else "") for c in h.commands]
-        return "\n".join(lines) or "Nothing open."
 
     # -- offering ----------------------------------------------------------------------------------------------
     def _item(self, t: Task) -> HandedTask:
@@ -356,10 +377,25 @@ class Handovers:
             ],
             tasks=[self._item(x) for x in tasks if x.id not in offered],
             commands=[c for c in commands if c.id not in offered],
+            aside=self._aside(),
             problems=problems + [f"{what} isn't included: it is already offered to {h.to}" for what, h in already],
             offered=t,
             due=t + parse_duration(self.cfg.accept_within),
         )
+
+    def _aside(self) -> list[HandedAside]:
+        """What won't ring for the next person: every deferral, and every shelved alarm that isn't part of one."""
+        said = {"id", "title", "reason", "by", "case_id", "site"}
+        put_off = [
+            HandedAside(kind="deferred", until=d.due, limits=d.limits, still_ring=d.still_ring, **d.model_dump(include=said))
+            for d in self.svc.shelf.deferrals()
+        ]
+        shelved = [
+            HandedAside(kind="shelved", until=s.until, **s.model_dump(include=said))
+            for s in self.svc.shelf.shelved()
+            if s.deferral_id is None
+        ]
+        return put_off + shelved
 
     async def offer(
         self,
@@ -390,7 +426,9 @@ class Handovers:
             h = self._scoped(by, scope, commands, problems)
             h.person, h.role, h.note = person, role, note or Note()
             if not h.note.summary.strip():
-                h.note.summary = self._summary(h)
+                h.note.summary = drafted(h)
+            first = {*drafted(h).splitlines(), *drafted(self._scoped(by, None, commands, problems)).splitlines()}
+            h.written = any(x.strip() and x not in first for x in (*h.note.summary.splitlines(), h.note.watch, h.note.unusual))
             self._offer(h)
         self.svc.page()
         return h

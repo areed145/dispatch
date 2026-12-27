@@ -11,6 +11,12 @@ versions follow [Semantic Versioning](https://semver.org/).
   case that one is in, with no `window` and also when the alarm is `apart`. It is listed there as `joined: same`, isn't counted as a
   knock-on on the page, and doesn't get a case again when a person declines the first. `same_as` on the trigger says where the event
   has it, by default `data.same_as`.
+- A person can shelve one alarm for a while with a reason, or defer a case's repair until a date with the limits that hold meanwhile
+  (areed145/relay#54, areed145/relay#68). Neither pages nor runs late until then, and both end by themselves: an alarm that is still on
+  opens its case, and a deferred repair escalates. `POST /cases/{id}/shelve`, `/defer` and `/resume`, `/shelved`, `/deferrals`, the MCP
+  tool `list_set_aside`, and `shelving` and `deferral` in the config. A handover lists both.
+- `GET /api/measures` and the MCP tool `get_measures` say how well the last days of alarms and cases were handled: the time to accept
+  and to decide, what ended with nobody accepting it, late steps, pages and handovers (#113).
 - A page rule can say `{thing}`: the name Lattice has for what the event is about, so a page to approve a command says which equipment
   (#120). It is the id when Lattice has no name for it or can't be asked. It needs `lattice.url`.
 - A step can ask Helm for a command and wait for it (areed145/relay#225): `command` on a step, with its `action`, `params`, `target`, `reason`,
@@ -45,7 +51,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - The review check on a pull request fails when nothing was reviewed and warns when it was only skimmed, and the drills job runs every drill in Relay's `drill/`
-  (areed145/relay#406).
+  (areed145/relay#406). It prints how
+  the review ended, in the review's own words (areed145/relay#419).
 - An agent or a service can no longer finish a step that a person has (#34). Any person still can, and can hand it off, so that work
   goes on while its holder is away. `work.task.completed` and `work.task.handed_off` then say who had it (`assignee`).
 - What a decision says about the steps it came under is labeled *steps*, in the terminal console, where it said *playbook* (#102).
