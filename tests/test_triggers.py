@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from relay import Envelope, Source
 from dispatch.bus import MemoryBus
 from dispatch.decisions import DecisionMade
 from dispatch.models import CaseState, Priority, Triage
-from dispatch.service import DispatchService
+from dispatch.service import GROUP, DispatchService
 
 SIGINT = Source(service="sigint", site="lake")
 
@@ -646,6 +647,29 @@ async def test_one_that_opens_again_goes_where_the_same_alarm_is_now() -> None:
     assert {a["id"]: a["state"] for a in s.case_detail(trip.id)["alerts"]}["a-low"] != "open"
     await _deliver(s, alert("closed", "a-scada"), alert("closed", "a-low"))
     assert s.case(own.id).state is CaseState.CLOSED and s.case(trip.id).state is CaseState.OPEN
+
+
+async def test_a_more_urgent_second_way_joins_a_case_from_before_grouping() -> None:
+    s = await _svc(**{**GROUPED, "priority": {"field": "data.severity", "map": {"critical": "urgent"}}})
+    await _deliver(s, opened("a-speed", "lt-unit"))
+    [case] = s.cases()
+    old = {k: v for k, v in case.data.items() if k != GROUP}
+    s.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (json.dumps(old), case.id))
+    await _deliver(s, opened("a-trip", "lt-unit", "lt-unit", same_as="a-speed", severity="critical"))
+    assert await _joined(s, case.id) == [("a-speed", "opened"), ("a-trip", "same")]
+    assert s.case(case.id).priority is Priority.URGENT
+
+
+async def test_a_close_finds_the_case_an_alert_went_back_to() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-trip", "lt-unit"), opened("a-low", "lt-w1", "lt-unit"), alert("closed", "a-low"))
+    await _deliver(s, opened("a-scada", "lt-w1"), opened("a-low", "lt-w1", "lt-w1", same_as="a-scada"))
+    await _deliver(s, opened("a-pump", "lt-p1", "lt-w1"), alert("closed", "a-scada"), alert("closed", "a-low"))
+    await _deliver(s, opened("a-x", "lt-w1", "lt-unit"), opened("a-low", "lt-w1", "lt-unit", same_as="a-x"))
+    [trip] = s.cases(entity="lt-unit")
+    assert {a["id"]: a["state"] for a in s.case_detail(trip.id)["alerts"]}["a-low"] == "open"
+    await _deliver(s, *(alert("closed", i) for i in ("a-low", "a-x", "a-trip", "a-pump")))
+    assert s.cases(state=CaseState.OPEN) == []
 
 
 async def test_declining_reaches_a_third_way_that_names_the_second() -> None:

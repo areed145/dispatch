@@ -1672,7 +1672,7 @@ class DispatchService:
         has the same alarm (:meth:`_same_case`), the one it is already grouped in, or the newest one of ``group``'s
         trigger about its root and opened in its window (followed into the case a person merged that one into)."""
         same = self._same_case(group, member) if group else None
-        if found := self.open_case_by_key(key) or same or self._grouped_case(key):
+        if found := self.open_case_by_key(key) or same or self._grouped_case(key, member):
             return found
         if group is None or group.root is None:
             return None
@@ -1712,12 +1712,14 @@ class DispatchService:
                 return found, on["member"]
         return None
 
-    def _grouped_case(self, key: str) -> Case | None:
-        """The open case the alert on ``key`` was grouped into."""
+    def _grouped_case(self, key: str, member: str) -> Case | None:
+        """The open case the alert ``member`` on ``key`` was grouped into. Of several, the one where it is still open, or else
+        the latest: one that opens again can go back to an earlier case."""
         rows = self.db.query(
             "SELECT case_id FROM dispatch_alerts WHERE key = ? AND joined IN ('grouped', 'same') ORDER BY at DESC", (key,)
         )
-        return next((c for r in rows if (c := self.case(r["case_id"])).state is CaseState.OPEN), None)
+        found = [c for r in rows if (c := self.case(r["case_id"])).state is CaseState.OPEN]
+        return next((c for c in found if (c.data.get(ALERTS) or {}).get(member) == "open"), found[0] if found else None)
 
     def _group(self, case: Case, key: str, member: str, priority: Priority, start: dict[str, Any], actor: str) -> None:
         """Count a knock-on alert, or one that is the same alarm as another, against the case it joins: one of its alerts,
@@ -1755,8 +1757,8 @@ class DispatchService:
         if raised and same:
             first = self.db.one("SELECT * FROM dispatch_alerts WHERE case_id = ? AND member = ?", (case.id, group["same"]))
             if first and (first["start"] or first["joined"] == "opened"):
-                asked = loads(first["start"])["priority"] if first["start"] else case.data[GROUP].get("priority")
-                raised = not asked or priority.rank < Priority(asked).rank
+                asked = loads(first["start"])["priority"] if first["start"] else (case.data.get(GROUP) or {}).get("priority")
+                raised = not asked or priority.rank < Priority(asked).rank  # a case from before this was kept rings
         if raised:
             self._set_priority(case, priority, actor)
         if self.paging:
@@ -2355,7 +2357,7 @@ class DispatchService:
         no such case yet, the close is held for ``hold`` and applied when the case opens (relay#108); without ``hold``, none is
         coming. A close of an alert whose case a person already ended belongs there, and isn't kept for the next one (#78)."""
         with self.db.transaction():
-            case = self.open_case_by_key(key) or self._grouped_case(key) or self._merged_root(key)
+            case = self.open_case_by_key(key) or self._grouped_case(key, member) or self._merged_root(key)
             case = case or self._case_of(key, member)
             if case and case.state is not CaseState.OPEN:  # nothing to clear, but it isn't the next one's close
                 alerts = {**case.data[ALERTS], member: "cleared"}
