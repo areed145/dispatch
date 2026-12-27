@@ -11,6 +11,10 @@ sending the same one twice changes nothing.
     on_call: {timezone: America/New_York, rotas: {on-call: [{people: [adam]}]}}
     paging: {escalation: {on-call: [{to: on-call}, {to: on-call, after: 5m}]}, events: [...]}
 
+``namespace`` says which project the site is part of: the namespace in Lattice that has its things. Its triggers and page
+rules hear only what is about a site in the same project, and so do the file's, whose project is ``lattice.namespace``. A
+setup without one is in the node's own project, so two houses in one namespace hear each other (areed145/relay#451).
+
 The node's file comes first and a setup only adds to it: a name (a process, a trigger, a role's rota or escalation, a
 page rule) belongs to the file or to one site, never to two. Roles add up, since one person may be on call at two sites.
 How the node itself runs (its store, tokens, neighbors, and how pages are batched) stays in the file.
@@ -61,6 +65,9 @@ class SetupPaging(Model):
 class Setup(Model):
     """What one site adds, in the config file's own shape."""
 
+    namespace: str | None = Field(
+        None, min_length=1, description="The namespace in Lattice with the site's things; the node's when left out"
+    )
     processes: dict[str, ProcessConfig] = Field(default_factory=dict)
     triggers: list[dict[str, Any]] = Field(default_factory=list)
     roles: dict[str, list[str]] = Field(default_factory=dict)

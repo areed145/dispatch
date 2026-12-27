@@ -72,6 +72,7 @@ from relay.subjects import check_pattern
 from .db import now
 from .models import Loss, Priority
 from .plugins import load
+from .rules import rule_id
 from .settings import parse_duration
 
 if TYPE_CHECKING:
@@ -198,6 +199,13 @@ def lookup(env: Envelope, path: str) -> Any:
     return root
 
 
+def site_about(env: Envelope) -> str | None:
+    """The site an event says it is about when that isn't the one that published it: a hub's Relay says that another went
+    quiet, and a hub's Sigint watches several (areed145/relay#453)."""
+    about = lookup(env, "data.site")
+    return about if isinstance(about, str) and about else None
+
+
 def fits(env: Envelope, when: dict[str, Any]) -> bool:
     """Every ``when`` path equals the event's value (a list: any of them)."""
     for path, want in when.items():
@@ -299,8 +307,7 @@ class RuleTrigger:
         }
         if self.cfg.feedback:
             out["ref"] = lookup(env, self.cfg.feedback)
-        about = lookup(env, "data.site")  # a hub says that another site went quiet, or is running out of room
-        if isinstance(about, str) and about and about != env.source.site:
+        if (about := site_about(env)) and about != env.source.site:
             out["about_site"] = about
         return out
 
@@ -314,12 +321,14 @@ class RuleTrigger:
             own = None
         return own or self.cfg.process
 
-    async def area(self, entities: list[str], svc: DispatchService) -> tuple[str | None, dict[str, Any] | None]:
+    async def area(
+        self, entities: list[str], svc: DispatchService, namespace: str | None = None
+    ) -> tuple[str | None, dict[str, Any] | None]:
         """The role that has the area these are in, if somebody holds it now, and what to keep on the case about it."""
         if self.cfg.areas is None:
             return None, None
         roles = self.cfg.areas.roles
-        found = await svc.lattice.area(entities, list(roles), self.cfg.areas.hierarchy)
+        found = await svc.lattice.area(entities, list(roles), self.cfg.areas.hierarchy, namespace=namespace)
         to = roles[found.place] if found.place else None
         why = svc.unheard_by(to, at=now()) if to else found.why
         if why:
@@ -347,8 +356,12 @@ class RuleTrigger:
         from relay import matches
 
         subject = str(env.subject)
-        # a person turned it off, or the Dispatch at that site opens the case
-        untaken = svc.is_off("trigger", self.name) or svc.sites.works(env.source.site)
+        # a person turned it off, the Dispatch at that site opens the case, or it is about another project
+        untaken = (
+            svc.is_off("trigger", self.name)
+            or svc.sites.works(env.source.site)
+            or not svc.hears(rule_id("trigger", self.name), env)
+        )
         if matches(self.cfg.open, subject):
             if untaken:  # what it opened before still clears below
                 return
@@ -381,9 +394,9 @@ class RuleTrigger:
             priority, impact = self.priority(env), None
             opens = svc.joins(key, group, self.member(env, key)) is None  # only a case about to open is worth asking Lattice for
             if opens and told is None:
-                to, area = await self.area(env.entities, svc)
+                to, area = await self.area(env.entities, svc, svc.project_about(env))
             if opens and self.cfg.impact:
-                impact = await svc.lattice.downstream(env.entities, self.cfg.impact.depth)
+                impact = await svc.lattice.downstream(env.entities, self.cfg.impact.depth, namespace=svc.project_about(env))
                 priority = self.cfg.impact.raised(priority, impact.entities if impact else [])
             await svc.start_case(
                 self.process(env, svc.processes),
