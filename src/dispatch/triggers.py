@@ -65,12 +65,12 @@ from collections.abc import Container
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from relay import Envelope
 from relay.subjects import check_pattern
 
 from .db import now
-from .models import Priority
+from .models import Loss, Priority
 from .plugins import load
 from .settings import parse_duration
 
@@ -171,6 +171,7 @@ class RuleConfig(BaseModel):
     window: str = "4h"
     apart: list[str] = Field(default_factory=list)
     same_as: str = "data.same_as"
+    loss: str = "data.loss"
     areas: AreaRule | None = None
     impact: ImpactRule | None = None
 
@@ -236,6 +237,16 @@ class RuleTrigger:
         except (TypeError, ValueError):
             return None
         return timedelta(seconds=seconds * sf.scale) if seconds > 0 else None
+
+    def loss(self, env: Envelope) -> Loss | None:
+        """What is lost while the alarm stands, or None when the event doesn't say. A wrong one never holds the case back."""
+        if (said := lookup(env, self.cfg.loss)) is None:
+            return None
+        try:
+            return Loss.model_validate(said)
+        except ValidationError:
+            log.warning("%s: %s of %s isn't a value and a unit, so its case goes without", self.name, self.cfg.loss, env.id)
+            return None
 
     def member(self, env: Envelope, key: str) -> str:
         """The one alert this event is about, the same in its open and its close. Without ``member`` or ``feedback``,
@@ -391,6 +402,7 @@ class RuleTrigger:
                 area=area,
                 alarm=lookup(env, self.cfg.record),
                 into=into,
+                loss=self.loss(env),
             )
         elif self.cfg.close and matches(self.cfg.close, subject):
             key = self.key(env, self._open_kind())
