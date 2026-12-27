@@ -28,6 +28,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A case that affects more than the 500 things Lattice lists says so, as `impact_truncated` on the case and in `work.case.opened`
+  (areed145/relay#349). It said 500, as if that were the count.
 - A page about another site, such as one that went quiet or is running out of room, says "At" that site. It said "At" the hub that
   noticed (#59).
 - Accepting a case whose first step waits for a decision gives that step to whoever accepted, also when somebody else had claimed it to

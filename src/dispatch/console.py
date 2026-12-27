@@ -307,7 +307,9 @@ def case_view(c: Row) -> RenderableType:
     if area := c.get("area"):
         about.append(("area", _area(area)))
     if c.get("impact"):
-        about.append(("affects", ", ".join(str(x.get("name") or x.get("id")) for x in c["impact"])))
+        names = [str(x.get("name") or x.get("id")) for x in c["impact"]]
+        cut = c.get("impact_truncated")  # Lattice stopped counting, so there are more than it lists
+        about.append(("affects", (f"{len(names)} or more, such as " if cut else "") + ", ".join(names[:5] if cut else names)))
     out += [Text(""), grid(*about)]
     if c.get("tasks"):
         out += [Text(""), heading("Steps")]

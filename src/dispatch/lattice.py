@@ -45,6 +45,13 @@ class LatticeLink(Model):
         return env(v) or None
 
 
+class Reach(BaseModel):
+    """What a failure reaches, nearest first."""
+
+    entities: list[dict[str, Any]] = []  # each its id, name, kind and depth
+    truncated: bool = False  # Lattice stopped counting, so there are more
+
+
 class Found(BaseModel):
     """The place whose area a thing is in, or why there is none."""
 
@@ -84,11 +91,12 @@ class Lattice:
     def _ns(self) -> str:
         return f"/api/ns/{quote(self.link.namespace)}"
 
-    async def downstream(self, entities: list[str], depth: int = 6) -> list[dict[str, Any]] | None:
-        """``[{id, name, kind, depth}]``, nearest first, or None when Lattice isn't configured or doesn't answer."""
+    async def downstream(self, entities: list[str], depth: int = 6) -> Reach | None:
+        """What is downstream of the entities, or None when Lattice isn't configured or doesn't answer."""
         if not entities or not self._asks("impact"):
             return None
         found: dict[str, dict[str, Any]] = {}
+        truncated = False
         try:
             for e in entities:
                 r = await self._client().get(
@@ -98,7 +106,9 @@ class Lattice:
                 if r.status_code == 404:  # an entity Lattice doesn't know affects nothing it knows of
                     continue
                 r.raise_for_status()
-                for x in r.json()["entities"]:
+                said = r.json()
+                truncated = truncated or bool(said.get("truncated"))
+                for x in said["entities"]:
                     row = {"id": x["id"], "name": x.get("name"), "kind": x.get("kind"), "depth": x["depth"]}
                     if x["id"] not in entities and (x["id"] not in found or row["depth"] < found[x["id"]]["depth"]):
                         found[x["id"]] = row
@@ -108,7 +118,7 @@ class Lattice:
             )
             self._leave("impact")
             return None
-        return sorted(found.values(), key=lambda x: x["depth"])
+        return Reach(entities=sorted(found.values(), key=lambda x: x["depth"]), truncated=truncated)
 
     async def name(self, entity: str) -> str | None:
         """What Lattice calls a thing, for a page about it. None when it has no name for it, or can't be asked: whoever is
