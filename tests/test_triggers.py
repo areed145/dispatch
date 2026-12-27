@@ -411,6 +411,16 @@ async def test_an_alert_that_opens_again_loses_what_it_says_now() -> None:
                    opened("a-w1", "lt-w1", "lt-unit", loss=bbl(300)))
     [case] = s.cases()
     assert losing(s, case.id) == (300, "bbl/d")
+    await s.decline(case.id, "jo")
+    [left] = s.cases(state=CaseState.OPEN)
+    assert losing(s, left.id) == (300, "bbl/d")
+
+
+async def test_numbers_too_large_to_be_true_still_leave_the_cases_listed() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-w1", "lt-w1", loss=bbl(9e14)), opened("a-w2", "lt-w2", "lt-w1", loss=bbl(9e14)))
+    [case] = s.cases()
+    assert losing(s, case.id) == (1e15, "bbl/d")
 
 
 async def test_what_is_lost_goes_with_the_alerts_when_a_person_merges_or_declines() -> None:

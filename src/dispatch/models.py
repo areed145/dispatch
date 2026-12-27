@@ -203,12 +203,15 @@ class Task(BaseModel):
         return self.state in (TaskState.READY, TaskState.CLAIMED)
 
 
+MOST_LOST = 1e15  # far more than any site has, and a sum of them is still a number
+
+
 class Loss(BaseModel):
     """What is lost for as long as an alarm stands, in the unit its site chose."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
-    value: float = Field(ge=0, le=1e15)  # far more than any site has, and a sum of them is still a number
+    value: float = Field(ge=0, le=MOST_LOST)
     unit: str = Field(min_length=1)
 
 

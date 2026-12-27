@@ -45,7 +45,7 @@ from .handover import Handovers, HandoverState
 from .helm import Helm
 from .lattice import Lattice, Reach
 from .measures import MOST_DAYS, Measures, measure
-from .models import ActorKind, Aside, Case, CaseState, Loss, Priority, Step, StepDecision, Task, TaskState, Triage
+from .models import MOST_LOST, ActorKind, Aside, Case, CaseState, Loss, Priority, Step, StepDecision, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging
 from .processes import NextSteps, Process, Processes, StepsProcess
@@ -1357,7 +1357,7 @@ class DispatchService:
                     things[about] = loss
         for case_id, things in found.items():
             of = list(things.values())
-            by[case_id].loss = Loss(value=sum(x.value for x in of), unit=of[0].unit)
+            by[case_id].loss = Loss(value=min(sum(x.value for x in of), MOST_LOST), unit=of[0].unit)
 
     def alerts_of(self, case: Case) -> list[dict[str, Any]]:
         """Every alert counted against a case, in the order they joined it: what it says, what it is about, whether it
@@ -2775,7 +2775,7 @@ class DispatchService:
                 s: dict[str, Any] = loads(r["start"])
                 within = s.pop("respond_within_s")
                 s["priority"] = Priority(s["priority"])
-                s["loss"] = Loss.model_validate(s["loss"]) if s.get("loss") else None
+                s["loss"] = Loss.model_validate(loads(r["loss"])) if r["loss"] else None  # as it said last
                 s["group"] = Group.model_validate(s["group"]) if s["group"] else None
                 s["process"] = self._still_here(s["process"], s["group"], case)
                 if not s.get("to"):  # else a person said who hears about that alarm
