@@ -396,6 +396,23 @@ async def test_two_alarms_about_one_thing_lose_it_once() -> None:
     assert losing(s, case.id) == (90, "bbl/d")  # it still stands, seen the other way
 
 
+async def test_one_alarm_seen_twice_counts_once_when_nobody_says_what_it_is_about() -> None:
+    s = await _svc(**GROUPED)
+    first, second = opened("a-1", "x", loss=bbl(90)), opened("a-2", "x", "x", same_as="a-1", loss=bbl(90))
+    first.entities, second.entities = [], []
+    await _deliver(s, first, second)
+    [case] = s.cases()
+    assert len(s.case_detail(case.id)["alerts"]) == 2 and losing(s, case.id) == (90, "bbl/d")
+
+
+async def test_an_alert_that_opens_again_loses_what_it_says_now() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-trip", "lt-unit"), opened("a-w1", "lt-w1", "lt-unit", loss=bbl(90)), alert("closed", "a-w1"),
+                   opened("a-w1", "lt-w1", "lt-unit", loss=bbl(300)))
+    [case] = s.cases()
+    assert losing(s, case.id) == (300, "bbl/d")
+
+
 async def test_what_is_lost_goes_with_the_alerts_when_a_person_merges_or_declines() -> None:
     s = await _svc(**GROUPED)
     await _deliver(s, opened("a-trip", "lt-unit"), opened("a-w1", "lt-w1", "lt-unit", loss=bbl(90)),
@@ -410,7 +427,7 @@ async def test_what_is_lost_goes_with_the_alerts_when_a_person_merges_or_decline
 
 async def test_units_that_differ_are_not_added_and_a_wrong_loss_opens_the_case_all_the_same() -> None:
     s = await _svc(**GROUPED)
-    wrong = [90, {"value": "many", "unit": "bbl/d"}, {"value": -1, "unit": "bbl/d"}, {"value": 1}]
+    wrong = [90, {"value": "many", "unit": "bbl/d"}, {"value": -1, "unit": "bbl/d"}, {"value": 1e308, "unit": "bbl/d"}]
     await _deliver(s, opened("a-trip", "lt-unit", loss=bbl(10)), opened("a-w1", "lt-w1", "lt-unit", loss=bbl(3, "MMscf/d")),
                    *(opened(f"a-x{i}", f"lt-x{i}", "lt-unit", loss=x) for i, x in enumerate(wrong)))
     [trip] = s.cases()

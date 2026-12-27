@@ -208,7 +208,7 @@ class Loss(BaseModel):
 
     model_config = ConfigDict(allow_inf_nan=False)
 
-    value: float = Field(ge=0)
+    value: float = Field(ge=0, le=1e15)  # far more than any site has, and a sum of them is still a number
     unit: str = Field(min_length=1)
 
 

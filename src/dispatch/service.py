@@ -1341,7 +1341,7 @@ class DispatchService:
         for i in range(0, len(ids), 500):
             some = ids[i : i + 500]
             rows = self.db.query(
-                "SELECT case_id, member, entities, loss FROM dispatch_alerts WHERE loss IS NOT NULL "
+                "SELECT case_id, member, entities, start, loss FROM dispatch_alerts WHERE loss IS NOT NULL "
                 f"AND case_id IN ({', '.join('?' * len(some))}) ORDER BY at, member",
                 some,
             )
@@ -1349,7 +1349,8 @@ class DispatchService:
                 if (by[r["case_id"]].data.get(ALERTS) or {}).get(r["member"]) != "open":
                     continue
                 things, loss = found.setdefault(r["case_id"], {}), Loss.model_validate(loads(r["loss"]))
-                about = r["entities"] if loads(r["entities"]) else r["member"]
+                same = (loads(r["start"])["group"] or {}).get("same") if r["start"] else None
+                about = r["entities"] if loads(r["entities"]) else same or r["member"]  # nobody says what it is about
                 if things and next(iter(things.values())).unit != loss.unit:
                     continue
                 if about not in things or loss.value > things[about].value:
@@ -1792,7 +1793,7 @@ class DispatchService:
     ) -> None:
         self.db.execute(
             "INSERT INTO dispatch_alerts (case_id, member, key, title, entities, joined, at, start, alarm, site, loss) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (case_id, member) DO NOTHING",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (case_id, member) DO UPDATE SET loss = excluded.loss",
             (
                 case_id,
                 member,
