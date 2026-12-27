@@ -42,6 +42,7 @@ from .errors import WorkError
 from .handover import Handovers, HandoverState
 from .helm import Helm
 from .lattice import Lattice
+from .measures import MOST_DAYS, Measures, measure
 from .models import ActorKind, Case, CaseState, Priority, Step, StepDecision, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging
@@ -1345,6 +1346,12 @@ class DispatchService:
         found = self.sites.retrospectives(entity=entity, case_id=case_id, process=process)
         copies = [Retrospective.model_validate(r) for r in found]
         return sorted([*own, *copies], key=lambda r: r.at, reverse=True)[:limit] if copies else own
+
+    def measures(self, days: int = 7) -> Measures:
+        """How well the last ``days`` of alarms and cases were handled: the ones worked here, not the copies a hub has."""
+        if not 1 <= days <= MOST_DAYS:
+            raise WorkError(f"days is from 1 to {MOST_DAYS}")
+        return measure(self.db, self.handovers, self.cfg.site, days)
 
     def open_case_by_key(self, key: str) -> Case | None:
         r = self.db.one("SELECT * FROM dispatch_cases WHERE key = ? AND state = ?", (key, CaseState.OPEN.value))

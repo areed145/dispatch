@@ -128,6 +128,12 @@ def build_server(svc: DispatchService) -> Any:
         Lattice id. Writing one is for people."""
         return [r.model_dump(mode="json") for r in svc.find_retrospectives(entity=entity, process=process, limit=limit)]
 
+    @mcp.tool(annotations={"readOnlyHint": True})
+    def get_measures(days: int = 7) -> dict[str, Any]:
+        """How well the last days (up to 90) of alarms and cases were handled: the median and longest time to accept and decide,
+        in seconds, each with how many it is of; what ended with nobody accepting it; late steps; pages and handovers."""
+        return svc.measures(days).model_dump(mode="json")
+
     @mcp.tool
     async def hand_off_task(
         task_id: str, by: str, queue: str | None = None, agent: str | None = None, note: str = ""

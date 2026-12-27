@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `GET /api/measures` and the MCP tool `get_measures` say how well the last days of alarms and cases were handled: the time to accept
+  and to decide, what ended with nobody accepting it, late steps, pages and handovers (#113).
 - A page rule can page the person an event names: `person: data.placed_by`, such as whose hold for work on equipment someone else lifted
   (#100). Its `to` hears when that names nobody here. `GET /api/standing-rules` gives the field as `named`.
 

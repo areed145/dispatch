@@ -148,6 +148,12 @@ class Handover(BaseModel):
     def open(self) -> bool:
         return self.state is HandoverState.OFFERED
 
+    @property
+    def written(self) -> bool:
+        """Whether a person put something in the note, beside the first draft of it."""
+        n = self.note
+        return any(x.strip() for x in (n.watch, n.unusual)) or n.summary.strip() not in ("", drafted(self).strip())
+
     def items(self) -> list[str]:
         """The id of everything in its scope."""
         return [*(c.id for c in self.cases), *(t.id for t in self.tasks), *(c.id for c in self.commands)]
@@ -157,6 +163,20 @@ class Handover(BaseModel):
         n = [(len(self.cases), "case"), (len(self.tasks), "step"), (len(self.commands), "command")]
         parts = [f"{i} {what}{'s' if i > 1 else ''}" for i, what in n if i]
         return " and ".join(x for x in (", ".join(parts[:-1]), *parts[-1:]) if x) or "nothing open"
+
+
+def drafted(h: Handover) -> str:
+    """A first draft of the note, for the person leaving to put right."""
+    by_case: dict[str, list[HandedTask]] = {}
+    for t in h.tasks:
+        by_case.setdefault(t.case_id, []).append(t)
+    lines = [
+        f"{c.title} ({c.priority}): " + ("; ".join(t.title for t in by_case.pop(c.id, [])) or "no step of mine open")
+        for c in h.cases
+    ]
+    lines += [f"{ts[0].case_title}: " + "; ".join(t.title for t in ts) for ts in by_case.values()]
+    lines += [f"Waiting for approval: {c.action}" + (f" ({c.reason})" if c.reason else "") for c in h.commands]
+    return "\n".join(lines) or "Nothing open."
 
 
 # Columns of their own; everything else is in ``body``.
@@ -233,6 +253,10 @@ class Handovers:
         rows = self.db.query(sql + " ORDER BY offered DESC, id DESC LIMIT ?", [*args, limit])
         return _readable(rows)
 
+    def shifts(self, since: datetime) -> list[Handover]:
+        """Every shift's handover offered since then. One that hands off a single step isn't one."""
+        return _readable(self.db.query("SELECT * FROM dispatch_handovers WHERE task_id IS NULL AND offered >= ?", (iso(since),)))
+
     def _offered(self) -> list[Handover]:
         return _readable(self.db.query("SELECT * FROM dispatch_handovers WHERE state = 'offered' ORDER BY offered"))
 
@@ -301,23 +325,9 @@ class Handovers:
             waiting = [t for t in self.svc.work_for(person, copies=False) if t.assignee is None]
             queued = [self._item(t).model_dump(mode="json") | {"queue": t.queue} for t in waiting]
             to = self._next(person)
-        h.note.summary = self._summary(h)
+        h.note.summary = drafted(h)
         out = h.model_dump(mode="json", include={"by", "note", "cases", "tasks", "commands", "problems"})
         return out | {"next": to, "queued": queued}
-
-    @staticmethod
-    def _summary(h: Handover) -> str:
-        """A first draft of the note, for the person leaving to put right."""
-        by_case: dict[str, list[HandedTask]] = {}
-        for t in h.tasks:
-            by_case.setdefault(t.case_id, []).append(t)
-        lines = [
-            f"{c.title} ({c.priority}): " + ("; ".join(t.title for t in by_case.pop(c.id, [])) or "no step of mine open")
-            for c in h.cases
-        ]
-        lines += [f"{ts[0].case_title}: " + "; ".join(t.title for t in ts) for ts in by_case.values()]
-        lines += [f"Waiting for approval: {c.action}" + (f" ({c.reason})" if c.reason else "") for c in h.commands]
-        return "\n".join(lines) or "Nothing open."
 
     # -- offering ----------------------------------------------------------------------------------------------
     def _item(self, t: Task) -> HandedTask:
@@ -390,7 +400,7 @@ class Handovers:
             h = self._scoped(by, scope, commands, problems)
             h.person, h.role, h.note = person, role, note or Note()
             if not h.note.summary.strip():
-                h.note.summary = self._summary(h)
+                h.note.summary = drafted(h)
             self._offer(h)
         self.svc.page()
         return h

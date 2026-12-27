@@ -106,6 +106,7 @@ nav:
       - Handover: explanation/handover.md
       - On call and paging: explanation/paging.md
       - Several sites: explanation/sites.md
+      - Measures: explanation/measures.md
       - Decisions:
           - 1. An alarm's case closes before its decision: explanation/decisions/0001-closes-before-its-decision.md
           - 2. A big case is asked about once it is over: explanation/decisions/0002-big-cases-are-looked-back-on.md
