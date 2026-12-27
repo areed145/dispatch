@@ -1599,10 +1599,14 @@ class DispatchService:
             if key and (existing := self.open_case_by_key(key)):
                 if member is not None:
                     alerts = dict(existing.data.get(ALERTS) or {})
+                    was = self.shelf.aside(existing)
+                    if was and alerts.get(member) == "open":
+                        self.shelf.another(existing, member, alarm)
                     alerts[member] = "open"
                     existing.data[ALERTS] = alerts
                     self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(existing.data), existing.id))
                     self._add_alert(existing.id, member, key, title, entities or [], "repeated", alarm=alarm, source=source)
+                    self._no_longer_quiet(existing, was, title)
                 self.db.execute("UPDATE dispatch_cases SET occurrences = occurrences + 1 WHERE id = ?", (existing.id,))
                 self.outbox.record(
                     "case.repeated",
@@ -1749,6 +1753,7 @@ class DispatchService:
         alerts = dict(case.data.get(ALERTS) or {})
         if alerts.get(member) == "open":
             return  # the same message again
+        was = self.shelf.aside(case)
         alerts[member] = "open"
         case.data[ALERTS] = alerts
         alarm, source = start.get("alarm"), start.get("source")
@@ -1777,7 +1782,15 @@ class DispatchService:
             self.paging.joined(case)
             if raised:
                 self.paging.raised(case, member, priority, start)
+            else:
+                self._no_longer_quiet(case, was, start["title"])
         self._take_held(case, key, member)
+
+    def _no_longer_quiet(self, case: Case, was: Aside | None, title: str) -> None:
+        """An alarm joined a case. When a person had set that aside and this alarm isn't part of it, somebody hears now: the
+        case's page was answered long ago, and its steps may not be due for weeks."""
+        if was and self.paging and self.shelf.aside(case) is None:
+            self.paging.broke(case, was, title)
 
     def _set_priority(self, case: Case, priority: Priority, actor: str) -> None:
         self.db.execute("UPDATE dispatch_cases SET priority = ? WHERE id = ?", (priority.value, case.id))

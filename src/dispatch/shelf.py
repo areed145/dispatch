@@ -381,7 +381,8 @@ class Shelf:
         if alarm in self.svc.cfg.shelving.never:
             raise WorkError(f"{alarm} is never shelved at this site")
         same = [s for s in self._active() if (s["alarm"], s["entity"], s["site"]) == (alarm, entity, site)]
-        old = next((s for s in same if s["deferral_id"] == replaces), None) if replaces or not deferral_id else None
+        mine = [s for s in same if s["deferral_id"] == replaces and (deferral_id or s["case_id"] == (case.id if case else None))]
+        old = mine[0] if mine and (replaces or not deferral_id) else None
         ref = str(old["id"]) if old else f"shelved_{new_id()}"
         case_id = case.id if case else old["case_id"] if old else None
         kept = dumps(
@@ -473,7 +474,9 @@ class Shelf:
                 raise WorkError(f"{s.title} is back already")
             if s.deferral_id:
                 raise WorkError(f"{s.title} is out of service for a deferred repair: resume that instead")
-            self._end([s], "returned", by, now())
+            same = "alarm = ? AND COALESCE(entity, '*') = ? AND COALESCE(site, '*') = ? AND deferral_id IS NULL AND ended IS NULL"
+            what = (s.alarm, "*" if s.entity is None else s.entity, "*" if s.site is None else s.site)
+            self._end(self._shelved(same, what), "returned", by, now())  # from every case it was shelved from
         await self.give_back()
         self.svc.page()
         return self._one(shelved_id)
@@ -554,10 +557,15 @@ class Shelf:
             case, t = self.svc.case(case_id), now()
             if d := self.deferral_of(case.id):
                 self._end_deferral(d, case, "resumed", by, t)
-            shelved = self._shelved("case_id = ? AND deferral_id IS NULL AND ended IS NULL", (case.id,))
+            alarms = {(alarm, entity, site) for alarm, entity, site, _ in self._alarms(case)}
+            shelved = [
+                s
+                for s in self._shelved("deferral_id IS NULL AND ended IS NULL")
+                if s.case_id == case.id or s.case_id and (s.alarm, s.entity, s.site) in alarms
+            ]
             self._end(shelved, "returned", by, t)
             if not d and not shelved:
-                raise WorkError("this case isn't deferred, and nothing was shelved from it")
+                raise WorkError("this case isn't deferred, and nothing was shelved from it. Return the alarm itself instead")
         await self.give_back()
         self.svc.page()
         return self.svc.case_detail(case_id)
@@ -568,11 +576,22 @@ class Shelf:
             self._end_deferral(d, case, "closed", by, now())
 
     def merged(self, case: Case, into: Case) -> None:
-        """A person merged a case into another: what was shelved from it is that one's now."""
+        """A person merged a case into another: what was shelved from it is that one's now, and when that one's repair is put
+        off, its alarms wait for the repair too."""
         self.db.execute(
             "UPDATE dispatch_shelved SET case_id = ? WHERE case_id = ? AND deferral_id IS NULL AND ended IS NULL",
             (into.id, case.id),
         )
+        r = self.db.one("SELECT * FROM dispatch_deferrals WHERE case_id = ? AND ended IS NULL", (into.id,))
+        if r is None:
+            return
+        kept = dumps(list(dict.fromkeys([*loads(r["members"]), *self._open_members(into)])))
+        self.db.execute("UPDATE dispatch_deferrals SET members = ? WHERE id = ?", (kept, r["id"]))
+        have = {(s["alarm"], s["entity"], s["site"]) for s in self._active() if s["deferral_id"] == r["id"]}
+        until = parse_time(r["due"]) or now()
+        for alarm, entity, site, title in self._alarms(into):
+            if alarm not in self.svc.cfg.shelving.never and (alarm, entity, site) not in have:
+                self._put(alarm, entity, site, title, r["by"], until, r["reason"], case=into, deferral_id=r["id"])
 
     def due_in(self, case_id: str) -> datetime | None:
         """When a step that opens in a case now is due, if the case is deferred."""
@@ -595,8 +614,12 @@ class Shelf:
         self._end(self._shelved("deferral_id = ? AND ended IS NULL", (d.id,)), why, by, t, before)
         self._deferral_event("resumed", d.id, case, by)
         self._touch(case.id)
-        if why == "due" and (task := self.svc.open_step(case)):
+        if why != "due":
+            return
+        if task := self.svc.open_step(case):
             self.svc.mark_task(task, case, f"The repair was deferred until now: {d.reason}", by)
+        elif self.svc.paging:  # an agent has the step, or none is open: no late step rings anybody
+            self.svc.paging.fell_due(case, d.id, d.by, d.reason)
 
     # -- alarms that go off meanwhile --------------------------------------------------------------------------
     def keep(self, source: str, member: str, alarm: Any, env: Envelope, into: str | None = None) -> bool:
@@ -637,6 +660,17 @@ class Shelf:
                 (source, member),
             )
         )
+
+    def another(self, case: Case, member: str, alarm: Any) -> None:
+        """An alert that is on in a case came again. When it is another alarm this time, because its trigger doesn't tell them
+        apart, what a person set aside isn't all that is on: it goes without a name from now on, so nothing shelved covers it."""
+        r = self.db.one("SELECT * FROM dispatch_alerts WHERE case_id = ? AND member = ?", (case.id, member))
+        if r and isinstance(alarm, str) and alarm != self._alarm(r, case):
+            self.db.execute(
+                "UPDATE dispatch_alerts SET alarm = NULL, site = ? WHERE case_id = ? AND member = ?",
+                (self._judged_at(r, case), case.id, member),
+            )
+            self.forget(case.id, member)
 
     def forget(self, case_id: str, member: str) -> None:
         """An alert in a case cleared. When it goes off again, that is news to whoever set the case aside."""

@@ -685,3 +685,74 @@ async def test_an_alarm_without_a_name_is_said_to_ring() -> None:
     await svc.shelf.defer(case.id, "adam", due=now() + DAY, reason="Snow")
     [d] = svc.shelf.deferrals()
     assert d.alarms == [] and d.still_ring == [case.title]
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+@pytest.mark.parametrize("how", ["never", "no name", "another alarm", "another alarm, told apart by nothing"])
+async def test_an_alarm_that_is_not_put_off_rings_in_a_deferred_case(claimed: bool, how: str) -> None:
+    trigger = {**KEYED, "key": ["entities"]}
+    if how == "no name":
+        trigger["record"] = "data.nothing"
+    if how == "another alarm":
+        trigger["feedback"] = "data.alert_id"
+    svc = await node(triggers=[trigger], shelving={"never": ["front-door"]} if how == "never" else {})
+    await deliver(svc, went_off("a-1"))
+    svc.page()
+    [case] = svc.cases()
+    if claimed:
+        await svc.claim(svc.work_for("adam")[0].id, "adam")
+    await svc.shelf.defer(case.id, "adam", due=now() + 14 * DAY, reason="The part is on order")
+    heard = len(await pages(svc))
+    if how in ("never", "no name"):
+        await deliver(svc, went_off("a-1", kind="closed"), went_off("a-2"))
+    else:
+        await deliver(svc, went_off("g-1", record="gas-high"))
+    svc.page()
+    assert [p["to"] for p in (await pages(svc))[heard:]] == [["adam"]]
+    assert len(svc.cases()) == 1 and svc.case_detail(case.id)["aside"] is None
+
+
+async def test_a_repair_that_is_due_while_an_agent_has_its_step_tells_whoever_put_it_off() -> None:
+    svc = await node()
+    await deliver(svc, went_off("a-1"))
+    [case] = svc.cases()
+    await svc.handoff(svc.work_for("adam")[0].id, "adam", agent="seer")
+    await svc.shelf.defer(case.id, "sam", due=now() + DAY, reason="Snow")
+    heard = len(await pages(svc))
+    await later(svc, DAY + timedelta(seconds=2))
+    assert [(p["to"], p["title"][:7]) for p in (await pages(svc))[heard:]] == [(["sam"], "Due now")]
+
+
+async def test_two_cases_about_one_alarm_are_shelved_each_for_its_own_time() -> None:
+    svc = await node()
+    hall = went_off("k-1", record="hall", root_entity="ent_F")
+    await deliver(svc, went_off("a-1"), hall, went_off("a-2"))
+    one, two = sorted(svc.cases(), key=lambda c: c.data["alert_id"])
+    await svc.shelf.shelve_case(one.id, "adam", until=now() + 8 * HOUR, reason="Asleep")
+    await svc.shelf.shelve_case(two.id, "adam", until=now() + HOUR, reason="Asleep")
+    assert all(c.aside for c in svc.cases())
+    await later(svc, 2 * HOUR)
+    assert svc.case_detail(one.id)["aside"]
+    await svc.shelf.resume(two.id, "adam")  # an alarm is back for every case, or it isn't
+    assert svc.shelf.shelved() == [] and not any(c.aside for c in svc.cases())
+
+
+async def test_a_case_merged_into_a_deferred_one_waits_with_it() -> None:
+    svc = await node(triggers=[ALARMS])
+    await deliver(svc, went_off("a-1"))
+    [case] = svc.cases()
+    await svc.accept(case.id, "adam")
+    await svc.shelf.defer(case.id, "adam", due=now() + 30 * DAY, reason="The part is on order")
+
+    def hall(ref: str, kind: str = "opened") -> Any:
+        env = went_off(ref, record="hall", kind=kind)
+        env.entities = ["ent_HALL"]
+        return env
+
+    await deliver(svc, hall("b-1"))
+    [other] = [c for c in svc.cases() if c.id != case.id]
+    await svc.merge(other.id, case.id, "adam")
+    assert svc.case_detail(case.id)["aside"]["kind"] == "deferred"
+    assert svc.shelf.deferrals()[0].alarms == ["front-door", "hall"]
+    await deliver(svc, hall("b-1", "closed"), hall("b-2"))
+    assert len(svc.cases(state=CaseState.OPEN)) == 1

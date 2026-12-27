@@ -463,6 +463,44 @@ class Paging:
             (iso(at), case.id),
         )
 
+    def broke(self, case: Case, was: Aside, title: str) -> None:
+        """An alarm that nobody set aside joined a case that was. Whoever has its step hears, else the role it waits for. A page
+        about it that nobody answered yet rings from its first level instead."""
+        ring = f"case_id = ? AND state IN {OPEN_STATES} AND reason != 'event'"
+        task = self.svc.open_step(case)
+        person = task.assignee if task else None
+        queue = task.queue if task and person is None else None
+        if (person or queue or "agent:").startswith("agent:"):
+            person, queue = case.data.get("assignee") or was.by, None
+        if queue and self.db.one(f"SELECT id FROM dispatch_pages WHERE {ring}", (case.id,)):
+            self.db.execute(
+                f"UPDATE dispatch_pages SET state = 'waiting', level = 0, next_at = ? WHERE {ring}", (iso(now()), case.id)
+            )
+            return
+        self._add(
+            f"broke:{was.id}:{case.id}",
+            "event",
+            case=case,
+            task=task if queue else None,
+            queue=queue,
+            person=person,
+            title=title,
+            message=f"It went off in a case that {was.by} set aside until {self._clock(was.until)}: {case.title}",
+            priority=case.priority,
+        )
+
+    def fell_due(self, case: Case, ref: str, by: str, reason: str) -> None:
+        """A repair is due and no step is a person's: whoever put it off hears."""
+        self._add(
+            f"due:{ref}",
+            "event",
+            case=case,
+            person=by,
+            title=f"Due now: {case.title}",
+            message=f"You put its repair off until today: {reason}",
+            priority=case.priority,
+        )
+
     def taken(self, case_id: str, by: str) -> None:
         """A person took the case or its step, so the raised pages that rang a role climb no further. One that hasn't gone
         out yet still does, to them."""
