@@ -66,7 +66,7 @@ in the [conventions](https://areed145.github.io/relay/conventions/).
   own repo. File what you find as an issue with a type and a priority rather than fixing it on the side, and keep no
   other list. Drill-found bugs come before new features. See *Work tracking* in the conventions.
 - **Definition of done.** For a bug, a test or drill check that failed first; `make check` passes; a change to how
-  pieces work together keeps all five drills in `relay/drill/` passing; reference docs cover any changed route, MCP
+  pieces work together keeps every drill in `relay/drill/` passing; reference docs cover any changed route, MCP
   tool, command or config key; `CHANGELOG.md` has a line under Unreleased; `make conventions` shows nothing new; a
   changed link between pieces is in Relay's `docs/ops-os.md`; a settled design choice has a decision record. Never
   skip a test to get green, and never merge without a review from someone who didn't write the change.

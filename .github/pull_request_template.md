@@ -8,7 +8,7 @@ Fixes areed145/relay#
 
 - [ ] For a bug: the test or drill check that failed before this change
 - [ ] `make check`
-- [ ] All five drills in `relay/drill/`, if this changes how pieces work together
+- [ ] Every drill in `relay/drill/`, if this changes how pieces work together
 
 ## Definition of done
 
