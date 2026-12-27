@@ -1,4 +1,5 @@
-"""Commands that wait on someone, asked of Helm, and moved to whoever accepts their handover.
+"""What Dispatch asks of Helm: the commands that wait on someone, moved to whoever accepts their handover, and the commands
+that steps ask for (:mod:`dispatch.commands`).
 
 Helm owns commands. Dispatch asks which ones wait on the person who is leaving, and asks Helm to give them to the person
 who accepted. Helm decides, and keeps who asked for each one: a handover never lets anyone approve their own command.
@@ -85,6 +86,21 @@ class Helm:
         if not self.configured:
             return []
         return list(await self._call("GET", "/commands", params={"state": "pending", "owner": person, "limit": 1000}))
+
+    async def request(self, **asked: Any) -> dict[str, Any]:
+        """Ask for a command, or get the one already asked for with the same ``key``."""
+        return dict(await self._call("POST", "/commands", json=asked | {"requested_by": self.link.name}))
+
+    async def command(self, command_id: str) -> dict[str, Any]:
+        return dict(await self._call("GET", f"/commands/{quote(command_id, safe='')}"))
+
+    async def asked_for(self, key: str) -> dict[str, Any] | None:
+        """The command Dispatch asked for with a key, if Helm heard it."""
+        got = list(await self._call("GET", "/commands", params={"key": key, "limit": 1000}))
+        return next((dict(c) for c in got if c.get("requested_by") == self.link.name), None)
+
+    async def cancel(self, command_id: str) -> dict[str, Any]:
+        return dict(await self._call("POST", f"/commands/{quote(command_id, safe='')}/cancel", json={"by": self.link.name}))
 
     async def reassign(self, command_id: str, *, to: str, owner: str, handover_id: str) -> None:
         """Give a waiting command to ``to``, if it is still ``owner``'s."""

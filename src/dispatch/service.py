@@ -33,6 +33,7 @@ from .changes import (
     started_by,
 )
 from .changes import warnings as change_warnings
+from .commands import Commands
 from .config import Config
 from .consumers import Consumers, Wanted, owner
 from .db import Database, dumps, iso, loads, now, parse_time
@@ -106,6 +107,8 @@ CREATE TABLE IF NOT EXISTS dispatch_tasks (
   escalated INTEGER NOT NULL DEFAULT 0,
   escalate_to TEXT,
   mark      TEXT,
+  command   TEXT,
+  asking    INTEGER NOT NULL DEFAULT 0,
   created   TEXT NOT NULL,
   updated   TEXT NOT NULL
 );
@@ -169,6 +172,8 @@ ADDED_COLUMNS = [
     ("dispatch_cases", "retrospective_owed_by", "TEXT"),
     ("dispatch_cases", "retrospective_because", "TEXT"),
     ("dispatch_tasks", "mark", "TEXT"),
+    ("dispatch_tasks", "command", "TEXT"),
+    ("dispatch_tasks", "asking", "INTEGER NOT NULL DEFAULT 0"),
     ("dispatch_consumers", "lender", "TEXT"),
     ("dispatch_overrides", "origin", "TEXT"),
 ]
@@ -264,6 +269,7 @@ def _task(r: dict[str, Any]) -> Task:
         due=parse_time(r["due"]),
         escalated=bool(r["escalated"]),
         mark=r.get("mark"),
+        command=loads(r["command"]) if r.get("command") else None,
         created=parse_time(r["created"]) or now(),
         updated=parse_time(r["updated"]) or now(),
     )
@@ -284,6 +290,7 @@ class DispatchService:
         self.outbox = Outbox(db, bus, domain="work")
         self.lattice = Lattice(cfg.lattice)
         self.helm = Helm(cfg.helm)
+        self.commands = Commands(self)
         self.handovers = Handovers(self, cfg.handover)
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
@@ -320,6 +327,7 @@ class DispatchService:
         """Connect to Relay in the background, then subscribe the triggers and start the outbox and SLA sweep."""
         self._tasks.append(asyncio.create_task(self.connect(), name="dispatch-connect"))
         self._tasks.append(asyncio.create_task(self._sweeper(), name="dispatch-sla"))
+        self._tasks.append(asyncio.create_task(self.commands.follow(), name="dispatch-commands"))
         self._tasks.append(asyncio.create_task(self._area_watch(), name="dispatch-areas"))
         if self.paging:
             self._catching_up = True
@@ -906,6 +914,7 @@ class DispatchService:
             stranger=lambda person: stranger(cfg, person),
             default_queue=cfg.default_queue,
             paged=set(cfg.paging.escalation) if cfg.paging else None,
+            helm=cfg.helm.url is not None,
         )
 
     def _judged(self, run: Running, name: str, steps: list[Step]) -> tuple[list[str], list[str]]:
@@ -1175,6 +1184,14 @@ class DispatchService:
         wrong += self._lost_areas()
         wrong += self._lost_words()
         wrong += self._lost_steps()
+        if not self.helm.configured:
+            wrong += [
+                f"process {p.name!r} asks Helm for {s.command.action} at step {s.name!r}, and helm.url isn't set"
+                for p in self.processes.all()
+                if isinstance(p, StepsProcess)
+                for s in p.steps
+                if s.command
+            ]
         if self.hub and self.hub.waiting and self._reading.is_set():
             wrong.append(f"the hub gets no answers from here: {self.hub.waiting}")
         wrong += [
@@ -1750,11 +1767,17 @@ class DispatchService:
         opened = (h["data"].get("queue") for h in self.outbox.history(case.id) if h["kind"] == "work.task.created")
         return any(not str(queue).startswith("agent:") for queue in opened)
 
+    def open_named(self, case: Case, step: Step, actor: str) -> Task:
+        """Open a step out of its order: the one for when a command wasn't done."""
+        task = self._open_task(case, step, actor)
+        self._refresh_due(case.id)
+        return task
+
     def _open_task(self, case: Case, step: Step, actor: str) -> Task:
         t = now()
         assignee = step.person or (None if (step.role or step.agent) else case.data.get("assignee")) or None
         given = case.data.get("queue")
-        if self._asks(case, step):  # whoever started the case can have named an agent for every step without a role
+        if step.command or self._asks(case, step):  # whoever started the case can have named an agent for all of them
             assignee = None if str(assignee or "").startswith("agent:") else assignee
             given = None if str(given or "").startswith("agent:") else given
         queue = step.role or (f"agent:{step.agent}" if step.agent else None) or given or self.cfg.default_queue
@@ -1803,7 +1826,7 @@ class DispatchService:
                 iso(t),
             ),
         )
-        self.outbox.record(
+        opened = self.outbox.record(
             "task.created",
             case.id,
             {
@@ -1820,6 +1843,7 @@ class DispatchService:
             correlation=case.correlation,
             actor=actor,
         )
+        self.commands.opened(task, case, step, opened)
         if self.paging:
             self.paging.given(task, case, actor)
             self.paging.waiting(task, case)
@@ -1844,7 +1868,7 @@ class DispatchService:
     def mark_task(self, task: Task, case: Case, text: str, actor: str) -> None:
         """Put something its holder should know on an open task."""
         self.db.execute("UPDATE dispatch_tasks SET mark = ?, updated = ? WHERE id = ?", (text, iso(now()), task.id))
-        self._event("marked", task, case, actor, step=task.step, mark=text)
+        self.event("marked", task, case, actor, step=task.step, mark=text)
 
     def _refresh_due(self, case_id: str) -> None:
         r = self.db.one(
@@ -1854,15 +1878,18 @@ class DispatchService:
 
     # -- decisions -------------------------------------------------------------------------------------------
     def _step_of(self, case: Case, task: Task) -> Step | None:
-        """A task's step as its case has it. None for a plug-in's process, which has its own idea of a step."""
+        return self.step_named(case, task.step)
+
+    def step_named(self, case: Case, name: str) -> Step | None:
+        """A step as its case has it. None for a plug-in's process, which has its own idea of a step."""
         try:
             process = self.process_of(case)
         except LookupError:
             return None
         steps = process.steps if isinstance(process, StepsProcess) else []
-        return next((s for s in steps if s.name == task.step), None)
+        return next((s for s in steps if s.name == name), None)
 
-    def _lacks_decision(self, case: Case) -> bool:
+    def lacks_decision(self, case: Case) -> bool:
         """Whether nobody has said yet what was decided on a case that needs it before it closes."""
         try:
             needs = bool(getattr(self.process_of(case), "requires_decision", False))
@@ -1888,7 +1915,7 @@ class DispatchService:
         except LookupError:
             return False
         last = isinstance(process, StepsProcess) and process.steps[-1].name == step.name
-        return last and self._lacks_decision(case)
+        return last and self.lacks_decision(case)
 
     def _decide(
         self, case: Case, task: Task | None, by: str, made: DecisionMade, alerts: list[dict[str, Any]] | None = None
@@ -1934,7 +1961,7 @@ class DispatchService:
         return self.case_detail(case_id)
 
     def _ready_to_close(self, case: Case) -> None:
-        if self._lacks_decision(case):
+        if self.lacks_decision(case):
             raise WorkError("say what was decided before the case closes")
 
     def _on_it(self, case: Case) -> str | None:
@@ -1952,7 +1979,7 @@ class DispatchService:
 
     def _close(self, case: Case, outcome: str, state: CaseState, actor: str) -> None:
         t = now()
-        owed = self._on_it(case) if state is CaseState.CLOSED and self._lacks_decision(case) else None
+        owed = self._on_it(case) if state is CaseState.CLOSED and self.lacks_decision(case) else None
         rows = self.db.query(
             "UPDATE dispatch_tasks SET state = 'cancelled', updated = ? WHERE case_id = ? AND state IN ('ready', 'claimed') "
             "RETURNING *",
@@ -1975,7 +2002,7 @@ class DispatchService:
             actor=actor,
         )
         for task in sorted(map(_task, rows), key=lambda x: (x.created, x.id)):  # after the case's own event
-            self._event("cancelled", task, case, actor, step=task.step, assignee=task.assignee, queue=task.queue, reason=outcome)
+            self.event("cancelled", task, case, actor, step=task.step, assignee=task.assignee, queue=task.queue, reason=outcome)
         if state is CaseState.CLOSED:
             self._ask_to_look_back(self.case(case.id), actor)
 
@@ -2144,7 +2171,7 @@ class DispatchService:
             raise WorkError(f"task {task_id} is {task.state.value} and its case is {case.state.value}")
         return task, case
 
-    def _event(self, name: str, task: Task, case: Case, actor: str, **data: Any) -> None:
+    def event(self, name: str, task: Task, case: Case, actor: str, **data: Any) -> None:
         self.outbox.record(
             f"task.{name}",
             case.id,
@@ -2154,7 +2181,7 @@ class DispatchService:
             actor=actor,
         )
 
-    def _answered(self, task: Task, by: str) -> None:
+    def answered(self, task: Task, by: str) -> None:
         if self.paging:
             self.paging.answer(task.id, by)
             self.paging.taken(task.case_id, by)
@@ -2164,6 +2191,8 @@ class DispatchService:
         them on its own, or back in a queue. What comes with a whole handover is taken by accepting that."""
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
+            if ActorKind.of(person) is not ActorKind.PERSON and task.command:
+                raise WorkError(f"{task.title!r} waits for Helm, and only a person can do it instead")
             if ActorKind.of(person) is not ActorKind.PERSON and self._undecided(case, task) is not None:
                 raise WorkError(f"only a person decides, and {task.title!r} waits for a decision")
             if self.handovers.claimed(task_id, person):  # it was handed to them: claiming it accepts it
@@ -2180,8 +2209,8 @@ class DispatchService:
                 (person, iso(now()), task_id, person),
             ):
                 raise WorkError(f"someone else has just claimed or finished task {task_id}")
-            self._event("claimed", task, case, person, assignee=person)
-            self._answered(task, person)
+            self.event("claimed", task, case, person, assignee=person)
+            self.answered(task, person)
         return self.task(task_id)
 
     async def release(self, task_id: str, person: str) -> Task:
@@ -2192,9 +2221,9 @@ class DispatchService:
             self.db.execute(
                 "UPDATE dispatch_tasks SET state = 'ready', assignee = NULL, updated = ? WHERE id = ?", (iso(now()), task_id)
             )
-            self._event("released", task, case, person)
+            self.event("released", task, case, person)
             if self.paging and task.assignee is not None:  # one nobody had is still being paged
-                self._answered(task, person)  # a page that it is theirs may not have gone out yet
+                self.answered(task, person)  # a page that it is theirs may not have gone out yet
                 self.paging.waiting(self.task(task_id), case)
         self.page()
         return self.task(task_id)
@@ -2206,8 +2235,8 @@ class DispatchService:
 
     def handed_off(self, task: Task, by: str, **data: Any) -> None:
         """A task went to someone else: say so on its case, and stop paging about it."""
-        self._event("handed_off", task, self.case(task.case_id), by, **data, **self._from_another(task, by))
-        self._answered(task, by)
+        self.event("handed_off", task, self.case(task.case_id), by, **data, **self._from_another(task, by))
+        self.answered(task, by)
 
     async def handoff(
         self,
@@ -2231,6 +2260,8 @@ class DispatchService:
                 self.handovers.offer_step(task, by, person, note)
             else:
                 new_queue = queue or f"agent:{(agent or '').removeprefix('agent:')}"
+                if new_queue.startswith("agent:") and task.command:
+                    raise WorkError(f"{task.title!r} waits for Helm, and only a person can do it instead")
                 if new_queue.startswith("agent:") and self._undecided(case, task) is not None:
                     raise WorkError(f"only a person decides, and {task.title!r} waits for a decision")
                 self.known_queue(new_queue, task.queue, case.data.get("queue"))
@@ -2253,6 +2284,8 @@ class DispatchService:
         result = result or {}
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
+            if task.command and ActorKind.of(by) is not ActorKind.PERSON:
+                raise WorkError(f"{task.title!r} waits for Helm, and only a person can do it instead")
             a_persons = task.assignee is not None and ActorKind.of(task.assignee) is ActorKind.PERSON
             if a_persons and ActorKind.of(by) is not ActorKind.PERSON:
                 raise WorkError(f"task {task_id} is {task.assignee}'s: only a person can finish it for them, and {by} is not one")
@@ -2265,19 +2298,22 @@ class DispatchService:
             elif (asked := self._undecided(case, task)) is not None:
                 choose = f": {', '.join(asked.options)}, or something else and why" if asked.options else ", and why"
                 raise WorkError(f"say what was decided on {task.title!r}{choose}")
-            self.db.execute(
-                "UPDATE dispatch_tasks SET state = 'done', assignee = COALESCE(assignee, ?), result = ?, "
-                "updated = ? WHERE id = ?",
-                (by, dumps(result), iso(now()), task_id),
-            )
-            self._event("completed", task, case, by, step=task.step, result=result, **self._from_another(task, by))
-            self._answered(task, by)
-            out = self.process_of(case).advance(case, task, result)
-            if out.close is not None:
-                self._ready_to_close(case)
-            self._apply(case, out, by)
+            self.finish(task, case, by, result)
         self.page()
         return self.case_detail(case.id)
+
+    def finish(self, task: Task, case: Case, by: str, result: dict[str, Any]) -> None:
+        """Put a task's result on it, and its case where the process says, in the caller's transaction."""
+        self.db.execute(
+            "UPDATE dispatch_tasks SET state = 'done', assignee = COALESCE(assignee, ?), result = ?, updated = ? WHERE id = ?",
+            (by, dumps(result), iso(now()), task.id),
+        )
+        self.event("completed", task, case, by, step=task.step, result=result, **self._from_another(task, by))
+        self.answered(task, by)
+        out = self.process_of(case).advance(case, task, result)
+        if out.close is not None:
+            self._ready_to_close(case)
+        self._apply(case, out, by)
 
     async def message(self, case_id: str, name: str, data: dict[str, Any] | None = None, actor: str = "api") -> dict[str, Any]:
         """Send a message into a running case, such as "cleared" when the alert that started it clears. One that ends a case
@@ -2440,7 +2476,8 @@ class DispatchService:
 
     async def accept(self, case_id: str, by: str) -> dict[str, Any]:
         """Take a case out of triage: it goes live, the clock to respond starts now, and the triage task is done. One that
-        waits for a decision stays open instead, with whoever accepted: they finish it by saying what they decided."""
+        waits for a decision stays open instead, with whoever accepted: they finish it by saying what they decided. So does one
+        that asks Helm for a command, which it does from now."""
         with self.db.transaction():
             case = self._in_triage(case_id, by)
             t = now()
@@ -2454,14 +2491,16 @@ class DispatchService:
                 (case.id,),
             )
             task = _task(rows[0]) if rows else None
-            if task and self._undecided(case, task) is not None:
+            if task and (task.command or self._undecided(case, task) is not None):
+                if task.command:
+                    self.commands.ask(task.id)
                 self._keep(case, by)
                 self.db.execute(
                     "UPDATE dispatch_tasks SET state = 'claimed', assignee = COALESCE(assignee, ?), updated = ? WHERE id = ?",
                     (by, iso(t), task.id),
                 )
-                self._event("claimed", task, case, by, assignee=task.assignee or by)
-                self._answered(task, by)
+                self.event("claimed", task, case, by, assignee=task.assignee or by)
+                self.answered(task, by)
             elif task:  # the triage step is finished by accepting; the process opens what comes next
                 self.db.execute(
                     "UPDATE dispatch_tasks SET state = 'done', assignee = COALESCE(assignee, ?), result = ?, "
@@ -2469,8 +2508,8 @@ class DispatchService:
                     (by, dumps({"triage": "accepted"}), iso(t), task.id),
                 )
                 done = {"step": task.step, "result": {"triage": "accepted"}}
-                self._event("completed", task, case, by, **done, **self._from_another(task, by))
-                self._answered(task, by)
+                self.event("completed", task, case, by, **done, **self._from_another(task, by))
+                self.answered(task, by)
                 out = self.process_of(case).advance(case, task, {"triage": "accepted"})
                 if out.close is None:
                     self._keep(case, by)
@@ -2614,7 +2653,7 @@ class DispatchService:
                 ):
                     continue
                 late = self.task(task.id)
-                self._event(
+                self.event(
                     "escalated",
                     late,
                     case,

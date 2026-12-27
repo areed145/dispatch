@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A step can ask Helm for a command and wait for it (areed145/relay#225): `command` on a step, with its `action`, `params`, `target`, `reason`,
+  `otherwise` and `close`. Helm decides as always. The case moves on once Helm saw the command take effect, and otherwise goes to another step
+  or stays with a person, saying who said no and why. It needs a Helm that takes a `key` with a request.
 - A page rule can page the person an event names: `person: data.placed_by`, such as whose hold for work on equipment someone else lifted
   (#100). Its `to` hears when that names nobody here. `GET /api/standing-rules` gives the field as `named`.
 

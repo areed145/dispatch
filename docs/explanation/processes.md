@@ -45,6 +45,54 @@ A step where a person makes a choice can ask what they [decided](cases.md#decisi
 closing a case that has none; its last step asks for it if no earlier one did, so that step can't be an agent's. It is the site's, like
 `close_on`: a change on a screen keeps it. A case that was open before it was turned on isn't held to it.
 
+## Asking Helm for a command
+
+A step can ask Helm to change something, and wait for what comes of it:
+
+```yaml
+  kitchen-cold:
+    close_on: [cleared]
+    steps:
+      - {name: triage, title: Accept or decline it, role: on-call}
+      - name: heat
+        title: Turn up the heat
+        role: on-call
+        sla: 15m
+        command:
+          action: climate.set_temperature
+          params: {temperature: 68}
+          otherwise: visit
+          close: warm again
+      - {name: visit, title: Drive out, role: on-call}
+```
+
+| Key | What it says |
+|---|---|
+| `action`, `params` | What to do, in Helm's words |
+| `target` | The Lattice id it acts on. Left out: the first thing the case is about |
+| `reason` | What whoever approves it reads. Left out: the step's title and the case's |
+| `otherwise` | The step that opens when it isn't done. Left out: the step stays, for a person to do by hand |
+| `close` | Close the case with this outcome once it is done. Left out: the next step opens |
+
+- **Helm decides.** Dispatch asks as itself (`helm.name`), so Helm's policies, limits and holds apply, and a person approves it
+  wherever they approve any command. Nothing in a process can get around that. A policy that needs no approval runs it at once.
+- **It is asked for once.** The step's id goes along as the command's `key`, so a restart or a lost answer finds the command there is
+  instead of making another.
+- **It is done when Helm saw it take effect,** or when it succeeded and Helm has no way to tell. Dispatch then finishes the step.
+- **When it isn't done, the case says who said no and why.** Rejected, refused, expired, withdrawn, failed, or sent and never seen to
+  work: the step is cancelled and `otherwise` opens with the reason on it. It can name a later step, or go back to one that waits for
+  someone.
+- **A step that ends some other way takes its command back.** The alarm clears, the case is merged, or a person does it by hand: a
+  command that still waits is cancelled. One already sent is Helm's to follow.
+- **Nothing is asked for while the case is in triage.** When it is the first step, accepting the case is what starts it.
+- **It waits in a queue or for a person like any step,** with its time limit and escalation, and only a person can do it instead of
+  Helm. It can't be an agent's, and has no `form` or `decision`.
+- **If the case would close before a person said what was decided,** and it needs that, the step stays for them to say it.
+
+While Helm doesn't answer, the step says so and Dispatch keeps asking. Without `helm.url` the command counts as not done, and
+`/healthz` says which process needs it. Why it works this way is in
+[a decision record](decisions/0003-a-step-asks-helm-once.md).
+
 ## Changing one on a screen
 
 A person who wants another step, or more time for one, shouldn't have to edit the site's setup. `PUT
