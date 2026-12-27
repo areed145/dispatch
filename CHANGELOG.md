@@ -28,6 +28,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Accepting a case whose first step waits for a decision gives that step to whoever accepted, also when somebody else had claimed it to
+  have a look (#121). It stayed with them. Somebody the process or the case names still keeps it.
 - When Dispatch refuses its config, the error names the setting and no longer repeats its value, which can be a token (#122).
 - Dispatch doesn't start when the config file it was given isn't there (areed145/relay#422). It ran on its defaults, without the token the
   file asks for. The image names `/etc/dispatch/dispatch.yaml`: to run it without a file, set `DISPATCH_CONFIG` to nothing.
