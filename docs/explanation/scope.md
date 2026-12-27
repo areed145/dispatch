@@ -32,7 +32,7 @@ A shorter test: *if it would be the same work whatever the equipment, it's Dispa
 |---|---|
 | Deciding something is wrong | Sigint, or the source that raised it |
 | What an asset is and what it connects to | Lattice |
-| Acting on equipment | Helm. A process step can request a command; Helm approves and carries it out. |
+| Acting on equipment | Helm. A [process step](processes.md#asking-helm-for-a-command) can request a command; Helm approves and carries it out. |
 | Thinking through a diagnosis | Seer. An agent step calls Seer and records its answer on the task. |
 | Official records such as SAP notifications | The system of record. A step drafts and raises them through a connector. |
 | Who someone is and what they may touch | The shared sign-in (Microsoft at work, Pocket ID at home) |

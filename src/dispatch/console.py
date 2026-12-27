@@ -258,6 +258,14 @@ def holder(t: Row) -> str:
     return f"{who}, offered to {offer.get('person') or offer.get('role')} by {offer.get('by')}" if offer else who
 
 
+def _command(c: Row) -> str:
+    """What a step asked Helm for, and how far that is."""
+    done = {"new": "not asked for yet", "pending": "waits for approval in Helm", "running": "is running"}
+    given = ", ".join(f"{k} {v}" for k, v in (c.get("params") or {}).items())
+    state = str(c.get("state"))
+    return f"{c.get('action')}{f' ({given})' if given else ''} {done.get(state, f'is {state} in Helm')}"
+
+
 def _area(area: Row) -> str:
     """The place whose role hears of a case, or why its process said who does instead."""
     place = str(area.get("name") or area.get("id") or "none")
@@ -272,6 +280,9 @@ def case_view(c: Row) -> RenderableType:
     if copied := c.get("copied"):
         out.append(copy_of(copied))
     out += [Text(str(t["mark"]), style=WARN) for t in c.get("tasks") or [] if t.get("mark") and t.get("state") != "done"]
+    for t in c.get("tasks") or []:
+        if (asked := t.get("command")) and t.get("state") in ("ready", "claimed"):
+            out.append(Text(_command(asked), style=WARN))
     respond = d.get("respond_within_s")
     facts = (
         ("do", d.get("response")),

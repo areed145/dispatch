@@ -49,7 +49,7 @@ kinds:
     versions:
       1: {type: object, required: [case_id, task_id, step, result]}
   - kind: work.task.cancelled
-    description: A task ended unfinished because its case did; assignee and queue say who had it, and reason is the case's outcome
+    description: A task ended unfinished, because its case did or because its command wasn't done; assignee and queue say who had it, and reason is the case's outcome, or why the command wasn't done
     versions:
       1: {type: object, required: [case_id, task_id, step, assignee, queue, reason], properties: {case_id: {type: string}, task_id: {type: string}, step: {type: string}, assignee: {type: [string, "null"]}, queue: {type: [string, "null"]}, reason: {type: string}}}
   - kind: work.task.escalated
