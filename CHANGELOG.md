@@ -9,11 +9,19 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 - `GET /api/measures` and the MCP tool `get_measures` say how well the last days of alarms and cases were handled: the time to accept
   and to decide, what ended with nobody accepting it, late steps, pages and handovers (#113).
+- A step can ask Helm for a command and wait for it (areed145/relay#225): `command` on a step, with its `action`, `params`, `target`, `reason`,
+  `otherwise` and `close`. Helm decides as always. The case moves on once Helm saw the command take effect, and otherwise goes to another step
+  or stays with a person, saying who said no and why. Update Helm first: one that doesn't know
+  `key` yet is never asked, because asking again could switch something twice.
 - A page rule can page the person an event names: `person: data.placed_by`, such as whose hold for work on equipment someone else lifted
   (#100). Its `to` hears when that names nobody here. `GET /api/standing-rules` gives the field as `named`.
 
 ### Fixed
 
+- Over MCP a caller without a token is an agent, whatever name it gives (#117). One that gave a person's name could accept, decline or merge a
+  case, or make a decision, as that person.
+- What was learned from a big case is asked of whoever had it as it closed (#114). It went to who had an earlier step, or to who was on call
+  when nothing was done yet.
 - The step after an agent's late one goes to whom the alarm's recipient rule names (#74). An agent's step that ran late and moved to
   people counted as their first, so the next one went where the process says. A step that people hand to an agent still counts as theirs.
 - Dispatch no longer loses a request to Helm or Lattice now and then (#106). It lets an idle connection go before the
@@ -30,7 +38,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- The review check on a pull request fails when nothing was reviewed, and the drills job runs every drill in Relay's `drill/`
+- The review check on a pull request fails when nothing was reviewed and warns when it was only skimmed, and the drills job runs every drill in Relay's `drill/`
   (areed145/relay#406).
 - An agent or a service can no longer finish a step that a person has (#34). Any person still can, and can hand it off, so that work
   goes on while its holder is away. `work.task.completed` and `work.task.handed_off` then say who had it (`assignee`).

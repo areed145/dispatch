@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .db import Database, dumps, iso, loads, now
 from .models import Step
-from .processes import StepsProcess
+from .processes import StepsProcess, dead_ends
 from .settings import TOKEN, Model, parse_duration
 from .triggers import RuleTrigger, Trigger
 
@@ -202,6 +202,7 @@ class Here:
     stranger: Callable[[str], str | None]  # why a person's name reaches nobody
     default_queue: str
     paged: set[str] | None  # the queues with an escalation, or None when this node pages nobody
+    helm: bool = True  # whether this node can ask Helm for a command
 
     def held(self, role: str) -> bool:
         return self.signed_in or self.nobody_named or self.known(role)
@@ -231,8 +232,11 @@ def problems(steps: list[Step], site: StepsProcess, starts: list[dict[str, Any]]
     what it counts on."""
     out: list[tuple[str, str]] = []
     known, names = {s.name for s in site.steps}, {s.name for s in steps}
+    out += dead_ends(steps)
     for i, s in enumerate(steps):
         said = s.title or s.name
+        if s.command and not here.helm:
+            out.append((s.name, f"{said!r} asks Helm for a command, and Helm isn't set up on this node"))
         if s.sla is not None and not parse_duration(s.sla):
             out.append((s.name, f"{said!r} has no time at all: give it some, or no time limit"))
         if s.role and not here.held(s.role):
