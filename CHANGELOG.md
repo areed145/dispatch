@@ -18,6 +18,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A step keeps what became of its command, also when the alarm cleared and closed the case first (#124). Dispatch looked at Helm once more
+  and stopped, so the step could say `confirming` for good, whether the command then worked or not.
 - Over MCP a caller without a token is an agent, whatever name it gives (#117). One that gave a person's name could accept, decline or merge a
   case, or make a decision, as that person.
 - What was learned from a big case is asked of whoever had it as it closed (#114). It went to who had an earlier step, or to who was on call

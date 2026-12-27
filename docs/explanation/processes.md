@@ -83,7 +83,7 @@ A step can ask Helm to change something, and wait for what comes of it:
   work: the step is cancelled and `otherwise` opens with the reason on it. It can name a later step, or go back to one that waits for
   someone and never goes to an agent.
 - **A step that ends some other way takes its command back.** The alarm clears, the case is merged, or a person does it by hand: a
-  command that still waits is cancelled. One already sent is Helm's to follow.
+  command that still waits is cancelled. One already sent stays Helm's, and the step keeps what became of it.
 - **Nothing is asked for while the case is in triage.** When it is the first step, accepting the case is what starts it.
 - **It waits in a queue or for a person like any step,** with its time limit and escalation, and only a person can do it instead of
   Helm. It can't be an agent's, and has no `form` or `decision`.

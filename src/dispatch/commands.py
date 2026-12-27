@@ -28,6 +28,7 @@ EVERY_S = 2.0
 # How long a request that got no answer may still reach Helm. After that, one Helm doesn't know was never heard.
 LOST = timedelta(minutes=1)
 WORKED = ("confirmed", "succeeded")
+SENT = ("running", "confirming")  # on its way, and Helm doesn't know yet what came of it
 SILENT = "Helm hasn't answered yet, so nothing has been switched as far as Dispatch knows. It keeps asking."
 STALE = "Helm doesn't answer now, so what became of the command isn't known. Dispatch keeps looking."
 BACK = "Helm answers again."
@@ -194,7 +195,7 @@ class Commands:
                 self.svc.mark_task(task, self.svc.case(task.case_id), BACK, self.svc.cfg.helm.name)
             if now_is in WORKED:
                 self._worked(task)
-            elif now_is not in ("pending", "running", "confirming"):
+            elif now_is not in ("pending", *SENT):
                 self._refused(task_id, why_not(got, now_is))
         self.svc.page()
 
@@ -246,7 +247,8 @@ class Commands:
             self.svc.paging.given(task, case, by)
 
     async def _withdraw(self, task: Task, c: TaskCommand) -> None:
-        """The step ended some other way: take back a command that still waits for approval. One already sent stays Helm's."""
+        """The step ended some other way: take back a command that still waits for approval. One already sent stays Helm's, and is
+        looked at until Helm knows what came of it, because what it did may be what ended the step."""
         helm = self.svc.helm
         if c.id is None and c.asked is not None and helm.configured:
             if found := await helm.asked_for(task.id):
@@ -255,7 +257,7 @@ class Commands:
                 return
         if c.id is not None and helm.configured:
             try:
-                c.state = stage(await helm.cancel(c.id))
+                c.state = stage(await (helm.command(c.id) if c.state in SENT else helm.cancel(c.id)))
             except HelmRefused as no:  # it may not be waiting any more
                 try:
                     c.state = stage(await helm.command(c.id))
@@ -266,4 +268,5 @@ class Commands:
                 if c.state == "pending":  # someone could still approve it, so this isn't over
                     raise HelmDown(f"it still waits for approval, and Helm won't withdraw it: {no}") from no
         self._keep(task)
-        self._settled(task.id)
+        if c.state not in SENT or not helm.configured:
+            self._settled(task.id)
