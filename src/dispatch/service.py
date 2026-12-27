@@ -1744,6 +1744,12 @@ class DispatchService:
             self._close(case, out.close, CaseState.CLOSED, actor)
         self._refresh_due(case.id)
 
+    def _people_had_one(self, case: Case) -> bool:
+        """Whether a step of a case has gone to people yet, by where each one opened: an agent's can move to people when it
+        is late, and one of theirs can be handed to an agent."""
+        opened = (h["data"].get("queue") for h in self.outbox.history(case.id) if h["kind"] == "work.task.created")
+        return any(not str(queue).startswith("agent:") for queue in opened)
+
     def _open_task(self, case: Case, step: Step, actor: str) -> Task:
         t = now()
         assignee = step.person or (None if (step.role or step.agent) else case.data.get("assignee")) or None
@@ -1753,9 +1759,8 @@ class DispatchService:
             given = None if str(given or "").startswith("agent:") else given
         queue = step.role or (f"agent:{step.agent}" if step.agent else None) or given or self.cfg.default_queue
         to = case.data.get(TO)
-        people = "SELECT id FROM dispatch_tasks WHERE case_id = ? AND COALESCE(queue, '') NOT LIKE ?"
         # the first step that is not an agent's
-        if to and not str(queue).startswith("agent:") and not self.db.one(people, (case.id, "agent:%")):
+        if to and not str(queue).startswith("agent:") and not self._people_had_one(case):
             if (
                 why := self.unheard_by(to, t) if AREA in case.data else self._unheard_role(self.cfg, to, False, t)
             ):  # someone held it when the alarm arrived

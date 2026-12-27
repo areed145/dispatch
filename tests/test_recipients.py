@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from dispatch.app import create_app
 from dispatch.bus import MemoryBus
 from dispatch.config import Config
-from dispatch.db import Database
+from dispatch.db import Database, now
 from dispatch.errors import WorkError
 from dispatch.models import CaseState
 from dispatch.recipients import RecipientRule
@@ -219,6 +219,32 @@ async def test_an_agents_step_stays_the_agents() -> None:
         [task] = [t for t in svc.case_detail(case.id)["tasks"] if t["state"] in ("ready", "claimed")]
         await svc.complete(task["id"], who)
     assert [t["queue"] for t in svc.case_detail(case.id)["tasks"]] == ["agent:seer", "owner", "ops"]
+
+
+async def test_an_agents_late_step_doesnt_count_as_the_first_that_people_do() -> None:
+    """It moves to people when it runs late, and the step after it then ignored the rule (#74)."""
+    late = {"name": "brief", "agent": "seer", "sla": "5m", "escalate_to": "ops"}
+    steps = [late, {"name": "triage", "role": "on-call"}, {"name": "respond", "role": "ops"}]
+    svc = await node(processes={"alarm": {"steps": steps}}, triggers=[ALARMS | {"triage": False}])
+    await svc.set_recipient("front-door", rule(), "adam")
+    await deliver(svc, went_off("a-1"))
+    assert len(svc.sweep(now() + timedelta(minutes=6))) == 1
+    [case] = svc.cases()
+    for who in ("adam", "sam"):
+        [task] = [t for t in svc.case_detail(case.id)["tasks"] if t["state"] in ("ready", "claimed")]
+        await svc.complete(task["id"], who)
+    assert [t["queue"] for t in svc.case_detail(case.id)["tasks"]] == ["ops", "owner", "ops"]
+
+
+async def test_a_step_people_gave_to_an_agent_still_counts_as_theirs() -> None:
+    steps = [{"name": "triage", "role": "on-call"}, {"name": "respond", "role": "ops"}]
+    svc = await node(processes={"alarm": {"steps": steps}}, triggers=[ALARMS | {"triage": False}])
+    await svc.set_recipient("front-door", rule(), "adam")
+    await deliver(svc, went_off("a-1"))
+    [task] = svc.work_for("sam")
+    await svc.handoff(task.id, "sam", agent="seer")
+    await svc.complete(task.id, "agent:seer")
+    assert [t["queue"] for t in svc.case_detail(task.case_id)["tasks"]] == ["agent:seer", "ops"]
 
 
 OWNER: dict[str, Any] = {"roles": {"sam": ["owner"]}, "paging": {}, "processes": {}, "triggers": []}
