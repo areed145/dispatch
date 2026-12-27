@@ -79,6 +79,34 @@ class StepDecision(BaseModel):
         return v
 
 
+class StepCommand(BaseModel):
+    """A command the step asks Helm for. Helm decides whether it may run, and who has to approve it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: str = Field(min_length=1, max_length=200, description="What to do, as Helm calls it")
+    target: str | None = Field(None, description="The Lattice id it acts on; the first thing the case is about when left out")
+    params: dict[str, Any] = Field(default_factory=dict)
+    reason: str = Field("", max_length=500, description="What whoever approves it reads; the step and the case when left out")
+    otherwise: str | None = Field(None, description="The step that opens when it isn't done; without one a person has this step")
+    close: str | None = Field(None, description="Close the case with this outcome once it is done")
+
+
+class TaskCommand(StepCommand):
+    """The command of a step that opened, and what became of it."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    why: str = Field("", description="The reason given to Helm")
+    id: str | None = Field(None, description="Helm's id for it, once Helm has it")
+    state: str = Field(
+        "new", description="`new` before Helm answers, then Helm's own state, `confirming`, `confirmed` or `unconfirmed`"
+    )
+    said: str | None = Field(None, description="Why it wasn't done")
+    asked: datetime | None = None
+    cause: str | None = None  # the event that opened the step
+
+
 class Step(BaseModel):
     """One step of a process: who it goes to, how long they have, and the form they fill in.
 
@@ -97,11 +125,17 @@ class Step(BaseModel):
     escalate_to: str | None = None
     form: dict[str, Any] | None = None
     decision: StepDecision | None = None
+    command: StepCommand | None = None
 
     @model_validator(mode="after")
     def _decides(self) -> Step:
         if self.decision is not None and self.agent:
             raise ValueError(f"step {self.name!r} asks for a decision, and that is a person's to make, not an agent's")
+        if self.command is not None:
+            if self.agent or str(self.escalate_to or "").startswith("agent:"):
+                raise ValueError(f"step {self.name!r} asks Helm for a command, so it can't be an agent's")
+            if self.form is not None or self.decision is not None:
+                raise ValueError(f"step {self.name!r} asks Helm for a command, so nobody fills in a form or decides on it")
         return self
 
     @field_validator("sla")
@@ -145,6 +179,7 @@ class Task(BaseModel):
     mark: str | None = None  # something its holder should know, such as a command that wasn't approved in time
     offer: Offer | None = None  # who it is offered to, while they haven't answered
     decision: StepDecision | None = None  # set while the task can't be done without a decision
+    command: TaskCommand | None = None
     copied: Copied | None = None
     created: datetime
     updated: datetime

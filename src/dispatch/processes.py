@@ -53,6 +53,25 @@ class ProcessConfig(BaseModel):
         return dict(self.model_extra or {})
 
 
+def _waits_for_someone(s: Step) -> bool:
+    return not (s.agent or s.command or str(s.escalate_to or "").startswith("agent:"))
+
+
+def dead_ends(steps: Sequence[Step]) -> list[tuple[str, str]]:
+    """What is wrong with where steps go when their command isn't done, each with the step's name. One can go back only to a
+    step that waits for someone, or a refused command would be asked for again and again with nobody looking."""
+    names, out = [s.name for s in steps], []
+    for i, s in enumerate(steps):
+        if s.command is None or (to := s.command.otherwise) is None:
+            continue
+        if to not in names:
+            out.append((s.name, f"step {s.name!r} goes to {to!r} when its command isn't done, and there is no such step"))
+        elif (at := names.index(to)) == i or (at < i and not _waits_for_someone(steps[at])):
+            why = "that one can go by without a person"
+            out.append((s.name, f"step {s.name!r} can't go back to {to!r} when its command isn't done: {why}"))
+    return out
+
+
 class StepsProcess:
     """An ordered list of steps.
 
@@ -73,6 +92,8 @@ class StepsProcess:
         names = [s.name for s in self.steps]
         if len(names) != len(set(names)):
             raise ValueError(f"process {name!r} has repeated step names")
+        if wrong := dead_ends(self.steps):
+            raise ValueError(f"process {name!r}: {wrong[0][1]}")
         self.close_on = list(close_on or [])
         self.requires_decision = requires_decision
         if requires_decision and self.steps[-1].agent:

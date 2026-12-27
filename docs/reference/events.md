@@ -25,8 +25,8 @@ is stored once and causation can name it.
 | `work.case.closed`, `work.case.cancelled` | The case ended, with its outcome and, for a trigger's case, `alerts`: each alert's state (`open` or `cleared`) |
 | `work.task.created` | A step opened as a task, with the case's title and priority (so a pager can say what it is) |
 | `work.task.claimed`, `.released`, `.handed_off` | Who has it changed. A hand-off from a handover has its `handover_id` and the note as `summary`. When someone else handed it off, `assignee` says who had it |
-| `work.task.completed` | Finished, with its result. When someone else finished it, `assignee` says who had it |
-| `work.task.cancelled` | Its case ended first, by closing, or by being cancelled, declined or merged. One for each step still open, after the case's own event: the `step`, the `assignee` and `queue` that had it, and the case's outcome as the `reason` |
+| `work.task.completed` | Finished, with its result. For a step that asked Helm for a command, that is the `command_id` and what became of it (`command`), and Dispatch finished it. When someone else finished it, `assignee` says who had it |
+| `work.task.cancelled` | Its case ended first, by closing, or by being cancelled, declined or merged. One for each step still open, after the case's own event: the `step`, the `assignee` and `queue` that had it, and the case's outcome as the `reason`. Also a step whose [command](../explanation/processes.md#asking-helm-for-a-command) wasn't done, when its case goes another way: the `reason` is why |
 | `work.task.escalated` | It ran past its SLA, with the case's `title`, its `step` and `priority`, and the `queue` or `assignee` that has it now |
 | `work.task.marked` | Something its holder should know was put on it (`mark`), such as a command that wasn't approved in time |
 | `work.page.requested` | Someone has to be told. `to` is people, already resolved from the rota, and `title` and `message` are written. Relay's `notify` bridge delivers it |

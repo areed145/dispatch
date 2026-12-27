@@ -149,8 +149,8 @@ for a case only when the command was requested with the case's `correlation`, wh
 |---|---|
 | `handover.accept_within` | How long an offered [handover](../explanation/handover.md) may wait before it is escalated (15m) |
 | `handover.escalate_to` | The role paged then, besides the person who offered it |
-| `helm.url` | Helm's address, so a handover holds the commands waiting on someone. Without it, it holds none |
-| `helm.token` | Dispatch's own token there, normally `${ENV_VAR}` |
+| `helm.url` | Helm's address, so a handover holds the commands waiting on someone and a step can [ask for a command](../explanation/processes.md#asking-helm-for-a-command). Without it, a handover holds none and such a step is left to a person |
+| `helm.token` | Dispatch's own token there, normally `${ENV_VAR}`. It needs to be allowed to request commands, never to approve them |
 | `helm.name` | What Helm calls Dispatch (`service:dispatch`): the name of the caller that token belongs to |
 | `helm.timeout` | Seconds to wait for Helm (2). Keep it below what Conn waits for Dispatch |
 
