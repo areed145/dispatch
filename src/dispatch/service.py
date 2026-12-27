@@ -2194,9 +2194,14 @@ class DispatchService:
         self.page()
         return self.task(task_id)
 
+    @staticmethod
+    def _from_another(task: Task, by: str) -> dict[str, str]:
+        """Who had a task, for the event of someone else finishing or moving it. Nothing when it was theirs or nobody's."""
+        return {"assignee": task.assignee} if task.assignee not in (None, by) else {}
+
     def handed_off(self, task: Task, by: str, **data: Any) -> None:
         """A task went to someone else: say so on its case, and stop paging about it."""
-        self._event("handed_off", task, self.case(task.case_id), by, **data)
+        self._event("handed_off", task, self.case(task.case_id), by, **data, **self._from_another(task, by))
         self._answered(task, by)
 
     async def handoff(
@@ -2238,10 +2243,14 @@ class DispatchService:
         self, task_id: str, by: str, result: dict[str, Any] | None = None, decision: DecisionMade | None = None
     ) -> dict[str, Any]:
         """Finish a task with its form's result, and the ``decision`` when its step asks for one. The process says what opens
-        next, or closes the case."""
+        next, or closes the case. A person can finish a step that someone else has, and the event says whose it was. An agent
+        or a service can't finish a person's."""
         result = result or {}
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
+            a_persons = task.assignee is not None and ActorKind.of(task.assignee) is ActorKind.PERSON
+            if a_persons and ActorKind.of(by) is not ActorKind.PERSON:
+                raise WorkError(f"task {task_id} is {task.assignee}'s: only a person can finish it for them, and {by} is not one")
             if task.form:
                 errors = sorted(e.message for e in Draft202012Validator(task.form).iter_errors(result))
                 if errors:
@@ -2256,7 +2265,7 @@ class DispatchService:
                 "updated = ? WHERE id = ?",
                 (by, dumps(result), iso(now()), task_id),
             )
-            self._event("completed", task, case, by, step=task.step, result=result)
+            self._event("completed", task, case, by, step=task.step, result=result, **self._from_another(task, by))
             self._answered(task, by)
             out = self.process_of(case).advance(case, task, result)
             if out.close is not None:
@@ -2454,7 +2463,8 @@ class DispatchService:
                     "updated = ? WHERE id = ?",
                     (by, dumps({"triage": "accepted"}), iso(t), task.id),
                 )
-                self._event("completed", task, case, by, step=task.step, result={"triage": "accepted"})
+                done = {"step": task.step, "result": {"triage": "accepted"}}
+                self._event("completed", task, case, by, **done, **self._from_another(task, by))
                 self._answered(task, by)
                 out = self.process_of(case).advance(case, task, {"triage": "accepted"})
                 if out.close is None:

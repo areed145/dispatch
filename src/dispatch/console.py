@@ -376,6 +376,8 @@ def happened(h: Row) -> str:
     more = next((d[k] for k in said if d.get(k)), None)
     if h.get("kind") == "work.task.cancelled":  # which step matters more than why: several can end with one case
         more = f"{d.get('step')} ({d.get('reason')})"
+    elif h.get("kind") in ("work.task.completed", "work.task.handed_off") and d.get("assignee"):  # by someone else
+        more = f"{d.get('step') or d.get('to_person') or d.get('to_queue')} ({d['assignee']} had it)"
     return f"{what}: {more}" if more else what
 
 

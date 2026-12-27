@@ -41,11 +41,11 @@ kinds:
     versions:
       1: {type: object, required: [case_id, task_id]}
   - kind: work.task.handed_off
-    description: A task moved to another person, queue or agent
+    description: A task moved to another person, queue or agent; assignee says who had it when someone else moved it
     versions:
       1: {type: object, required: [case_id, task_id]}
   - kind: work.task.completed
-    description: A task was finished with a result
+    description: A task was finished with a result; assignee says who had it when someone else finished it
     versions:
       1: {type: object, required: [case_id, task_id, step, result]}
   - kind: work.task.cancelled

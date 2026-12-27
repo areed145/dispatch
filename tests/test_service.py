@@ -14,6 +14,37 @@ from dispatch.service import DispatchService, WorkError
 from .conftest import ALERTS, config
 
 
+async def test_a_person_can_finish_a_step_someone_else_has_and_the_case_says_whose_it_was(svc: DispatchService) -> None:
+    """Its holder may be away. An agent or a service has no such reason (#34)."""
+    case = await svc.start_case("triage", "Boiler")
+    look = svc.work_for("adam")[0]
+    await svc.claim(look.id, "adam")
+    for by in ("agent:seer", "service:conn"):
+        with pytest.raises(WorkError, match="adam's: only a person"):
+            await svc.complete(look.id, by, {"seen": True})
+    detail = await svc.complete(look.id, "bea", {"seen": True})
+    done = next(h for h in detail["history"] if h["kind"] == "work.task.completed")
+    assert (done["actor"], done["data"]["assignee"]) == ("bea", "adam")
+    assert happened(done) == "task completed: look (adam had it)"
+
+    fix = next(t for t in detail["tasks"] if t["step"] == "fix")
+    await svc.claim(fix["id"], "bea")
+    await svc.handoff(fix["id"], "adam", queue="ops")
+    moved = svc.case_detail(case.id)["history"][-1]
+    assert moved["kind"] == "work.task.handed_off" and moved["data"]["assignee"] == "bea"
+    assert happened(moved) == "task handed_off: ops (bea had it)"
+    await svc.claim(fix["id"], "adam")
+    own = (await svc.complete(fix["id"], "adam", {"note": "replaced"}))["history"]
+    assert "assignee" not in next(h for h in reversed(own) if h["kind"] == "work.task.completed")["data"]
+
+
+async def test_accepting_a_case_says_whose_step_it_finished(svc: DispatchService) -> None:
+    case = await svc.start_case("triage", "Boiler", triage=True)
+    await svc.claim(svc.case_detail(case.id)["tasks"][0]["id"], "adam")
+    done = next(h for h in (await svc.accept(case.id, "bea"))["history"] if h["kind"] == "work.task.completed")
+    assert (done["actor"], done["data"]["assignee"]) == ("bea", "adam")
+
+
 async def test_case_walks_its_steps(svc: DispatchService) -> None:
     case = await svc.start_case("triage", "Boiler", entities=["ent_BOILER"])
     [look] = svc.work_for("adam")
