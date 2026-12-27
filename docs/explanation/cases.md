@@ -30,7 +30,8 @@ Triage is a person's decision. An agent (`agent:<name>`) can suggest accepting o
 it until autonomy is earned per decision type.
 
 Accepting finishes the triage step, unless that step waits for a [decision](#decisions). Then the case is accepted and the step
-stays open with whoever accepted it, who finishes it by saying what they decided.
+stays open with whoever accepted it, who finishes it by saying what they decided. Somebody who had only claimed the step no longer
+has it. Somebody the process or the case itself names keeps it.
 
 ## Decisions
 
