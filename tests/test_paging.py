@@ -410,6 +410,28 @@ async def test_an_alarm_kept_apart_has_its_own_case_and_page() -> None:
     assert [c.title for c in s.cases(state=CaseState.OPEN)] == ["Alarm a-0"]
 
 
+async def test_a_page_about_another_site_names_that_one_and_not_the_hub_that_said_so() -> None:
+    """The lake's hub says that Hewie went quiet: the page's title was right, and then it read "At lake" (#59)."""
+    quiet = {
+        "name": "quiet-sites",
+        "open": "relay.*.site.quiet",
+        "close": "relay.*.site.back",
+        "process": "alarm",
+        "key": ["data.site"],
+        "title": "{data[site]} went quiet",
+    }
+    s = await _svc(triggers=[quiet])
+
+    def say(kind: str) -> Envelope:
+        return Envelope(source=Source(service="relay", site="lake"), kind=f"relay.site.{kind}", data={"site": "hewie"})
+
+    await deliver(s, say("quiet"))
+    await deliver(s, say("back"))
+    first, last = pages(s)[0], pages(s)[-1]
+    assert first["title"] == "hewie went quiet" and first["message"].startswith("At hewie since ")
+    assert last["title"] == "Cleared: hewie went quiet" and last["message"].startswith("At hewie, from ")
+
+
 async def test_an_alarm_that_cleared_before_its_page_went_out_is_a_quiet_note() -> None:
     s = await _svc()
     await deliver(s, alert("closed", "a-1"), alert("opened", "a-1"))  # after a backlog: over before it was heard of

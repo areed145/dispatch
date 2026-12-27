@@ -135,6 +135,11 @@ def _fill(template: str, values: dict[str, Any], fallback: str) -> str:
         return fallback
 
 
+def _site(source: dict[str, Any], case: Case) -> str:
+    """The site a page is about: the one the event names, or else the one that said it."""
+    return str(source.get("about_site") or source.get("site") or case.site)
+
+
 def _own_step(r: dict[str, Any]) -> bool:
     """Whether a page tells one person that a step opened as theirs."""
     return r["reason"] == "new" and r["person"] is not None
@@ -373,7 +378,7 @@ class Paging:
         """A knock-on more urgent than the case it joined rings (relay#340), with a page of its own named for the alarm:
         the root's is answered, or was heard as less urgent. Who it goes to is settled as it goes out (:meth:`_on_it`).
         A case can only be raised a few times, so a flood of knock-ons still rings once."""
-        site = (start.get("source") or {}).get("site") or case.site
+        site = _site(start.get("source") or {}, case)
         message = f"{priority.value.capitalize()} priority. At {site}. It joined an open case: {case.title}."
         self._rings(case, alert, start, priority, message)
 
@@ -892,7 +897,7 @@ class Paging:
         n = self.db.one("SELECT COUNT(*) AS n FROM dispatch_alerts WHERE case_id = ? AND joined = 'grouped'", (case.id,))
         knock_ons = int(n["n"]) if n else 0
         more = f", with {knock_ons} knock-on alarm{'s' if knock_ons > 1 else ''}" if knock_ons else ""
-        site = str(source.get("site") or case.site)
+        site = _site(source, case)
         since = self._clock(parse_time(source.get("time")) or case.opened)
         return {
             "title": case.title,
