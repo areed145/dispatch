@@ -193,6 +193,11 @@ def _covers(s: dict[str, Any], alarm: Any, entities: list[str], site: str | None
     return s["entity"] is None or (s["entity"] in entities if s["entity"] else not entities)
 
 
+def _holds(s: dict[str, Any], case: Case, member: str) -> bool:
+    """Whether an alert was set aside with what is shelved, from its case, or in another one as ``<case>/<alert>``."""
+    return (member if s["case_id"] == case.id else f"{case.id}/{member}") in loads(s["members"])
+
+
 class Shelf:
     """What is shelved and deferred, over the service's own tables."""
 
@@ -309,22 +314,15 @@ class Shelf:
         if case.state is not CaseState.OPEN:
             return None
         put_off = self.db.one("SELECT * FROM dispatch_deferrals WHERE case_id = ? AND ended IS NULL", (case.id,))
-        shelved = [s for s in self._active() if s["deferral_id"] is None]
+        shelved = self._on_shelf(case)
         if not shelved and put_off is None:
             return None
-        fell = self.db.one("SELECT MAX(ended) AS at FROM dispatch_deferrals WHERE case_id = ? AND why = 'due'", (case.id,))
-        shelved = [s for s in shelved if not fell or not fell["at"] or s["said"] > fell["at"]]
         known = set(loads(put_off["members"])) if put_off else set()
-        about = {r["member"]: r for r in self.db.query("SELECT * FROM dispatch_alerts WHERE case_id = ?", (case.id,))}
+        about = self._alerts(case)
 
         def cover(member: str) -> dict[str, Any] | None:
             r = about.get(member)
-            for s in shelved:
-                if s["case_id"] == case.id and member in loads(s["members"]):
-                    return s
-                if r and _covers(s, self._alarm(r, case), loads(r["entities"]), self._judged_at(r, case)):
-                    return s
-            return None
+            return next((s for s in shelved if _holds(s, case, member) or r and self._names(s, r, case)), None)
 
         by: list[dict[str, Any]] = []
         for member, state in (case.data.get("_alerts") or {}).items():
@@ -362,6 +360,52 @@ class Shelf:
             reason=first["reason"],
             case_id=first["case_id"],
         )
+
+    def _alerts(self, case: Case) -> dict[str, dict[str, Any]]:
+        return {r["member"]: r for r in self.db.query("SELECT * FROM dispatch_alerts WHERE case_id = ?", (case.id,))}
+
+    def _names(self, s: dict[str, Any], r: dict[str, Any], case: Case) -> bool:
+        """Whether what is shelved names the alarm that an alert in a case is from."""
+        return _covers(s, self._alarm(r, case), loads(r["entities"]), self._judged_at(r, case))
+
+    def _on_shelf(self, case: Case) -> list[dict[str, Any]]:
+        """What a person shelved that counts for a case: not what a deferral did, and once the case's repair has come due, only
+        what was shelved after that."""
+        shelved = [s for s in self._active() if s["deferral_id"] is None]
+        if not shelved:
+            return []
+        fell = self.db.one("SELECT MAX(ended) AS at FROM dispatch_deferrals WHERE case_id = ? AND why = 'due'", (case.id,))
+        return [s for s in shelved if not fell or not fell["at"] or s["said"] > fell["at"]]
+
+    def seen_again(self, case: Case, member: str, alarm: Any, same: str | None) -> bool:
+        """An alert joined a case. When it is the same alarm as one that is on there and that a person set aside, it is set
+        aside with that one until it clears itself. True when it is, so nobody has to hear of it. It is settled here, once:
+        what is shelved later says nothing about the other ways an alarm is seen. ``same`` is the alert it names."""
+        if alarm in self.svc.cfg.shelving.never or not self._any():
+            return False
+        about, states, opened = self._alerts(case), case.data.get("_alerts") or {}, case.data.get("_group") or {}
+        links = [(m, (loads(r["start"])["group"] or {}).get("same")) for m, r in about.items() if r["start"] and m != member]
+        links += [(member, same)] + ([(opened["member"], opened["same"])] if opened.get("member") not in (None, member) else [])
+        ways = [member]
+        for one in ways:  # it grows meanwhile: one can name another that names a third
+            ways += {b if one == a else a for a, b in links if a and b and one in (a, b)} - set(ways)
+        others = [m for m in ways[1:] if m in about and states.get(m) == "open"]
+        if not others:
+            return False
+        known = False
+        for d in self.db.query("SELECT id, members FROM dispatch_deferrals WHERE case_id = ? AND ended IS NULL", (case.id,)):
+            if any(m in loads(d["members"]) for m in others):
+                known = True
+                self._with("dispatch_deferrals", d, member)
+        for s in self._on_shelf(case):
+            if any(_holds(s, case, m) or self._names(s, about[m], case) for m in others):
+                known = True
+                self._with("dispatch_shelved", s, member if s["case_id"] == case.id else f"{case.id}/{member}")
+        return known
+
+    def _with(self, table: str, r: dict[str, Any], member: str) -> None:
+        kept = dumps(list(dict.fromkeys([*loads(r["members"]), member])))
+        self.db.execute(f"UPDATE {table} SET members = ? WHERE id = ?", (kept, r["id"]))
 
     # -- shelving ----------------------------------------------------------------------------------------------
     @staticmethod
@@ -677,10 +721,30 @@ class Shelf:
         )
         return bool(
             self.db.execute(
-                "UPDATE dispatch_shelved_alerts SET state = 'cleared' WHERE source = ? AND member = ? AND state = 'open'",
+                "UPDATE dispatch_shelved_alerts SET state = 'cleared' WHERE source = ? AND member = ? "
+                "AND state IN ('open', 'declined')",
                 (source, member),
             )
         )
+
+    def declined(self, judged: dict[str, set[str]]) -> None:
+        """A person said that these alerts of each trigger were no problem. One on the shelf that is the same alarm, seen
+        another way, was judged with them, so it doesn't come back. When it goes off again, it is news."""
+        for trigger, members in judged.items():
+            waiting = {
+                r["member"]: self.svc.same_as(trigger, Envelope.model_validate_json(r["message"]))
+                for r in self.db.query(
+                    "SELECT member, message FROM dispatch_shelved_alerts WHERE source = ? AND state = 'open'", (trigger,)
+                )
+            }
+            known = set(members)
+            while more := {m for m, other in waiting.items() if m in known or other in known} - known:
+                known |= more
+            for m in known & set(waiting):
+                self.db.execute(
+                    "UPDATE dispatch_shelved_alerts SET state = 'declined' WHERE source = ? AND member = ? AND state = 'open'",
+                    (trigger, m),
+                )
 
     def another(self, case: Case, member: str, alarm: Any, *, on: bool) -> bool:
         """Whether an alert that came again in a case is another alarm this time, because its trigger doesn't tell them apart.
@@ -698,11 +762,16 @@ class Shelf:
 
     def forget(self, case_id: str, member: str) -> None:
         """An alert in a case cleared. When it goes off again, that is news to whoever set the case aside."""
+        gone = {member, f"{case_id}/{member}"}
         for table in ("dispatch_shelved", "dispatch_deferrals"):
-            for r in self.db.query(f"SELECT id, members FROM {table} WHERE case_id = ? AND ended IS NULL", (case_id,)):
-                if member in (members := loads(r["members"])):
-                    left = dumps([m for m in members if m != member])
-                    self.db.execute(f"UPDATE {table} SET members = ? WHERE id = ?", (left, r["id"]))
+            for r in self.db.query(
+                f"SELECT id, members FROM {table} WHERE ended IS NULL AND (case_id = ? OR members LIKE ?)",
+                (case_id, f"%{case_id}/%"),
+            ):
+                members = loads(r["members"])
+                if left := [m for m in members if m in gone]:
+                    kept = dumps([m for m in members if m not in left])
+                    self.db.execute(f"UPDATE {table} SET members = ? WHERE id = ?", (kept, r["id"]))
 
     async def give_back(self) -> int:
         """Handle every alert that is still on and whose alarm is back, as if it had just come in; how many. One that fails is
@@ -797,11 +866,14 @@ class Shelf:
         return max(t - since, timedelta(0))
 
     # -- telling -----------------------------------------------------------------------------------------------
+    def _any(self) -> bool:
+        """Whether anything is set aside at all."""
+        tables = ("dispatch_shelved", "dispatch_deferrals")
+        return any(self.db.one(f"SELECT id FROM {t} WHERE ended IS NULL LIMIT 1") for t in tables)
+
     def _quiet_now(self) -> dict[str, Aside]:
         """The open cases that are quiet, and why."""
-        if not self.db.one("SELECT id FROM dispatch_shelved WHERE ended IS NULL LIMIT 1") and not self.db.one(
-            "SELECT id FROM dispatch_deferrals WHERE ended IS NULL LIMIT 1"
-        ):
+        if not self._any():
             return {}
         rows = self.db.query("SELECT id FROM dispatch_cases WHERE state = 'open'")
         return {r["id"]: a for r in rows if (a := self.aside(self.svc.case(r["id"])))}
