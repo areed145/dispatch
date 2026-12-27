@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A setup can say that its project isn't real (areed145/relay#455): `exercise: true`. Its cases and pages say so, and its pages make no sound
+  except for the people in `taking_part`. It needs a namespace that nothing real is in. Load Dispatch's kinds at the hub first.
 - A site's setup says which project the site is part of (areed145/relay#451): `namespace`, the Lattice namespace with its things, the
   node's own when left out. A trigger or page rule hears only what is about a site of its own project, so an alarm at one opens no case
   and pages nobody in another. Areas, impact and `{thing}` are asked for in that namespace. A node whose setups name none works as before.

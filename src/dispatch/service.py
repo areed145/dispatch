@@ -47,7 +47,7 @@ from .lattice import Lattice, Reach
 from .measures import MOST_DAYS, Measures, measure
 from .models import MOST_LOST, ActorKind, Aside, Case, CaseState, Loss, Priority, Step, StepDecision, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
-from .paging import NEWS, Level, PageRule, Paging
+from .paging import NEWS, Level, PageRule, Paging, site_of
 from .processes import NextSteps, Process, Processes, StepsProcess
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
 from .retired import CONSUMER as RETIRED_CONSUMER
@@ -526,7 +526,12 @@ class DispatchService:
         self.run, self.cfg, self.processes, self.triggers = run, run.cfg, run.processes, run.triggers
         self._sites = {rule_id(kind, name): site for kind, name, site in self._from_setups(aside=False)}
         # also of a setup that is left out for now: its site's alarms must not become the node's own meanwhile
-        self._namespaces = {str(r["site"]): str(ns) for r in self.setups.rows() if (ns := r["body"].get("namespace"))}
+        rows = self.setups.rows()
+        self._namespaces = {str(r["site"]): str(ns) for r in rows if (ns := r["body"].get("namespace"))}
+        self._exercises: dict[str, set[str]] = {}  # the projects that aren't real, and who is taking part in each
+        for r in rows:
+            if r["body"].get("exercise"):
+                self._exercises.setdefault(self.project(r["site"]), set()).update(r["body"].get("taking_part") or [])
         if self.paging and run.cfg.paging:
             self.paging.use(run.cfg.paging)
 
@@ -535,14 +540,21 @@ class DispatchService:
         """The project a site is part of: the namespace its setup names, else the node's own, as for the config file."""
         return self._namespaces.get(site or "", self.cfg.lattice.namespace)
 
+    def exercise(self, site: str | None) -> set[str] | None:
+        """Who is taking part in the exercise that a site is part of. None when the site is real."""
+        return self._exercises.get(self.project(site))
+
     def project_about(self, env: Envelope) -> str:
-        """The project an event is about: of the site it names, else of the site its case is about, else of its source."""
+        """The project of the site an event is about."""
         if not self._namespaces:  # one project, so there is nothing to look up
             return self.cfg.lattice.namespace
+        return self.project(self.site_about(env))
+
+    def site_about(self, env: Envelope) -> str:
+        """The site an event is about: the one it names, else the one its case is about, else the one that said it."""
         if (site := site_about(env)) is None and (case := self.case_by_correlation(env.correlation)):
-            source = case.data.get("_source") or {}
-            site = source.get("about_site") or source.get("site")
-        return self.project(site or env.source.site)
+            site = site_of(case)
+        return site or env.source.site
 
     def hears(self, rule: str, env: Envelope) -> bool:
         """Whether an event is about the project that a trigger or page rule is for: one project's alarm opens no case and
@@ -1393,9 +1405,11 @@ class DispatchService:
         }
 
     def _add_up(self, cases: list[Case]) -> None:
-        """Say on each case what it is losing now: the sum over the things its open alerts are about (areed145/relay#350).
-        Two alerts about one thing count once, as the larger, since a well can't lose its production twice. Units can't be
-        added, so of several only that of the first alert counts."""
+        """Say on each case whether it is an exercise's, and what it is losing now: the sum over the things its open alerts are
+        about (areed145/relay#350). Two alerts about one thing count once, as the larger, since a well can't lose its production
+        twice. Units can't be added, so of several only that of the first alert counts."""
+        for c in cases:
+            c.exercise = self.exercise(site_of(c)) is not None
         by = {c.id: c for c in cases if c.state is CaseState.OPEN}
         ids, found = list(by), dict[str, dict[str, Loss]]()
         for i in range(0, len(ids), 500):

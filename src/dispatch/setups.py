@@ -15,6 +15,9 @@ sending the same one twice changes nothing.
 rules hear only what is about a site in the same project, and so do the file's, whose project is ``lattice.namespace``. A
 setup without one is in the node's own project, so two houses in one namespace hear each other (areed145/relay#451).
 
+``exercise: true`` says that the project isn't real. Then it needs a namespace of its own, its cases and pages are marked, and
+its pages make no sound for anyone but those in ``taking_part`` (areed145/relay#455).
+
 The node's file comes first and a setup only adds to it: a name (a process, a trigger, a role's rota or escalation, a
 page rule) belongs to the file or to one site, never to two. Roles add up, since one person may be on call at two sites.
 How the node itself runs (its store, tokens, neighbors, and how pages are batched) stays in the file.
@@ -68,6 +71,8 @@ class Setup(Model):
     namespace: str | None = Field(
         None, min_length=1, description="The namespace in Lattice with the site's things; the node's when left out"
     )
+    exercise: bool = Field(False, description="The project isn't real: its pages say so, and make no sound")
+    taking_part: list[str] = Field(default_factory=list, description="Who hears an exercise's pages as they would real ones")
     processes: dict[str, ProcessConfig] = Field(default_factory=dict)
     triggers: list[dict[str, Any]] = Field(default_factory=list)
     roles: dict[str, list[str]] = Field(default_factory=dict)
@@ -132,6 +137,14 @@ class Running:
                     self.set_aside[name] = str(e)
 
 
+def _apart(file: Config, site: str, setup: Setup, real: dict[str | None, str]) -> None:
+    """Refuse an exercise that shares a project with something real: nobody could tell their cases and pages apart."""
+    if setup.namespace in (None, file.lattice.namespace):
+        raise WorkError(f"{site}'s setup is an exercise, so it needs a namespace other than this node's own")
+    if other := real.get(setup.namespace):
+        raise WorkError(f"{site}'s setup is an exercise, and {other} in the same namespace ({setup.namespace}) is not")
+
+
 def merge(file: Config, setups: dict[str, Setup]) -> Config:
     """The file's configuration with each site's setup added, or ``WorkError`` naming who already has a name."""
     owners: dict[tuple[str, str], str] = {}
@@ -158,8 +171,13 @@ def merge(file: Config, setups: dict[str, Setup]) -> Config:
     roles = {p: list(r) for p, r in file.roles.items()}
     rotas = dict(file.on_call.rotas)
     paging = file.paging.model_copy(deep=True) if file.paging else None
+    real = {s.namespace: site for site, s in setups.items() if not s.exercise}
     for site, s in setups.items():
         who = f"{site}'s setup"
+        if s.exercise:
+            _apart(file, site, s, real)
+        elif s.taking_part:
+            raise WorkError(f"{who} says who is taking part, which is for an exercise: say exercise: true")
         for name, process in s.processes.items():
             if name in BUILTIN:
                 raise WorkError(f"process {name!r} is built in: give {site}'s another name")

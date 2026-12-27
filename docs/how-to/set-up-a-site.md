@@ -69,6 +69,18 @@ this node reads all of its cases. Names are still taken once for the whole node.
 Send a site's setup before its events start, and stop the events before you take the setup away. Without a setup, a site is
 in the node's own project, and that project's rules hear it.
 
+### A project that isn't real
+
+`exercise: true` in a setup says that its project is made up, for practice or for testing. It needs a `namespace` that neither the
+node nor a real site's setup has. Then
+
+- its cases have `exercise: true`,
+- every page about it begins with "Exercise:" and says `exercise: true`, so that Relay sends it to nobody it doesn't name,
+- its pages make no sound, except for people in `taking_part: [nora]`, who hear them as they would real ones, and
+- they never share a page with something real, and never make one wait.
+
+A page to several people makes a sound only when all of them are taking part.
+
 ## What it refuses
 
 - **A name that is taken.** A process, a trigger, a role's rota or escalation, and a page rule each belong to the config
