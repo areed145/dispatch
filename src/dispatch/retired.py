@@ -6,7 +6,7 @@ on Relay (``lattice.<site>.entity.retired``, one for the thing and one for each 
 it in the history of each open one.
 
 Nothing is closed for it: the thing may have been retired by mistake, and what is left to do is for whoever has the case to
-say. A case that ends when its alarm does still does that, since Sigint closes the alerts of what it no longer watches.
+say. That includes a case that otherwise ends when its alarm does, since Sigint ends the alerts of what it no longer watches.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ log = logging.getLogger("dispatch.retired")
 
 PATTERN = "lattice.*.entity.*"  # both kinds by one consumer, so that they are heard in the order they were said
 CONSUMER = "dispatch-retired"
+RETIRED = "retired"  # what a note on a case says, and why Sigint says it closed an alert
 
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_retired (
@@ -75,7 +76,7 @@ class RetiredThings:
         if env.kind == "lattice.entity.minted" and data.get("returned"):
             message = "returned"
         elif env.kind == "lattice.entity.retired":
-            message = "retired"
+            message = RETIRED
         else:
             return
         cause = data.get("cause") or {}
@@ -84,12 +85,12 @@ class RetiredThings:
         said = {"entity": entity, "name": data.get("name"), "by": by, "reason": why}
         with caused_by(env.id), self.db.transaction():
             had = self.db.execute("DELETE FROM dispatch_retired WHERE id = ?", (entity,))
-            if message == "retired":
+            if message == RETIRED:
                 self.db.execute(
                     "INSERT INTO dispatch_retired (id, name, kind, by, why, at) VALUES (?, ?, ?, ?, ?, ?)",
                     (entity, data.get("name"), data.get("kind"), by, why, iso(env.time)),
                 )
-            if bool(had) == (message == "retired"):  # said before, or it was never known to be gone
+            if bool(had) == (message == RETIRED):  # said before, or it was never known to be gone
                 return
             for case in self._open_about(entity):
                 self.svc.note_on(case, message, {k: v for k, v in said.items() if v}, actor=by or f"service:{env.source.service}")

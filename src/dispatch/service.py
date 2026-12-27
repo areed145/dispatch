@@ -52,7 +52,7 @@ from .processes import NextSteps, Process, Processes, StepsProcess
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
 from .retired import CONSUMER as RETIRED_CONSUMER
 from .retired import PATTERN as RETIRED_PATTERN
-from .retired import RetiredThings
+from .retired import RETIRED, RetiredThings
 from .retrospectives import (
     FollowUp,
     Retrospective,
@@ -2596,8 +2596,16 @@ class DispatchService:
         self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
         self.shelf.forget(case.id, member)
         # a repair that is put off is still to do when its alarm clears, as that of a sensor that comes and goes
-        over = "open" not in alerts.values() and self.shelf.due_in(case.id) is None
+        waits = self.shelf.due_in(case.id) is not None or self._about_a_retired_thing(case, data)
+        over = "open" not in alerts.values() and not waits
         self._message(case, name, {**data, "member": member}, actor, deliver=over)
+
+    def _about_a_retired_thing(self, case: Case, closing: dict[str, Any]) -> bool:
+        """Whether a case is about something that Lattice no longer has. Then the end of its last alarm doesn't say that anything
+        got better, only that nobody looks any more, and a person closes it (relay#381). The close itself may say so first."""
+        if closing.get("reason") == RETIRED:
+            return True
+        return bool(self.retired.among([*case.entities, *(e for a in self.alerts_of(case) for e in a["entities"])]))
 
     def _merged_root(self, key: str) -> Case | None:
         """The open case that the latest case on ``key`` was merged into, following merges into merged cases."""

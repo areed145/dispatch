@@ -13,6 +13,7 @@ from dispatch.bus import MemoryBus
 from dispatch.console import case_view, happened
 from dispatch.service import DispatchService
 
+from .test_recipients import deliver, went_off
 from .test_shelf import node
 from .test_sites import pair
 
@@ -101,6 +102,31 @@ async def test_a_thing_one_of_its_alarms_is_about_counts() -> None:
     svc._add_alert(case, "a-2", "k", "Porch is cold", ["lt-sensor"], "grouped")
     await said(svc, "retired", **BY_ADAM)
     assert [x["id"] for x in svc.case_detail(case)["retired"]] == ["lt-sensor"]
+
+
+@pytest.mark.parametrize("hears_lattice", [True, False])
+@pytest.mark.parametrize("reason", ["retired", "cleared"])
+async def test_the_end_of_its_alarm_closes_it_only_while_the_thing_is_there(hears_lattice: bool, reason: str) -> None:
+    svc = await node()
+    for alert, thing in (("a-1", "lt-sensor"), ("a-2", "lt-door")):
+        env = went_off(alert, "front-door")
+        env.entities = [thing]
+        await deliver(svc, env)
+    assert isinstance(svc.bus, MemoryBus)
+    if hears_lattice:
+        await said(svc, "retired", **BY_ADAM)
+    for alert, thing in (("a-1", "lt-sensor"), ("a-2", "lt-door")):
+        why = {"alert_id": alert, "reason": reason if alert == "a-1" else "cleared"}
+        source = Source(service="sigint", site="lake")
+        await deliver(svc, Envelope(source=source, kind="sigint.alert.closed", entities=[thing], data=why))
+    gone, there = (next(c for c in svc.cases() if c.data["alert_id"] == a) for a in ("a-1", "a-2"))
+    assert there.state == "closed"
+    stays = hears_lattice or reason == "retired"  # a site may not hear Lattice, and then Sigint's word has to do
+    assert gone.state == ("open" if stays else "closed")
+    if stays:
+        d = svc.case_detail(gone.id)
+        assert [a["state"] for a in d["alerts"]] == ["cleared"]
+        assert (await svc.update_case(gone.id, "adam", close="taken down"))["outcome"] == "taken down"
 
 
 async def test_a_node_whose_relay_has_nothing_of_lattices_works_and_tries_again(monkeypatch: pytest.MonkeyPatch) -> None:
