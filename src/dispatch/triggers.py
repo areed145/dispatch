@@ -369,7 +369,7 @@ class RuleTrigger:
                 to, area = await self.area(env.entities, svc)
             if opens and self.cfg.impact:
                 impact = await svc.lattice.downstream(env.entities, self.cfg.impact.depth)
-                priority = self.cfg.impact.raised(priority, impact or [])
+                priority = self.cfg.impact.raised(priority, impact.entities if impact else [])
             await svc.start_case(
                 self.process(env, svc.processes),
                 self.title(env),

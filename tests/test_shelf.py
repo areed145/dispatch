@@ -618,9 +618,8 @@ async def test_a_close_that_comes_while_its_alarm_is_given_back_ends_the_case(mo
     await shelve(svc)
     await deliver(svc, went_off("a-1"))
 
-    async def slowly(*_: Any) -> list[Any]:
+    async def slowly(*_: Any) -> None:
         await deliver(svc, went_off("a-1", kind="closed"))
-        return []
 
     monkeypatch.setattr(svc.lattice, "downstream", slowly)
     await later(svc, 2 * HOUR)

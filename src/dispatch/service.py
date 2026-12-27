@@ -43,7 +43,7 @@ from .decisions import Decision, DecisionMade, DecisionStore, followed, known_ev
 from .errors import WorkError
 from .handover import Handovers, HandoverState
 from .helm import Helm
-from .lattice import Lattice
+from .lattice import Lattice, Reach
 from .measures import MOST_DAYS, Measures, measure
 from .models import ActorKind, Aside, Case, CaseState, Priority, Step, StepDecision, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
@@ -160,6 +160,7 @@ MERGED_INTO = "_merged_into"
 GROUP = "_group"
 # What Lattice said is downstream of the case's entities when it opened: [{id, name, kind, depth}], nearest first.
 IMPACT = "_impact"
+IMPACT_TRUNCATED = "_impact_truncated"  # it affects more than Lattice counts
 # The alarm's time to respond, when its trigger takes it: within_s, the time it is due by, and the steps it times.
 RESPOND = "_respond"
 # The role a recipient rule or an area sends the first step to, whoever the process names.
@@ -1322,6 +1323,7 @@ class DispatchService:
             "facts": [f.model_dump(mode="json") for f in self._facts(c)] if c.state is not CaseState.OPEN else [],
             "alerts": self.alerts_of(c),
             "impact": c.data.get(IMPACT) or [],
+            "impact_truncated": bool(c.data.get(IMPACT_TRUNCATED)),
             "area": c.data.get(AREA),
             "pages": self.paging.of(c) if self.paging else [],
             "history": self.outbox.history(c.id),
@@ -1586,7 +1588,7 @@ class DispatchService:
         respond_within: timedelta | None = None,
         respond_steps: list[str] | None = None,
         group: Group | None = None,
-        impact: list[dict[str, Any]] | None = None,
+        impact: Reach | None = None,
         to: str | None = None,
         area: dict[str, Any] | None = None,
         alarm: str | None = None,
@@ -1686,8 +1688,10 @@ class DispatchService:
                 }
                 if group.same:  # who asked, so that the alert it names can find it if it opens again (_named_by)
                     case.data[GROUP] |= {"same": group.same, "member": member}
-            if impact:
-                case.data[IMPACT] = impact
+            if impact and impact.entities:
+                case.data[IMPACT] = impact.entities
+                if impact.truncated:
+                    case.data[IMPACT_TRUNCATED] = True
             if respond_within is not None:
                 case.data[RESPOND] = {
                     "within_s": round(respond_within.total_seconds(), 3),
@@ -1725,8 +1729,10 @@ class DispatchService:
             opened: dict[str, Any] = {"case_id": case.id, "process": case.process, "title": title, "priority": priority.value}
             if case.triage:
                 opened["triage"] = case.triage.value
-            if impact:
-                opened["impact"] = impact
+            if impact and impact.entities:
+                opened["impact"] = impact.entities
+                if impact.truncated:
+                    opened["impact_truncated"] = True
             if member is not None:
                 self._add_alert(case.id, member, key, title, case.entities, "opened", alarm=alarm, source=source)
             self.outbox.record("case.opened", case.id, opened, entities=case.entities, correlation=case.correlation, actor=actor)

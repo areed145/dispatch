@@ -3,7 +3,7 @@ kinds:
   - kind: work.case.opened
     description: A case was started
     versions:
-      1: {type: object, required: [case_id, process, title, priority], properties: {case_id: {type: string}, process: {type: string}, title: {type: string}, priority: {enum: [low, normal, high, urgent]}, impact: {type: array, description: "What Lattice says is downstream of the case's entities, nearest first", items: {type: object, required: [id], properties: {id: {type: string}, name: {type: [string, "null"]}, kind: {type: [string, "null"]}, depth: {type: integer}}}}}}
+      1: {type: object, required: [case_id, process, title, priority], properties: {case_id: {type: string}, process: {type: string}, title: {type: string}, priority: {enum: [low, normal, high, urgent]}, impact: {type: array, description: "What Lattice says is downstream of the case's entities, nearest first", items: {type: object, required: [id], properties: {id: {type: string}, name: {type: [string, "null"]}, kind: {type: [string, "null"]}, depth: {type: integer}}}}, impact_truncated: {type: boolean, description: "Whether it affects more than impact lists: Lattice stops at 500 for each entity"}}}
   - kind: work.case.repeated
     description: An event matched an open case and was counted against it instead of opening another
     versions:
