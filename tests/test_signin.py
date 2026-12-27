@@ -202,7 +202,7 @@ def test_a_token_that_proves_nothing_is_refused(client: Client, token: str) -> N
 def test_a_provider_that_is_down_or_wrong_lets_nobody_in(
     client: Client, provider: Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("dispatch.signin.RETRY", 0)
+    monkeypatch.setattr("dispatch.id_token.RETRY", 0)
     c = client()
     provider.down = True
     assert c.get("/cases", headers=as_(signed())).status_code == 503
@@ -237,20 +237,20 @@ async def test_a_known_key_never_waits_and_a_withdrawn_one_stops_counting(monkey
     s = SignIn(SignInConfig.model_validate(SIGN_IN), httpx.MockTransport(answer))
     assert (await s.person(signed())).name == "bea"
     provider.down = True
-    monkeypatch.setattr("dispatch.signin.REFETCH", 0)
-    s._next = 0
+    monkeypatch.setattr("dispatch.id_token.REFETCH", 0)
+    s.provider._next = 0
     stuck = asyncio.create_task(s.person(signed(kid="made-up")))
     await asyncio.sleep(0)
     await asyncio.sleep(0)
-    assert s._lock.locked()
+    assert s.provider._lock.locked()
     assert (await asyncio.wait_for(s.person(signed()), 1)).name == "bea"
     slow.set()
     with pytest.raises(HTTPException):
         await stuck
-    s._read = s._next = float("-inf")  # an hour on, still down: the keys it has go on working
+    s.provider._read = s.provider._next = float("-inf")  # an hour on, still down: the keys it has go on working
     assert (await s.person(signed())).name == "bea"
-    provider.down, s._next = False, 0
-    monkeypatch.setattr(s, "_fetch", lambda: asyncio.sleep(0, s._keys.clear()))
+    provider.down, s.provider._next = False, 0
+    monkeypatch.setattr(RSAAlgorithm, "to_jwk", lambda key: "{\"kty\": \"AKP\"}")  # withdrawn
     with pytest.raises(SignInError):
         await s.person(signed())
 

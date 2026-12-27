@@ -13,31 +13,21 @@ With none of the three configured, everything is open and names are taken as giv
 
 from __future__ import annotations
 
-import asyncio
-import hmac
 import logging
-import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any
 
 import httpx
-import jwt
 from fastapi import Depends, HTTPException, Request
 from pydantic import Field, field_validator, model_validator
 
+from .id_token import Provider, ProviderDown, SignInError, roles_in, same
 from .models import ActorKind
 from .settings import Model, env
 
 log = logging.getLogger("dispatch.signin")
-
-# Signatures made with a private key only: an HMAC "signed" with a public key must never pass.
-ALGORITHMS = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"]
-LEEWAY = 30  # seconds of clock difference allowed between the provider and this host
-REFETCH = 60  # seconds between two looks at the provider's keys for a key id nobody has seen
-RETRY = 5  # seconds to leave a provider alone after it failed to answer
-FRESH = 3600  # seconds after which the keys are read again, so one the provider withdrew stops counting
 
 
 class May(StrEnum):
@@ -121,94 +111,29 @@ ANYONE = Actor(None, None, None, frozenset(May))
 READER = Actor(None, None, None, frozenset())
 
 
-class SignInError(ValueError):
-    """A token that doesn't prove who someone is."""
-
-
 class SignIn:
-    """Checks people's tokens against their provider's published keys, which it fetches once and keeps."""
+    """Who a person's token says they are, and what that lets them do here."""
 
     def __init__(self, cfg: SignInConfig, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.cfg = cfg
         self._transport = transport
-        self._keys: dict[str | None, jwt.PyJWK] = {}
-        self._read = self._next = float("-inf")
-        self._failed = False
-        self._lock = asyncio.Lock()
+        self.provider = Provider(cfg.issuer, cfg.audience, cfg.name_claim, self._get)
 
-    async def _fetch(self) -> None:
-        base = self.cfg.issuer.rstrip("/")
+    async def _get(self, url: str) -> Any:
         async with httpx.AsyncClient(timeout=self.cfg.timeout, transport=self._transport) as http:
-            found = await http.get(f"{base}/.well-known/openid-configuration")
-            found.raise_for_status()
-            doc = found.json()
-            if str(doc.get("issuer", "")).rstrip("/") != base:
-                raise ValueError(f"it calls itself {doc.get('issuer')!r}")
-            got = await http.get(doc["jwks_uri"])
-            got.raise_for_status()
-        keys: dict[str | None, jwt.PyJWK] = {}
-        for raw in got.json()["keys"]:
             try:
-                keys[raw.get("kid")] = jwt.PyJWK(raw)
-            except jwt.PyJWTError:  # a kind of key this library doesn't know; the others still work
-                log.info("skipped the sign-in key %s", raw.get("kid"))
-        self._keys = keys
-
-    async def _key(self, kid: str | None) -> jwt.PyJWK:
-        def known() -> jwt.PyJWK | None:
-            return self._keys.get(kid)
-
-        # A key already here never waits for a provider that is slow or down.
-        if (key := known()) and (self._lock.locked() or time.monotonic() - self._read < FRESH):
-            return key
-        async with self._lock:
-            now = time.monotonic()
-            if now >= self._next and (known() is None or now - self._read >= FRESH):
-                try:
-                    await self._fetch()
-                    self._read = time.monotonic()
-                    self._next, self._failed = self._read + REFETCH, False
-                except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as e:
-                    self._next, self._failed = time.monotonic() + RETRY, True
-                    log.warning("can't read the sign-in keys of %s: %s", self.cfg.issuer, e)
-        if key := known():
-            return key
-        if self._failed:
-            raise HTTPException(503, f"can't check a sign-in: {self.cfg.issuer} did not give its keys")
-        raise SignInError("it is signed with a key the provider doesn't have")
+                return (await http.get(url)).raise_for_status().json()
+            except (httpx.HTTPError, httpx.InvalidURL) as e:
+                raise ConnectionError(str(e)) from e
 
     async def person(self, token: str) -> Actor:
         try:
-            kid = jwt.get_unverified_header(token).get("kid")
-            key = await self._key(kid)
-            claims: dict[str, Any] = jwt.decode(
-                token,
-                key,
-                algorithms=ALGORITHMS,
-                audience=self.cfg.audience,
-                leeway=LEEWAY,
-                options={"require": ["exp", "iat", "iss", "aud", "sub"], "verify_iss": False},
-            )
-        except jwt.PyJWTError as e:
-            raise SignInError(str(e)) from e
-        if str(claims["iss"]).rstrip("/") != self.cfg.issuer.rstrip("/"):
-            raise SignInError("another provider issued it")
-        # A token an app got for itself, not for a person, names no one.
-        name = claims.get(self.cfg.name_claim)
-        if not isinstance(name, str) or not name.strip():
-            raise SignInError(f"it has no {self.cfg.name_claim}, so it isn't a person's")
-        if ActorKind.of(name) is not ActorKind.PERSON:
-            raise SignInError(f"{name!r} is not a name a person can have here")
-        groups = claims.get(self.cfg.roles_claim) or []
-        if not isinstance(groups, list):
-            groups = [groups]
-        roles = sorted({r for g in groups for r in self.cfg.roles.get(str(g), [str(g)])})
+            name, claims = await self.provider.person(token)
+        except ProviderDown as e:
+            raise HTTPException(503, f"can't check a sign-in: {e}") from e
+        roles = roles_in(claims, self.cfg.roles_claim, self.cfg.roles)
         may = [May.WORK, May.SETUP] if set(roles) & set(self.cfg.setup) else [May.WORK]
-        return Actor(name.strip(), ActorKind.PERSON, roles, frozenset(may))
-
-
-def _same(a: str, b: str) -> bool:
-    return hmac.compare_digest(a.encode(), b.encode())
+        return Actor(name, ActorKind.PERSON, roles, frozenset(may))
 
 
 class Door:
@@ -234,7 +159,7 @@ class Door:
     def caller(self, got: str) -> Actor | None:
         """The caller whose own token this is."""
         for c in self.callers:
-            if c.token and _same(got, c.token):
+            if c.token and same(got, c.token):
                 return c.actor(self.roles(c.name))
         return None
 
@@ -246,7 +171,7 @@ class Door:
         got = authorization.removeprefix("Bearer ").strip()
         if got and (known := self.caller(got)):
             return known
-        if got and self.token and _same(got, self.token):
+        if got and self.token and same(got, self.token):
             return READER if self.sign_in else ANYONE
         if got and self.sign_in:
             try:
