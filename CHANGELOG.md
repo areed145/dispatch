@@ -12,6 +12,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Dispatch no longer loses a request to Helm or Lattice now and then (#106). It lets an idle connection go before the
+  other piece does, so a request can't go out just as that one hangs up.
 - Accepting a case no longer gets around the decision it needs (#90). A triage step that waits for one stays open with whoever
   accepted, where it was finished, and closed a case with only that step. Such a step doesn't reach an agent either: one can't
   claim it, a case started for an agent puts it in the default queue, and `escalate_to` doesn't move it to one.

@@ -11,12 +11,17 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, TypeVar
 
+import httpx
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _DURATION = re.compile(r"^(\d+)([smhdw])$")
 _UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
 TOKEN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+# What a client of another piece keeps open. An idle connection goes before the 5 seconds a piece keeps its end (uvicorn's
+# default), or a request can go out as the piece hangs up, and is lost.
+KEPT = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=2.0)
 
 
 def parse_duration(text: str | int | float) -> timedelta:

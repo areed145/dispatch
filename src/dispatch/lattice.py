@@ -17,7 +17,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import BaseModel, field_validator
 
-from .settings import Model, env
+from .settings import KEPT, Model, env
 
 log = logging.getLogger("dispatch.lattice")
 
@@ -68,6 +68,7 @@ class Lattice:
                 headers=headers,
                 timeout=self.link.timeout,
                 transport=self._transport,
+                limits=KEPT,
             )
         return self._http
 
