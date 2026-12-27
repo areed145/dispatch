@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS dispatch_alerts (
   at       TEXT NOT NULL,
   start    TEXT,
   alarm    TEXT,
+  site     TEXT,
   PRIMARY KEY (case_id, member)
 );
 CREATE INDEX IF NOT EXISTS dispatch_alerts_key ON dispatch_alerts (key);
@@ -172,6 +173,7 @@ ADDED_COLUMNS = [
     ("dispatch_cases", "retrospective_because", "TEXT"),
     ("dispatch_tasks", "mark", "TEXT"),
     ("dispatch_alerts", "alarm", "TEXT"),
+    ("dispatch_alerts", "site", "TEXT"),
     ("dispatch_consumers", "lender", "TEXT"),
     ("dispatch_overrides", "origin", "TEXT"),
 ]
@@ -1600,7 +1602,7 @@ class DispatchService:
                     alerts[member] = "open"
                     existing.data[ALERTS] = alerts
                     self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(existing.data), existing.id))
-                    self._add_alert(existing.id, member, key, title, entities or [], "repeated", alarm=alarm)
+                    self._add_alert(existing.id, member, key, title, entities or [], "repeated", alarm=alarm, source=source)
                 self.db.execute("UPDATE dispatch_cases SET occurrences = occurrences + 1 WHERE id = ?", (existing.id,))
                 self.outbox.record(
                     "case.repeated",
@@ -1675,7 +1677,7 @@ class DispatchService:
             if impact:
                 opened["impact"] = impact
             if member is not None:
-                self._add_alert(case.id, member, key, title, case.entities, "opened", alarm=alarm)
+                self._add_alert(case.id, member, key, title, case.entities, "opened", alarm=alarm, source=source)
             self.outbox.record("case.opened", case.id, opened, entities=case.entities, correlation=case.correlation, actor=actor)
             self._apply(case, proc.start(case), actor)
             if key and member is not None:
@@ -1693,10 +1695,11 @@ class DispatchService:
         joined: str,
         start: dict[str, Any] | None = None,
         alarm: str | None = None,
+        source: dict[str, Any] | None = None,
     ) -> None:
         self.db.execute(
-            "INSERT INTO dispatch_alerts (case_id, member, key, title, entities, joined, at, start, alarm) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (case_id, member) DO NOTHING",
+            "INSERT INTO dispatch_alerts (case_id, member, key, title, entities, joined, at, start, alarm, site) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (case_id, member) DO NOTHING",
             (
                 case_id,
                 member,
@@ -1707,12 +1710,12 @@ class DispatchService:
                 now().isoformat(timespec="microseconds"),  # a flood's alerts join within a millisecond, in order
                 dumps(start) if start else None,
                 alarm if isinstance(alarm, str) else None,
+                (source or {}).get("site"),
             ),
         )
 
     def _if_open(self, case_id: str | None) -> Case | None:
-        case = self.case(case_id) if case_id else None
-        return case if case and case.state is CaseState.OPEN else None
+        return self._follow(self.case(case_id)) if case_id else None
 
     def joins(self, key: str, group: Group | None) -> Case | None:
         """The open case an alert on ``key`` would join instead of opening one: the one on its key, the one it is
@@ -1748,7 +1751,8 @@ class DispatchService:
             return  # the same message again
         alerts[member] = "open"
         case.data[ALERTS] = alerts
-        self._add_alert(case.id, member, key, start["title"], start["entities"], "grouped", start, start.get("alarm"))
+        alarm, source = start.get("alarm"), start.get("source")
+        self._add_alert(case.id, member, key, start["title"], start["entities"], "grouped", start, alarm, source)
         self.db.execute(
             "UPDATE dispatch_cases SET data = ?, occurrences = occurrences + 1 WHERE id = ?", (dumps(case.data), case.id)
         )
@@ -2416,6 +2420,7 @@ class DispatchService:
         alerts = {**alerts, member: "cleared"}
         case.data[ALERTS] = alerts
         self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
+        self.shelf.forget(case.id, member)
         # a repair that is put off is still to do when its alarm clears, as that of a sensor that comes and goes
         over = "open" not in alerts.values() and self.shelf.due_in(case.id) is None
         self._message(case, name, {**data, "member": member}, actor, deliver=over)
@@ -2634,6 +2639,7 @@ class DispatchService:
                 "WHERE case_id = ? AND member NOT IN (SELECT member FROM dispatch_alerts WHERE case_id = ?)",
                 (target.id, case.id, target.id),
             )
+            self.shelf.merged(case, target)
             case.data[MERGED_INTO] = target.id
             case.data.pop(ALERTS, None)
             self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))

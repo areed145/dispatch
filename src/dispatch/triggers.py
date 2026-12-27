@@ -306,10 +306,12 @@ class RuleTrigger:
         parts = self.cfg.open.split(".")
         return f"{parts[0]}.{parts[2]}.{parts[3]}" if len(parts) == 4 else self.cfg.open
 
-    def _shelved(self, env: Envelope, key: str, svc: DispatchService) -> bool:
+    def _shelved(self, env: Envelope, key: str, svc: DispatchService, into: str | None) -> bool:
         """Whether a person shelved this alarm, which then waits on the shelf. One that is in a case already is that case's."""
         member = self.member(env, key)
-        if svc.has_open(key, member) or not svc.shelf.keep(self.name, member, lookup(env, self.cfg.record), env):
+        if svc.has_open(key, member) or not svc.shelf.keep(
+            self.name, member, lookup(env, self.cfg.record), env, into
+        ):
             return False
         if svc.drop_held(key, member):  # its close came first
             svc.shelf.cleared(self.name, member)
@@ -332,13 +334,13 @@ class RuleTrigger:
                 log.warning("nobody hears of %r by its recipient rule, so it goes where %s says: %s", told.alarm, self.name, why)
                 told = None
             if told is not None and told.rule.quiet:
-                if self._shelved(env, self.key(env, env.kind), svc):
+                if self._shelved(env, self.key(env, env.kind), svc, into):
                     return
                 svc.tell_quietly(told, self.title(env), env)
                 return
             data = env.data if isinstance(env.data, dict) else {"value": env.data}
             key = self.key(env, env.kind)
-            if self._shelved(env, key, svc):
+            if self._shelved(env, key, svc, into):
                 return
             group = None
             if self.cfg.group_by:

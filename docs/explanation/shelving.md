@@ -17,34 +17,44 @@ can read both lists and do neither.
 
 ## Shelving
 
-`POST /cases/{id}/shelve` shelves the alarms that opened a case, each only on the thing it is about there. `POST /shelved` shelves one
-alarm by its name: the *record* that the trigger's [`record`](triggers.md) reads. Until the time is up:
+`POST /cases/{id}/shelve` shelves the alarms that opened a case, each only on the thing it is about there, and at its site. `POST /shelved`
+shelves one alarm by its name: the *record* that the trigger's [`record`](triggers.md) reads. `entity` and `site` narrow that. Without them it
+is shelved wherever it goes off, at every site this Dispatch works. Until the time is up:
 
-- It opens no case and pages nobody. A page rule or a quiet recipient rule for it is silent too.
-- A case whose alarms are all shelved is quiet: its pages wait, and its steps don't run late. An alarm that joins it and isn't shelved
-  makes it loud again.
+- It opens no case and pages nobody. A page rule or a quiet recipient rule for it is silent too, and a page that rang already climbs no
+  further.
+- A case whose alarms are all shelved is quiet: its pages wait, and its steps don't run late. It stays quiet when they clear. An alarm that
+  joins it and isn't shelved makes it loud again.
 - A case's knock-ons are quiet with it, but aren't shelved. One that goes off again is about something else, so it rings.
 
 When the time is up, or a person returns the alarm sooner, an alarm that is still on opens its case as if it had just come in, or joins the
-case it was shelved from. A case that is still open rings again, or tells whoever has its step. Its steps get the time it was quiet added.
+case it was shelved from. A case that is still open rings again from its first level, or tells whoever has its step. Its steps get the time
+it was quiet added.
 
-Shelving again changes the time and the reason. Alarms under `shelving.never` can't be shelved at all.
+Shelving again changes the time and the reason. Alarms under `shelving.never` can't be shelved at all, and one that is added there later is
+back in service at once.
+
+An alarm that gets worse while it is shelved is still shelved. If one can turn into something nobody may miss, give that a name of its own
+and put it under `never`.
 
 ## Deferring a repair
 
 `POST /cases/{id}/defer` puts a case's repair off until its `due` date, once the case is accepted. It is what airlines do with a minimum
 equipment list: fly with a known defect, but only under written limits and a deadline.
 
-- The alarms that opened the case are out of service until then: shelved, for longer than a person could by hand.
+- The alarms that opened the case, or a case that was merged into it, are out of service until then: shelved, for longer than a person
+  could by hand. When two repairs wait on the same alarm, it is out of service until both are over.
 - The case is quiet, and stays open when its alarm clears. A sensor that comes and goes is still broken.
 - The case takes in no knock-ons. What goes wrong next is another case.
 - Every open step is due on that date, and so is one that opens meanwhile.
 
-On the day, the alarms are back and the steps escalate as any late step does, with the reason as their mark. `POST /cases/{id}/resume` takes
+On the day, the alarms are back and the steps escalate as any late step does, with the reason as their mark, whether the alarm is still on
+or not, and whatever else is shelved. `POST /cases/{id}/resume` takes
 the repair up sooner, and its steps have the time they had left. Closing the case ends the deferral. Deferring again changes the date, the
 reason and the limits, and the one before is kept.
 
-An alarm under `shelving.never` still rings while its case is deferred. The deferral says so in `still_ring`.
+An alarm under `shelving.never`, or one without a name, still rings when it goes off again while its case is deferred. The deferral says so
+in `still_ring`.
 
 Dispatch keeps the limits and shows them. Nothing enforces them: to stop a command, put a
 [hold](https://areed145.github.io/helm/) on the equipment in Helm.
