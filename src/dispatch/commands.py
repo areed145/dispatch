@@ -29,6 +29,7 @@ EVERY_S = 2.0
 LOST = timedelta(minutes=1)
 WORKED = ("confirmed", "succeeded")
 SILENT = "Helm hasn't answered yet, so nothing has been switched as far as Dispatch knows. It keeps asking."
+STALE = "Helm doesn't answer now, so what became of the command isn't known. Dispatch keeps looking."
 BACK = "Helm answers again."
 WHY = {
     "blocked": "Helm refused it",
@@ -60,6 +61,7 @@ class Commands:
         self.svc = svc
         self.db = svc.db
         self._new = asyncio.Event()
+        self._trouble: dict[str, str] = {}  # what was last logged about a step's command, so that it is said once
 
     # -- in the caller's transaction -------------------------------------------------------------------------
     def opened(self, task: Task, case: Case, step: Step, cause: str | None) -> None:
@@ -125,17 +127,21 @@ class Commands:
             try:
                 if not silent:
                     await self._one(r["id"])
+                    self._trouble.pop(r["id"], None)
                     continue
-            except HelmDown as e:
-                log.warning("the command of step %s: %s", r["id"], e)
+            except (HelmDown, HelmRefused) as e:
+                if self._trouble.get(r["id"]) != str(e):
+                    log.warning("the command of step %s, which is asked about again: %s", r["id"], e)
+                self._trouble[r["id"]] = str(e)
                 silent = isinstance(e, HelmSilent)
             except Exception:
                 log.exception("the command of step %s", r["id"])
                 continue
-            self._mark(r["id"], SILENT)
+            self._unheard(r["id"])
 
-    def _mark(self, task_id: str, text: str) -> None:
+    def _unheard(self, task_id: str) -> None:
         task = self.svc.task(task_id)
+        text = STALE if task.command and task.command.id else SILENT
         if task.open and task.mark != text:
             with self.db.transaction():
                 self.svc.mark_task(task, self.svc.case(task.case_id), text, self.svc.cfg.helm.name)
@@ -165,6 +171,8 @@ class Commands:
             self._heard(task_id, got)
 
     async def _ask(self, task: Task, case: Case, c: TaskCommand) -> dict[str, Any]:
+        if not await self.svc.helm.takes_keys():
+            raise HelmRefused("this Helm is too old to be asked safely, because asking again could switch it twice: update it")
         c.asked = now()  # kept first, each time: from here on Helm may have it, whether or not its answer arrives
         self._keep(task)
         return await self.svc.helm.request(
@@ -182,7 +190,7 @@ class Commands:
                 self._keep(task)
             if not task.open:
                 return  # it ended while Helm answered: the next look withdraws the command
-            if task.mark == SILENT:
+            if task.mark in (SILENT, STALE):
                 self.svc.mark_task(task, self.svc.case(task.case_id), BACK, self.svc.cfg.helm.name)
             if now_is in WORKED:
                 self._worked(task)
@@ -247,11 +255,15 @@ class Commands:
                 return
         if c.id is not None and helm.configured:
             try:
+                c.state = stage(await helm.cancel(c.id))
+            except HelmRefused as no:  # it may not be waiting any more
                 try:
-                    c.state = stage(await helm.cancel(c.id))
-                except HelmRefused:  # it isn't waiting any more
                     c.state = stage(await helm.command(c.id))
-            except HelmRefused as e:
-                log.warning("the command of step %s, which has ended: %s", task.id, e)
+                except HelmRefused as e:
+                    if e.status != 404:
+                        raise
+                    c.state = "cancelled"  # Helm has no such command, so none can run
+                if c.state == "pending":  # someone could still approve it, so this isn't over
+                    raise HelmDown(f"it still waits for approval, and Helm won't withdraw it: {no}") from no
         self._keep(task)
         self._settled(task.id)

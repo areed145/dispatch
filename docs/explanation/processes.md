@@ -77,7 +77,7 @@ A step can ask Helm to change something, and wait for what comes of it:
 - **Helm decides.** Dispatch asks as itself (`helm.name`), so Helm's policies, limits and holds apply, and a person approves it
   wherever they approve any command. Nothing in a process can get around that. A policy that needs no approval runs it at once.
 - **It is asked for once.** The step's id goes along as the command's `key`, so a restart or a lost answer finds the command there is
-  instead of making another.
+  instead of making another. A Helm too old to know keys isn't asked at all.
 - **It is done when Helm saw it take effect,** or when it succeeded and Helm has no way to tell. Dispatch then finishes the step.
 - **When it isn't done, the case says who said no and why.** Rejected, refused, expired, withdrawn, failed, or sent and never seen to
   work: the step is cancelled and `otherwise` opens with the reason on it. It can name a later step, or go back to one that waits for

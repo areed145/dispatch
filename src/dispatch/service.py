@@ -1768,16 +1768,17 @@ class DispatchService:
         return any(not str(queue).startswith("agent:") for queue in opened)
 
     def open_named(self, case: Case, step: Step, actor: str) -> Task:
-        """Open a step out of its order: the one for when a command wasn't done."""
-        task = self._open_task(case, step, actor)
+        """Open a step out of its order: the one for when a command wasn't done. A person gets it, unless the step itself says
+        an agent does."""
+        task = self._open_task(case, step, actor, for_people=True)
         self._refresh_due(case.id)
         return task
 
-    def _open_task(self, case: Case, step: Step, actor: str) -> Task:
+    def _open_task(self, case: Case, step: Step, actor: str, *, for_people: bool = False) -> Task:
         t = now()
         assignee = step.person or (None if (step.role or step.agent) else case.data.get("assignee")) or None
         given = case.data.get("queue")
-        if step.command or self._asks(case, step):  # whoever started the case can have named an agent for all of them
+        if for_people or step.command or self._asks(case, step):  # whoever started the case can have named an agent
             assignee = None if str(assignee or "").startswith("agent:") else assignee
             given = None if str(given or "").startswith("agent:") else given
         queue = step.role or (f"agent:{step.agent}" if step.agent else None) or given or self.cfg.default_queue

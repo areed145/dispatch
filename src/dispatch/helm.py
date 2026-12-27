@@ -55,6 +55,7 @@ class Helm:
         self.link = link
         self.transport = transport
         self._http: httpx.AsyncClient | None = None
+        self._keys = False
 
     @property
     def configured(self) -> bool:
@@ -90,6 +91,13 @@ class Helm:
         if not self.configured:
             return []
         return list(await self._call("GET", "/commands", params={"state": "pending", "owner": person, "limit": 1000}))
+
+    async def takes_keys(self) -> bool:
+        """Whether this Helm makes one command of asking twice with the same key. An older one takes no notice of it."""
+        if not self._keys:
+            schemas = ((await self._call("GET", "/openapi.json")).get("components") or {}).get("schemas") or {}
+            self._keys = "key" in ((schemas.get("CommandIn") or {}).get("properties") or {})
+        return self._keys
 
     async def request(self, **asked: Any) -> dict[str, Any]:
         """Ask for a command, or get the one already asked for with the same ``key``."""

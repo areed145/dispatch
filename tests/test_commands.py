@@ -43,11 +43,15 @@ class FakeHelm:
         self.asks = 0
         self.down = self.deaf = False  # deaf: it hears the request, and its answer is lost
         self.refuses: str | None = None
-        self.hides = False
+        self.hides = self.keeps = False
+        self.old = False  # from before keys
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         if self.down:
             raise httpx.ConnectError("refused", request=req)
+        if req.url.path == "/openapi.json":
+            fields = {"target": {}} if self.old else {"target": {}, "key": {}}
+            return httpx.Response(200, json={"components": {"schemas": {"CommandIn": {"properties": fields}}}})
         path = req.url.path.split("/")[2:]
         body = json.loads(req.content or "{}")
         if not path and req.method == "GET":
@@ -65,6 +69,8 @@ class FakeHelm:
         if self.hides:
             return httpx.Response(403, json={"detail": "no"})
         cmd = self.commands[path[0]]
+        if path[1:] == ["cancel"] and self.keeps:
+            return httpx.Response(403, json={"detail": "no"})
         if path[1:] == ["cancel"]:
             if cmd["state"] != "pending":
                 return httpx.Response(409, json={"detail": f"command {path[0]} is {cmd['state']}"})
@@ -357,11 +363,43 @@ async def test_a_command_helm_wont_show_is_still_followed(svc: DispatchService, 
     assert step(svc, case_id).open and helm.only["state"] == "pending"
     helm.hides = True
     await svc.commands.tick()
-    assert step(svc, case_id).mark == commands.SILENT
+    assert step(svc, case_id).mark == commands.STALE
     helm.hides = False
     helm.did("succeeded", "confirmed")
     await svc.commands.tick()
     assert svc.case(case_id).outcome == "warm again"
+
+
+async def test_one_that_cant_be_withdrawn_is_watched_until_it_is_over(svc: DispatchService, helm: FakeHelm) -> None:
+    case_id = await asked(svc)
+    await svc.commands.tick()
+    await svc.message(case_id, "cleared")
+    left = "SELECT id FROM dispatch_tasks WHERE asking = 1"
+    for helm.hides, helm.keeps in ((True, False), (False, True)):  # nothing may be read or done; then only read
+        await svc.commands.tick()
+        assert svc.db.query(left) and helm.only["state"] == "pending"
+    helm.keeps = False
+    await svc.commands.tick()
+    assert not svc.db.query(left) and helm.only["state"] == "cancelled"
+
+
+async def test_a_helm_from_before_keys_is_never_asked(svc: DispatchService, helm: FakeHelm) -> None:
+    helm.old = True
+    case_id = await asked(svc)
+    await svc.commands.tick()
+    assert helm.asks == 0 and "too old to be asked safely" in (step(svc, case_id).mark or "")
+
+
+async def test_a_no_never_goes_back_to_an_agent(helm: FakeHelm) -> None:
+    """The step it goes to names nobody, and whoever started the case gave it to one."""
+    svc = node(helm, {"steps": [{"name": "look"}, {"name": "heat", "command": HEAT | {"otherwise": "look"}}]})
+    case = await svc.start_case("cold", "Cold", entities=["ent_THERMOSTAT"], queue="agent:seer")
+    await svc.complete(step(svc, case.id).id, "agent:seer")
+    await svc.commands.tick()
+    helm.did("rejected")
+    await svc.commands.tick()
+    again = step(svc, case.id)
+    assert (again.step, again.queue) == ("look", svc.cfg.default_queue)
 
 
 async def test_a_case_about_nothing_and_a_node_without_helm(helm: FakeHelm) -> None:
