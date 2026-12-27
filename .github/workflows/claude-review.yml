@@ -61,6 +61,9 @@ jobs:
           last=$(printf '%s\n' "$comments" "$inline" | sort | tail -1)
           own=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
             --jq '.[] | select(.filename == ".github/workflows/claude-review.yml") | .filename')
+          # How it ended in its own words. GitHub takes ::this:: at the start of a line for a command, and ##[this] anywhere.
+          echo "The review said:"
+          jq -r '.[] | select(.type == "result") | "\(.subtype), \(.num_turns) turns", (.result // "nothing")' "$LOG" 2>/dev/null | tr '\r' ' ' | sed 's/##\[/# #[/g; s/^/> /' | tail -n 40 || true
           if [ -z "$last" ] && [ -n "$own" ]; then
             echo "::warning::Nothing was reviewed: the review doesn't run on a change to its own workflow. Have somebody review it."
           elif [ -z "$last" ]; then
