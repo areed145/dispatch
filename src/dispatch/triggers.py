@@ -283,6 +283,9 @@ class RuleTrigger:
         }
         if self.cfg.feedback:
             out["ref"] = lookup(env, self.cfg.feedback)
+        about = lookup(env, "data.site")  # a hub says that another site went quiet, or is running out of room
+        if isinstance(about, str) and about and about != env.source.site:
+            out["about_site"] = about
         return out
 
     def process(self, env: Envelope, known: Container[str]) -> str:
@@ -366,7 +369,7 @@ class RuleTrigger:
                 to, area = await self.area(env.entities, svc)
             if opens and self.cfg.impact:
                 impact = await svc.lattice.downstream(env.entities, self.cfg.impact.depth)
-                priority = self.cfg.impact.raised(priority, impact or [])
+                priority = self.cfg.impact.raised(priority, impact.entities if impact else [])
             await svc.start_case(
                 self.process(env, svc.processes),
                 self.title(env),

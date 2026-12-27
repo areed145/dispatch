@@ -106,7 +106,8 @@ one page, and the case stays open until the last alert clears.
 
 **What a case affects.** With `impact` and [`lattice.url`](../reference/configuration.md#lattice), Dispatch asks Lattice what is downstream of the
 entities when it opens a case, along the relations the ontology marks with `impact`. The answer is on the case
-(`impact`: each entity's id, name, kind and how far away it is) and in `work.<site>.case.opened`. `priority` raises a
+(`impact`: each entity's id, name, kind and how far away it is) and in `work.<site>.case.opened`. Lattice lists 500 at most for each
+entity: `impact_truncated` says that there are more, and `priority` looks only at those listed, which are the nearest. `priority` raises a
 case that affects an entity of a given kind: a pump alarm matters because of the house's water. A Lattice that is slow
 or down never holds a case back; the case opens without an impact.
 

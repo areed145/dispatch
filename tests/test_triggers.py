@@ -7,8 +7,10 @@ from pathlib import Path
 import pytest
 import yaml
 from relay import Envelope, Source
+from rich.console import Console
 
 from dispatch.bus import MemoryBus
+from dispatch.console import case_view
 from dispatch.decisions import DecisionMade
 from dispatch.models import CaseState, Priority, Triage
 from dispatch.service import GROUP, DispatchService
@@ -308,14 +310,14 @@ async def test_a_close_that_beats_a_knock_on_is_held() -> None:
 PUMP = {"id": "lt-water", "name": "lake/Water", "kind": "service", "depth": 1}
 
 
-def _lattice(answer: Any) -> tuple[Lattice, list[httpx.Request]]:
+def _lattice(answer: Any, truncated: bool = False) -> tuple[Lattice, list[httpx.Request]]:
     asked: list[httpx.Request] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
         asked.append(req)
         if isinstance(answer, Exception):
             raise answer
-        return httpx.Response(200, json={"entities": answer})
+        return httpx.Response(200, json={"entities": answer, "truncated": truncated})
 
     return Lattice(LatticeLink(url="http://lattice", token="t"), transport=httpx.MockTransport(handler)), asked
 
@@ -329,10 +331,25 @@ async def test_a_well_pump_alarm_affects_the_houses_water() -> None:
     assert s.case_detail(case.id)["impact"] == [PUMP] and case.priority is Priority.HIGH
     assert asked[0].url.path == "/api/ns/home/entities/lt-pump/impact" and asked[0].headers["authorization"] == "Bearer t"
     sent = next(e for e in s.outbox.history(case.id) if "opened" in str(e))
-    assert sent["data"]["impact"] == [PUMP]
+    assert sent["data"]["impact"] == [PUMP] and "impact_truncated" not in sent["data"]
+    assert s.case_detail(case.id)["impact_truncated"] is False
     await _deliver(s, opened("a-tank", "lt-tank", "lt-pump"), opened("a-tap", "lt-tap", "lt-pump"))
     assert len(s.cases()) == 1 and s.case(case.id).occurrences == 3
     assert len(asked) == 1  # only the case that opened
+
+
+async def test_a_case_that_affects_more_than_lattice_counts_says_so() -> None:
+    """relay#349: Lattice stops at 500 and says that it did, so 500 isn't how many there are."""
+    s = await _svc(**GROUPED, impact={})
+    s.lattice, _ = _lattice([PUMP], truncated=True)
+    await _deliver(s, opened("a-pump", "lt-pump"))
+    [case] = s.cases()
+    assert s.case_detail(case.id)["impact_truncated"] is True
+    [sent] = [e for e in s.outbox.history(case.id) if e["kind"] == "work.case.opened"]
+    assert sent["data"]["impact_truncated"] is True
+    drawn = Console(record=True, width=200)
+    drawn.print(case_view(s.case_detail(case.id)))
+    assert "1 or more, such as lake/Water" in drawn.export_text()
 
 
 async def test_lattice_being_down_never_holds_a_case_back() -> None:

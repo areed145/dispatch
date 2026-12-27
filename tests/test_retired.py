@@ -15,7 +15,7 @@ from dispatch.console import case_view, happened
 from dispatch.db import dumps
 from dispatch.service import DispatchService
 
-from .test_recipients import deliver, went_off
+from .test_recipients import ALARMS, deliver, went_off
 from .test_shelf import node
 from .test_sites import pair
 
@@ -150,6 +150,20 @@ async def test_a_room_whose_sensor_is_gone_waits_for_a_person_too() -> None:
     d = svc.case_detail(case.id)
     assert d["state"] == "open" and d["retired"] == []  # the room is there
     assert "an alarm ended because what it watched was retired in Lattice" in [happened(h) for h in d["history"]]
+
+
+async def test_a_case_that_takes_one_in_waits_for_a_person_too() -> None:
+    svc = await node(triggers=[ALARMS | {"triage": True}])
+    for alert, thing in (("a-1", "lt-room"), ("a-2", "lt-hall")):
+        env = went_off(alert, "front-door")
+        env.entities = [thing]
+        await deliver(svc, env)
+    room, hall = (next(c for c in svc.cases() if c.data["alert_id"] == a) for a in ("a-1", "a-2"))
+    source = Source(service="sigint", site="lake")
+    await deliver(svc, Envelope(source=source, kind="sigint.alert.closed", data={"alert_id": "a-1", "reason": "retired"}))
+    await svc.merge(room.id, hall.id, "adam")
+    await deliver(svc, Envelope(source=source, kind="sigint.alert.closed", data={"alert_id": "a-2", "reason": "cleared"}))
+    assert svc.case(hall.id).state == "open"
 
 
 async def test_an_older_word_that_comes_late_changes_nothing() -> None:
