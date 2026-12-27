@@ -41,7 +41,7 @@ triggers: [...]                     # see Triggers
 
 | Variable | Sets |
 |---|---|
-| `DISPATCH_CONFIG` | The config file |
+| `DISPATCH_CONFIG` | The config file. Dispatch doesn't start when it isn't there; leave it empty to run without one |
 | `DISPATCH_SITE` | `site` |
 | `DISPATCH_STORE` | `store` |
 | `DISPATCH_TOKEN` | `http.token`, the bearer token for the API |

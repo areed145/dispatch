@@ -146,9 +146,15 @@ ENV = {
 
 def load(cls: type[C], path: str | Path | None = None, **overrides: Any) -> C:
     """Read ``path`` (or ``$DISPATCH_CONFIG``), then ``DISPATCH_*`` variables, then ``overrides``."""
+    named = "--config" if path else "$DISPATCH_CONFIG"
     path = path or os.environ.get("DISPATCH_CONFIG")
     raw: dict[str, Any] = {}
-    if path and Path(path).exists():
+    if path:
+        if not Path(path).exists() or Path(path).is_dir():  # on its defaults it would run without the token the file asks for
+            raise ValueError(
+                f"{named} names a config file that isn't there: {path}. Correct the path, or leave {named} empty "
+                "to run without a file"
+            )
         raw = yaml.safe_load(Path(path).read_text()) or {}
     for var, keys in ENV.items():
         if var in os.environ:
