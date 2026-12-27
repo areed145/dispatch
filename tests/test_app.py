@@ -77,6 +77,11 @@ def test_a_step_is_freed_over_mcp() -> None:
             freed = svc.task(task["id"])
             await c.call_tool("hand_off_task", {"task_id": task["id"], "by": "kim", "queue": "", "agent": "agent:seer"})
             assert svc.task(task["id"]).queue == "agent:seer"
+            assert svc.case_detail(case.id)["history"][-1]["actor"] == "agent:kim", "whoever it says it is, it is an agent"
+            other = await svc.start_case("task", "Read the other meter", assignee="kim")
+            for tool, given in (("accept_case", {}), ("decline_case", {}), ("merge_case", {"into": other.id})):
+                with pytest.raises(ToolError, match="person"):
+                    await c.call_tool(tool, {"case_id": case.id, "person": "kim"} | given)
         assert (freed.state, freed.assignee, freed.queue) == ("ready", None, "ops")
         assert svc.case_detail(case.id)["history"][-2]["actor"] == "agent:seer"
         await svc.outbox.stop()
@@ -125,3 +130,10 @@ def test_the_terminal_console_can_be_off_open_or_signed_in(monkeypatch: pytest.M
     assert len(mounted) == 4
     monkeypatch.setenv("DISPATCH_CONSOLE_SIGN_IN", "")
     assert load_config().http.console_sign_in
+
+
+def test_a_caller_over_mcp_without_a_token_is_an_agent() -> None:
+    from dispatch.mcp_server import agent_name
+
+    given = ["kim", " agent:seer ", "agent", "", "service:conn"]
+    assert [agent_name(n) for n in given] == ["agent:kim", "agent:seer", "agent", "agent", "agent:service:conn"]

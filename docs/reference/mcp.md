@@ -16,7 +16,7 @@ claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
 | `claim_task` | Take a task |
 | `complete_task` | Finish a task with a result, and what a person `decided` and `why` when the task asks for it |
 | `list_decisions` | What people decided on past cases, optionally about one entity: what, why, on what evidence |
-| `decide_case` | Keep what a person decided on a case, open or ended. An agent can't decide |
+| `decide_case` | Keep what a person decided on a case, open or ended. Only a person may, so it is refused; a person does it over HTTP |
 | `list_retrospectives` | What people learned from past cases, optionally about one entity. Writing one is for people, over HTTP |
 | `hand_off_task` | Put a task in a queue or give it to an agent, whoever has it, such as when its assignee is away. Offering it to a person is for people, over HTTP |
 | `send_message` | Send a named message into a running case |
@@ -24,11 +24,12 @@ claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
 | `draft_handover` | What a person would hand over now, and who is on next |
 | `list_handovers` | [Handovers](../explanation/handover.md) with their notes. Offering and accepting are for people, over HTTP |
 | `triage_queue` | Open cases waiting in triage, oldest first |
-| `accept_case`, `decline_case`, `merge_case` | Triage a case for a person; refused for `agent:<name>` |
+| `accept_case`, `decline_case`, `merge_case` | Triage a case. Only a person may, so these are refused; a person does it over HTTP |
 
 Over HTTP, once [`http.callers`](configuration.md#who-is-calling) is set, each agent needs its own token and is recorded
 under that token's name. Without callers it takes no token at all, so it listens on this machine only, with or without
-`sign_in`.
+`sign_in`. Then, and over stdio, a caller is recorded as an agent whatever name it gives: `kim` becomes `agent:kim`. What only
+a person may do is refused.
 
 At a hub, `get_case`, `open_cases`, `my_work`, `triage_queue` and `list_decisions` include the copies of [other sites'
 cases](../explanation/sites.md). Changing one takes the HTTP API, which passes it on, or the site's own server.

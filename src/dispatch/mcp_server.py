@@ -6,7 +6,8 @@
 Claude Code: ``claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml``
 
 Over HTTP, once the config has ``http.callers``, an agent needs its own token and is recorded under the name that token
-belongs to. Without callers, and over stdio, names are taken as given.
+belongs to. Without callers, and over stdio, it is recorded as an agent under the name it gives: what only a person may do is
+done over HTTP.
 """
 
 from __future__ import annotations
@@ -29,6 +30,12 @@ A task whose 'decision' is set can't be done without one, and only a person make
 Dispatch decides who does what and by when; it never acts on equipment (that is Helm) or judges data (Sigint)."""
 
 
+def agent_name(given: str) -> str:
+    """The name to record for a caller that only says who it is: always an agent's."""
+    given = given.strip()
+    return given if ActorKind.of(given) is ActorKind.AGENT else f"agent:{given}" if given else "agent"
+
+
 def build_server(svc: DispatchService) -> Any:
     from fastmcp import FastMCP
     from fastmcp.server.auth import AccessToken, TokenVerifier
@@ -45,10 +52,10 @@ def build_server(svc: DispatchService) -> Any:
             return AccessToken(token=token, client_id=who.name, scopes=[str(m) for m in who.may])
 
     def me(given: str) -> str:
-        """Who is calling, once their token says so; else whoever they say they are."""
+        """Who is calling, once their token says so; else the agent they say they are."""
         token = get_access_token()
         if token is None:
-            return given
+            return agent_name(given)
         if May.WORK not in token.scopes:
             raise PermissionError(f"{token.client_id} may only read")
         if given not in ("agent", token.client_id):
@@ -113,7 +120,7 @@ def build_server(svc: DispatchService) -> Any:
         case_id: str, person: str, decided: str, why: str = "", options: list[str] | None = None
     ) -> dict[str, Any]:
         """Keep what a person decided on a case, open or ended, and why. options are what else they considered. Agents propose; a
-        person decides."""
+        person decides, over HTTP."""
         return await svc.decide(case_id, me(person), DecisionMade(decided=decided, why=why, options=options or []))
 
     @mcp.tool(annotations={"readOnlyHint": True})
@@ -163,7 +170,7 @@ def build_server(svc: DispatchService) -> Any:
 
     @mcp.tool
     async def accept_case(case_id: str, person: str) -> dict[str, Any]:
-        """Take a case out of triage for a person. Agents propose; a person accepts."""
+        """Take a case out of triage for a person. Agents propose; a person accepts, over HTTP."""
         return await svc.accept(case_id, me(person))
 
     @mcp.tool

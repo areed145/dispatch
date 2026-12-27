@@ -5,14 +5,17 @@ import json
 from datetime import timedelta
 from typing import Any
 
+import httpx
 import pytest
 from pydantic import ValidationError
 from relay import Envelope, Source
 
 from dispatch.bus import MemoryBus, own_registry
 from dispatch.db import Database, now
+from dispatch.lattice import Lattice, LatticeLink
 from dispatch.models import CaseState
 from dispatch.paging import PagingConfig
+from dispatch.rules import RuleChange
 from dispatch.service import DispatchService
 from dispatch.triggers import RuleConfig
 
@@ -914,3 +917,52 @@ async def test_a_refused_page_about_a_step_rings_again_only_while_it_waits_for_t
     s.paging.resend("work.page.requested", page)
     s.page(after(minutes=1))
     assert len([p for p in pages(s) if p["title"].startswith("For you")]) == 2
+
+
+# -- what a thing is called -------------------------------------------------------------------------------------------
+class Names:
+    """A stand-in for Lattice that knows one thing's name."""
+
+    def __init__(self, s: DispatchService, status: int = 200, name: str | None = "Boiler 2", wait: float = 0.0) -> None:
+        self.asked: list[str] = []
+
+        async def answer(req: httpx.Request) -> httpx.Response:
+            self.asked.append(req.url.path)
+            await asyncio.sleep(wait)
+            return httpx.Response(status, json={"id": "ent_BOILER", "name": name})
+
+        s.lattice = Lattice(LatticeLink(url="http://lattice", timeout=0.05), httpx.MockTransport(answer))
+
+
+ASK = PAGING["events"][0] | {"message": "{data[action]} on {thing}"}
+
+
+async def test_a_page_to_approve_a_command_names_the_equipment() -> None:
+    s = await _svc({"events": [ASK]})
+    names = Names(s)
+    await deliver(s, command("requested", None), command("approved", None, state="approved"))
+    assert [p["message"] for p in pages(s)] == ["boiler.reset on Boiler 2"]
+    assert names.asked == ["/api/ns/home/entities/ent_BOILER"]  # not for the answer, which says nothing
+
+
+@pytest.mark.parametrize("lattice", [{"status": 404}, {"status": 500}, {"name": None}, {"wait": 5.0}])
+async def test_without_a_name_the_page_goes_out_with_the_id(lattice: dict[str, Any]) -> None:
+    s = await _svc({"events": [ASK]})
+    Names(s, **lattice)
+    await deliver(s, command("requested", None))
+    assert [p["message"] for p in pages(s)] == ["boiler.reset on ent_BOILER"]
+
+
+async def test_lattice_isnt_asked_for_a_name_no_page_says() -> None:
+    s = await _svc({"events": [ASK | {"message": "{data[reason]}"}]})
+    names = Names(s)
+    await deliver(s, command("requested", None))
+    assert len(pages(s)) == 1 and not names.asked
+
+
+async def test_a_person_can_have_a_rule_say_the_name() -> None:
+    s = await _svc({"events": [PAGING["events"][0]]})
+    Names(s)
+    await s.change_rule("page:approvals", RuleChange(message="It is for {thing}"), "sue", version=0)
+    await deliver(s, command("requested", None))
+    assert [p["message"] for p in pages(s)] == ["It is for Boiler 2"]

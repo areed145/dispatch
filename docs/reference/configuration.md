@@ -149,8 +149,8 @@ for a case only when the command was requested with the case's `correlation`, wh
 |---|---|
 | `handover.accept_within` | How long an offered [handover](../explanation/handover.md) may wait before it is escalated (15m) |
 | `handover.escalate_to` | The role paged then, besides the person who offered it |
-| `helm.url` | Helm's address, so a handover holds the commands waiting on someone. Without it, it holds none |
-| `helm.token` | Dispatch's own token there, normally `${ENV_VAR}` |
+| `helm.url` | Helm's address, so a handover holds the commands waiting on someone and a step can [ask for a command](../explanation/processes.md#asking-helm-for-a-command). Without it, a handover holds none and such a step is left to a person |
+| `helm.token` | Dispatch's own token there, normally `${ENV_VAR}`. It needs to be allowed to request commands, never to approve them |
 | `helm.name` | What Helm calls Dispatch (`service:dispatch`): the name of the caller that token belongs to |
 | `helm.timeout` | Seconds to wait for Helm (2). Keep it below what Conn waits for Dispatch |
 
@@ -175,6 +175,7 @@ paging:
       to: supervisor
       about: command
       title: "Approve {data[action]} at {site}"
+      message: "{thing}: {data[reason]}"
     - name: expired
       match: control.*.command.expired
       ref: data.command_id
@@ -193,7 +194,7 @@ paging:
       person: data.placed_by
       to: supervisor
       title: "{data[by]} lifted your hold"
-      message: "On {data[target]}: {data[reason]}. Don't go back to work on it before you have placed a new one"
+      message: "On {thing}: {data[reason]}. Don't go back to work on it before you have placed a new one"
 ```
 
 | Key | Means |
@@ -212,4 +213,4 @@ paging:
 | `events[].person` | The event's field that names one person to page, such as `data.placed_by`. They get one page, with no more levels. Needs `to`, whose levels are paged when the field names nobody here, or an agent |
 | `events[].quiet` | `true` for something to know and not to answer: one page to the first level, without a sound, and no more levels. One about something more than 10 minutes ago isn't sent. Needs `to`; takes no `answered_by` or `mark` |
 | `events[].about` | `case` or `command`: what a tap opens |
-| `events[].title`, `message`, `mark` | Templates with `{site}`, `{kind}`, `{time}`, `{title}` (the case's) and `{data[...]}`. `mark` is put on the open step |
+| `events[].title`, `message`, `mark` | Templates with `{site}`, `{kind}`, `{time}`, `{title}` (the case's), `{thing}` (what Lattice calls the first thing the event is about; its id when Lattice has no name for it or can't be asked) and `{data[...]}`. `mark` is put on the open step |
