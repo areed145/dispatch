@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A page rule can say `{thing}`: the name Lattice has for what the event is about, so a page to approve a command says which equipment
+  (#120). It is the id when Lattice has no name for it or can't be asked. It needs `lattice.url`.
 - A step can ask Helm for a command and wait for it (areed145/relay#225): `command` on a step, with its `action`, `params`, `target`, `reason`,
   `otherwise` and `close`. Helm decides as always. The case moves on once Helm saw the command take effect, and otherwise goes to another step
   or stays with a person, saying who said no and why. Update Helm first: one that doesn't know

@@ -22,6 +22,7 @@ resolves it to whoever holds the role when the page goes out (:mod:`dispatch.onc
           to: supervisor
           about: command
           title: "Approve {data[action]}"
+          message: "{thing}: {data[reason]}"  # what Lattice calls it, or its id while Lattice can't say
         - name: expired
           match: control.*.command.expired
           ref: data.command_id          # no ``to``: whoever has the case's open step
@@ -218,6 +219,14 @@ class PageRule(Model):
     @classmethod
     def _match(cls, v: str) -> str:
         return str(check_pattern(v))
+
+    def pages_for(self, env: Envelope) -> bool:
+        """Whether this event is one it pages for, not one that answers it."""
+        return matches(self.match, str(env.subject)) and fits(env, self.when)
+
+    def names_the_thing(self) -> bool:
+        """Whether its words say what the event is about, by name."""
+        return any("{thing}" in words for words in (self.title, self.message, self.mark or ""))
 
     @field_validator("answered_by")
     @classmethod
@@ -522,12 +531,15 @@ class Paging:
         return r["case_id"] is None or self.svc.case(r["case_id"]).state is CaseState.OPEN
 
     # -- other pieces' events ----------------------------------------------------------------------------------
-    def event(self, rule: PageRule, env: Envelope, key: str | None = None, *, off: bool = False) -> None:
+    def event(
+        self, rule: PageRule, env: Envelope, key: str | None = None, *, off: bool = False, thing: str | None = None
+    ) -> None:
         """An event a rule names: page for it, mark the step it is about, or note that it was answered. ``key`` keeps
-        the pages of rules that share a name apart. A rule that is ``off`` only notes what was answered."""
+        the pages of rules that share a name apart. A rule that is ``off`` only notes what was answered.
+        ``thing`` is what Lattice calls the thing the event is about; its id says which one it is without that."""
         subject = str(env.subject)
         ref = f"{key or rule.name}:{lookup(env, rule.ref) or env.id}"
-        if not (matches(rule.match, subject) and fits(env, rule.when)):
+        if not rule.pages_for(env):
             if any(matches(p, subject) for p in rule.answered_by):
                 data = env.data if isinstance(env.data, dict) else {}
                 self.answer(ref, str(data.get("by") or env.source.service))
@@ -544,6 +556,7 @@ class Paging:
             kind=env.kind,
             title=case.title if case else "",
             time=self._clock(env.time),
+            thing=thing or next(iter(env.entities), "?"),
             data=_Safe(env.data if isinstance(env.data, dict) else {}),
         )
         if rule.mark and task and case:
