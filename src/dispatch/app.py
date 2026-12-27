@@ -27,6 +27,7 @@ from .db import Database
 from .decisions import DecisionMade
 from .errors import Unreachable, WorkError
 from .handover import HandoverState, Note, Scope
+from .measures import MOST_DAYS
 from .models import CaseState, Priority, Triage
 from .node import make_bus, mount_basics
 from .recipients import RecipientRule
@@ -492,6 +493,12 @@ def create_app(
         """The newest of each case, newest first. ``entity`` keeps those on cases about it, or that hold an alert about it."""
         rows = svc.find_retrospectives(entity=entity, case_id=case_id, process=process, limit=limit)
         return [r.model_dump(mode="json") for r in rows]
+
+    @app.get("/api/measures", summary="How well alarms and cases are handled")
+    async def measures(who: Reader, days: int = Query(7, ge=1, le=MOST_DAYS)) -> dict[str, Any]:
+        """The last ``days``: how soon cases were accepted and decided, and how pages and handovers went. Only what this Dispatch
+        works, not a hub's copies."""
+        return svc.measures(days).model_dump(mode="json")
 
     @app.get("/api/retrospective-rule", summary="Which cases are big enough to look back on")
     async def retrospective_rule(who: Reader) -> dict[str, Any]:

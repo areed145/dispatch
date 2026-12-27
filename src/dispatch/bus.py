@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS dispatch_events (
   error       TEXT
 );
 CREATE INDEX IF NOT EXISTS dispatch_events_ref ON dispatch_events (ref);
+CREATE INDEX IF NOT EXISTS dispatch_events_kind ON dispatch_events (kind, at);
 CREATE INDEX IF NOT EXISTS dispatch_events_unsent ON dispatch_events (sent)
 """
 

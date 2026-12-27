@@ -20,6 +20,7 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `POST /cases/{id}/retrospective` | `{"by": ..., "lesson": ..., "why": ..., "follow_ups": [...]}`: [look back](../explanation/cases.md#retrospectives) on a case that has ended. Only `lesson` is needed. Each follow-up opens a case for who wrote it. Answers the case, with its `retrospective` and the `facts`. 409 while the case is open, and for an agent |
 | `POST /cases/{id}/retrospective/skip` | `{"by": ..., "reason": ...}`: say that a big case has nothing to teach. 409 when nobody is asked about it |
 | `GET /retrospectives?entity=&case_id=&process=&limit=` | What was learned before, newest first, one for each case |
+| `GET /api/measures?days=` | [How well](../explanation/measures.md) alarms and cases were handled in the last `days` (7, up to 90) |
 | `GET /api/retrospective-rule` | Which cases are big: the `rule` in use, the config file's `own`, whether it was `changed`, `at`, `by`, and the `version` to send back |
 | `PUT /api/retrospective-rule?version=&dry_run=&by=` | `{"priority", "lasted", "alerts", "unconfirmed"}`: say which cases are big, in place of the config file. `{}` asks about none. 409 when someone changed it since, and for an agent |
 | `DELETE /api/retrospective-rule?version=&by=` | Go by the config file again |
