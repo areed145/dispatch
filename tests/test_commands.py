@@ -15,6 +15,7 @@ from dispatch.bus import MemoryBus
 from dispatch.changes import ProcessChange
 from dispatch.config import Config
 from dispatch.db import Database
+from dispatch.decisions import DecisionMade
 from dispatch.errors import WorkError
 from dispatch.helm import Helm, HelmLink
 from dispatch.models import CaseState, Step, Task, TaskState
@@ -42,6 +43,7 @@ class FakeHelm:
         self.asks = 0
         self.down = self.deaf = False  # deaf: it hears the request, and its answer is lost
         self.refuses: str | None = None
+        self.hides = False
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         if self.down:
@@ -60,6 +62,8 @@ class FakeHelm:
             if self.deaf:
                 raise httpx.ReadTimeout("slow", request=req)
             return httpx.Response(201, json=self.commands[cid])
+        if self.hides:
+            return httpx.Response(403, json={"detail": "no"})
         cmd = self.commands[path[0]]
         if path[1:] == ["cancel"]:
             if cmd["state"] != "pending":
@@ -188,12 +192,15 @@ async def test_with_nowhere_else_to_go_it_stays_for_a_person(helm: FakeHelm) -> 
     await svc.commands.tick()
     [task] = svc.work_for("adam")
     await svc.claim(task.id, "adam")
-    helm.refuses, before = None, len(events(svc, "work.page.requested"))
+    svc.page()
+    before = len(events(svc, "work.page.requested"))
     helm.did("rejected", None, "rejected by adam: not yet")
     await svc.commands.tick()
     left = step(svc, case_id)
     assert left.open and left.assignee == "adam" and left.mark and "Do it by hand" in left.mark and "not yet" in left.mark
-    assert len(events(svc, "work.page.requested")) == before  # it has someone
+    svc.page()
+    told = events(svc, "work.page.requested")[before:]
+    assert [p["to"] for p in told] == [["adam"]]  # it was a step to watch, and is one to do now
     with pytest.raises(WorkError, match="only a person"):
         await svc.complete(task.id, "agent:seer")
     await svc.complete(task.id, "adam")
@@ -309,6 +316,11 @@ async def test_a_case_that_needs_a_decision_still_gets_it_from_a_person(helm: Fa
     assert left.open and left.mark == "climate.set_temperature is done. Say what was decided, to close the case."
     await svc.commands.tick()
     assert svc.case(case_id).state is CaseState.OPEN
+    with pytest.raises(WorkError, match="say what was decided"):
+        await svc.complete(left.id, "adam")
+    await svc.complete(left.id, "adam", decision=DecisionMade(decided="Warm it and watch", why="Nobody is there"))
+    case = svc.case(case_id)  # as the process says, and nobody is sent out to a house that is warm
+    assert (case.state, case.outcome, step(svc, case_id).step) == (CaseState.CLOSED, "warm again", "heat")
 
 
 async def test_helm_wont_have_it(svc: DispatchService, helm: FakeHelm) -> None:
@@ -316,6 +328,40 @@ async def test_helm_wont_have_it(svc: DispatchService, helm: FakeHelm) -> None:
     case_id = await asked(svc)
     await svc.commands.tick()
     assert (step(svc, case_id).mark or "").endswith("because Helm refused it: service:dispatch may not ask")
+
+
+async def test_an_answer_that_comes_after_a_person_finished_opens_nothing_twice(
+    svc: DispatchService, helm: FakeHelm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another process on the same database finishes the step between this one's look at it and its write."""
+    case_id = await asked(svc)
+    await svc.commands.tick()
+    heat = step(svc, case_id)
+    await svc.complete(heat.id, "adam")
+    for state in ("rejected", "succeeded"):
+        helm.did(state)
+        monkeypatch.setattr(svc, "task", lambda _: heat)
+        svc.commands._heard(heat.id, helm.only)
+        monkeypatch.undo()
+    with pytest.raises(WorkError, match="someone else has just finished"):
+        svc.finish(heat, svc.case(case_id), "sam", {})
+    assert [t["step"] for t in svc.case_detail(case_id)["tasks"]] == ["look", "heat", "visit"]
+
+
+async def test_a_command_helm_wont_show_is_still_followed(svc: DispatchService, helm: FakeHelm) -> None:
+    helm.deaf = True
+    case_id = await asked(svc)
+    await svc.commands.tick()
+    helm.deaf, helm.refuses = False, "not today"  # it heard the first time
+    await svc.commands.tick()
+    assert step(svc, case_id).open and helm.only["state"] == "pending"
+    helm.hides = True
+    await svc.commands.tick()
+    assert step(svc, case_id).mark == commands.SILENT
+    helm.hides = False
+    helm.did("succeeded", "confirmed")
+    await svc.commands.tick()
+    assert svc.case(case_id).outcome == "warm again"
 
 
 async def test_a_case_about_nothing_and_a_node_without_helm(helm: FakeHelm) -> None:
@@ -349,6 +395,7 @@ async def test_an_agent_doesnt_take_it(svc: DispatchService) -> None:
         ([{"name": "a", "command": HEAT}], "there is no such step"),
         ([{"name": "a", "command": HEAT | {"otherwise": "a"}}], "can't go back to 'a'"),
         ([{"name": "a", "agent": "seer"}, {"name": "b", "command": HEAT | {"otherwise": "a"}}], "can't go back to 'a'"),
+        ([{"name": "a", "escalate_to": "agent:x"}, {"name": "b", "command": HEAT | {"otherwise": "a"}}], "can't go back to 'a'"),
         ([{"name": "a", "agent": "seer", "command": {"action": "x.y"}}], "can't be an agent's"),
         ([{"name": "a", "form": {}, "command": {"action": "x.y"}}], "nobody fills in a form"),
         ([{"name": "a", "command": {"action": "x.y", "when": "now"}}], "Extra inputs"),

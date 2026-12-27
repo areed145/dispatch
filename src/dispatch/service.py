@@ -1904,6 +1904,8 @@ class DispatchService:
             return None
         if step.decision is not None:
             return None if any(d.task_id == task.id for d in self.decisions.of(case.id)) else step.decision
+        if self.commands.came_of(task) and self.lacks_decision(case):  # Dispatch left it for that
+            return StepDecision()
         return StepDecision() if self._asks(case, step) else None
 
     def _asks(self, case: Case, step: Step) -> bool:
@@ -2304,10 +2306,13 @@ class DispatchService:
 
     def finish(self, task: Task, case: Case, by: str, result: dict[str, Any]) -> None:
         """Put a task's result on it, and its case where the process says, in the caller's transaction."""
-        self.db.execute(
-            "UPDATE dispatch_tasks SET state = 'done', assignee = COALESCE(assignee, ?), result = ?, updated = ? WHERE id = ?",
+        result = self.commands.came_of(task) | result
+        if not self.db.execute(
+            "UPDATE dispatch_tasks SET state = 'done', assignee = COALESCE(assignee, ?), result = ?, updated = ? "
+            "WHERE id = ? AND state IN ('ready', 'claimed')",
             (by, dumps(result), iso(now()), task.id),
-        )
+        ):  # what comes next opened already, and mustn't open twice
+            raise WorkError(f"someone else has just finished task {task.id}")
         self.event("completed", task, case, by, step=task.step, result=result, **self._from_another(task, by))
         self.answered(task, by)
         out = self.process_of(case).advance(case, task, result)

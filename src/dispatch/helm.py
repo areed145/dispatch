@@ -33,6 +33,10 @@ class HelmLink(Model):
 class HelmRefused(ValueError):
     """Helm understood and won't: the command is over, or isn't that person's any more."""
 
+    def __init__(self, why: str, status: int = 409) -> None:
+        super().__init__(why)
+        self.status = status
+
 
 class HelmDown(RuntimeError):
     """Helm didn't answer, or didn't let Dispatch in. Worth asking again."""
@@ -74,7 +78,7 @@ class Helm:
         except ValueError as e:
             raise HelmDown(f"Helm answered {r.status_code}, and not in JSON") from e
         if r.status_code in REFUSALS:
-            raise HelmRefused(str(body.get("detail") if isinstance(body, dict) else body))
+            raise HelmRefused(str(body.get("detail") if isinstance(body, dict) else body), r.status_code)
         if r.status_code == 401:
             raise HelmSilent("Helm answered 401: check Dispatch's token there")
         if r.status_code >= 400:
@@ -95,9 +99,11 @@ class Helm:
         return dict(await self._call("GET", f"/commands/{quote(command_id, safe='')}"))
 
     async def asked_for(self, key: str) -> dict[str, Any] | None:
-        """The command Dispatch asked for with a key, if Helm heard it."""
+        """The command Dispatch asked for with a key, if Helm heard it. The key is looked at here too: a Helm from before keys
+        answers with every command there is."""
         got = list(await self._call("GET", "/commands", params={"key": key, "limit": 1000}))
-        return next((dict(c) for c in got if c.get("requested_by") == self.link.name), None)
+        mine = (key, self.link.name)
+        return next((dict(c) for c in got if (c.get("key"), c.get("requested_by")) == mine), None)
 
     async def cancel(self, command_id: str) -> dict[str, Any]:
         return dict(await self._call("POST", f"/commands/{quote(command_id, safe='')}/cancel", json={"by": self.link.name}))

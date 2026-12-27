@@ -81,13 +81,14 @@ A step can ask Helm to change something, and wait for what comes of it:
 - **It is done when Helm saw it take effect,** or when it succeeded and Helm has no way to tell. Dispatch then finishes the step.
 - **When it isn't done, the case says who said no and why.** Rejected, refused, expired, withdrawn, failed, or sent and never seen to
   work: the step is cancelled and `otherwise` opens with the reason on it. It can name a later step, or go back to one that waits for
-  someone.
+  someone and never goes to an agent.
 - **A step that ends some other way takes its command back.** The alarm clears, the case is merged, or a person does it by hand: a
   command that still waits is cancelled. One already sent is Helm's to follow.
 - **Nothing is asked for while the case is in triage.** When it is the first step, accepting the case is what starts it.
 - **It waits in a queue or for a person like any step,** with its time limit and escalation, and only a person can do it instead of
   Helm. It can't be an agent's, and has no `form` or `decision`.
-- **If the case would close before a person said what was decided,** and it needs that, the step stays for them to say it.
+- **If the case would close before a person said what was decided,** and it needs that, the step stays for them to say it. It then
+  closes with the outcome in `close`.
 
 While Helm doesn't answer, the step says so and Dispatch keeps asking. Without `helm.url` the command counts as not done, and
 `/healthz` says which process needs it. Why it works this way is in
