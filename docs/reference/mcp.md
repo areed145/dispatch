@@ -16,7 +16,7 @@ claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
 | `claim_task` | Take a task |
 | `complete_task` | Finish a task with a result, and what a person `decided` and `why` when the task asks for it |
 | `list_decisions` | What people decided on past cases, optionally about one entity: what, why, on what evidence |
-| `decide_case` | Keep what a person decided on a case, open or ended. An agent can't decide |
+| `decide_case` | Keep what a person decided on a case, open or ended. Only a person may, so it is refused; a person does it over HTTP |
 | `list_retrospectives` | What people learned from past cases, optionally about one entity. Writing one is for people, over HTTP |
 | `hand_off_task` | Put a task in a queue or give it to an agent, whoever has it, such as when its assignee is away. Offering it to a person is for people, over HTTP |
 | `send_message` | Send a named message into a running case |

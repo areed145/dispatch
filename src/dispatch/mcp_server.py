@@ -33,7 +33,7 @@ Dispatch decides who does what and by when; it never acts on equipment (that is 
 def agent_name(given: str) -> str:
     """The name to record for a caller that only says who it is: always an agent's."""
     given = given.strip()
-    return given if ActorKind.of(given) is not ActorKind.PERSON else f"agent:{given}" if given else "agent"
+    return given if ActorKind.of(given) is ActorKind.AGENT else f"agent:{given}" if given else "agent"
 
 
 def build_server(svc: DispatchService) -> Any:
@@ -120,7 +120,7 @@ def build_server(svc: DispatchService) -> Any:
         case_id: str, person: str, decided: str, why: str = "", options: list[str] | None = None
     ) -> dict[str, Any]:
         """Keep what a person decided on a case, open or ended, and why. options are what else they considered. Agents propose; a
-        person decides."""
+        person decides, over HTTP."""
         return await svc.decide(case_id, me(person), DecisionMade(decided=decided, why=why, options=options or []))
 
     @mcp.tool(annotations={"readOnlyHint": True})
@@ -170,7 +170,7 @@ def build_server(svc: DispatchService) -> Any:
 
     @mcp.tool
     async def accept_case(case_id: str, person: str) -> dict[str, Any]:
-        """Take a case out of triage for a person. Agents propose; a person accepts."""
+        """Take a case out of triage for a person. Agents propose; a person accepts, over HTTP."""
         return await svc.accept(case_id, me(person))
 
     @mcp.tool
