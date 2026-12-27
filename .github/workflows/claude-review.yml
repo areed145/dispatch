@@ -23,6 +23,10 @@ jobs:
       pull-requests: write
       issues: read
       id-token: write
+    env:
+      # The review waits for the agents it starts. In the background it could end its turn before they answered, and nothing
+      # wakes it again here, so the job ended with nothing reviewed (areed145/relay#427).
+      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
     steps:
       - id: auth
         env:
