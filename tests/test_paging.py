@@ -856,7 +856,7 @@ async def test_a_step_that_names_a_person_is_told_to_them_and_an_agents_is_not()
     assert [p["to"] for p in pages(s)[1:]] == [["sue"]]
     await s.complete(await step_of(s, case.id), "sue")
     s.page(after(minutes=1))
-    assert len(pages(s)) == 2
+    assert [(p["to"], p["withdraw"]) for p in pages(s)[1:]] == [(["sue"], False), (["sue"], True)]
 
 
 async def test_your_own_next_step_rings_nobody() -> None:
@@ -939,6 +939,120 @@ async def test_a_refused_page_about_a_step_rings_again_only_while_it_waits_for_t
     s.paging.resend("work.page.requested", page)
     s.page(after(minutes=1))
     assert len([p for p in pages(s) if p["title"].startswith("For you")]) == 2
+
+
+LATE = rounds({"name": "brief", "agent": "seer"}, {"name": "respond", "sla": "1h"})
+
+
+def on_phones(s: DispatchService) -> dict[str, dict[str, Any]]:
+    """What adam's phone shows after every page so far: a tag's newest page, unless it was taken away."""
+    shown: dict[str, dict[str, Any]] = {}
+    for p in pages(s):
+        if p["event"] == "unrouted" or "adam" not in p["to"]:
+            continue
+        if p.get("withdraw"):
+            shown.pop(p["tag"], None)
+        else:
+            shown[p["tag"]] = p
+    return shown
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("how", ["complete", "another", "release", "hand on", "clear", "close"])
+async def test_a_page_about_your_step_leaves_the_phone_once_it_isnt_yours_to_do(how: str, late: bool) -> None:
+    s = await _svc(**LATE)
+    [case] = await briefed(s, "a-1")
+    step = await step_of(s, case)
+    if late:
+        s.sweep(after(hours=2))
+        assert on_phones(s)[case]["reason"] == "overdue"
+    rang = [p for p in pages(s) if p["event"] == "requested"]
+    assert rang[-1]["tag"] == case and rang[-1]["to"] == ["adam"]
+    if how in ("complete", "another"):
+        await s.complete(step, "adam" if how == "complete" else "sue")
+    elif how == "release":
+        await s.release(step, "adam")
+    elif how == "hand on":
+        await s.handoff(step, "adam", queue="owner")
+    elif how == "clear":
+        await deliver(s, alert("closed", "a-1"))
+    else:
+        await s.update_case(case, "sue", close="done")
+    s.page(after(seconds=1))
+    assert case not in on_phones(s)
+    last = [p for p in pages(s) if p["event"] == "updated"][-1]
+    assert last["withdraw"] and last["quiet"] and last["final"] and last["to"] == ["adam"]
+    n = len(pages(s))
+    s.page(after(seconds=2))
+    assert len(pages(s)) == n  # once
+
+
+async def test_a_page_about_your_step_stays_when_you_claim_it() -> None:
+    s = await _svc(**BRIEFED)
+    [case] = await briefed(s, "a-1")
+    step = await step_of(s, case)
+    await s.claim(step, "adam")
+    s.page(after(seconds=1))
+    assert on_phones(s)[case]["title"] == "For you: respond"
+    await s.complete(step, "adam")
+    s.page(after(seconds=2))
+    assert case not in on_phones(s)
+
+
+async def test_a_page_about_the_next_step_isnt_taken_away_with_the_last_ones() -> None:
+    s = await _svc(**rounds({"name": "brief", "agent": "seer"}, {"name": "respond"}, {"name": "check"}))
+    [case] = await briefed(s, "a-1")
+    await s.complete(await step_of(s, case), "sue")
+    s.page(after(seconds=1))
+    assert on_phones(s)[case]["title"] == "For you: check"
+
+
+async def test_your_step_put_in_the_queue_you_are_on_call_for_rings_you_again() -> None:
+    s = await _svc(**BRIEFED)
+    [case] = await briefed(s, "a-1")
+    await s.handoff(await step_of(s, case), "sue", queue="on-call")
+    s.page(after(seconds=31))
+    assert on_phones(s)[case]["role"] == "on-call"  # its new page came after the old one was taken away
+
+
+async def test_a_page_about_several_late_steps_drops_the_one_that_is_done() -> None:
+    s = await _svc(**LATE)
+    first, second = await briefed(s, "a-1", "a-2")
+    s.sweep(after(hours=2))
+    both = pages(s)[-1]
+    assert both["reason"] == "overdue" and both["count"] == 2
+    await s.complete(await step_of(s, first), "adam")
+    s.page(after(hours=2))
+    left = on_phones(s)[both["tag"]]
+    assert left["event"] == "updated" and left["quiet"] and left["count"] == 1 and left["case_id"] == second
+    await s.complete(await step_of(s, second), "adam")
+    s.page(after(hours=2, seconds=1))
+    assert on_phones(s) == {}
+
+
+async def test_a_refused_page_rings_again_without_the_others_about_its_case() -> None:
+    s = await _svc(**BRIEFED)
+    await deliver(s, alert("opened", "a-1"))
+    s.page()
+    [triage] = [p for p in pages(s) if p["event"] == "requested"]
+    [case] = s.cases()
+    await s.accept(case.id, "adam")
+    await s.complete(await step_of(s, case.id), "agent:seer")
+    mine = pages(s)[-1]
+    assert mine["title"] == "For you: respond" and mine["tag"] == triage["tag"] and s.paging
+    s.paging.resend("work.page.requested", triage)
+    s.page(after(minutes=1))
+    assert pages(s)[-1] == mine
+
+
+async def test_a_refused_withdrawal_isnt_sent_once_its_place_is_taken() -> None:
+    s = await _svc(**rounds({"name": "brief", "agent": "seer"}, {"name": "respond"}, {"name": "check"}))
+    [case] = await briefed(s, "a-1")
+    await s.complete(await step_of(s, case), "sue")
+    [gone] = [p for p in pages(s) if p.get("withdraw")]
+    assert s.paging and not s.paging.resend("work.page.updated", gone)
+    await s.complete(await step_of(s, case), "sue")
+    assert s.paging.resend("work.page.updated", gone)
 
 
 # -- what a thing is called -------------------------------------------------------------------------------------------

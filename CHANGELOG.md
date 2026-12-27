@@ -33,6 +33,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A page that told someone about a step of theirs, new or late, is taken off their phone without a sound once the step is done, released
+  or handed on, or its case is over (#82). It stayed there. A page about several late steps says which are left.
+- After a restart, a page that Relay refused rings again by itself (#82). Another about the same case that had already arrived rang with it.
 - A case that a person shelved or deferred stays quiet when another system sees an alarm that is on in it too (`same_as`, #130). It got
   loud and paged. The second way still rings when its own alarm is under `shelving.never`, or when it is more urgent. When a person
   declines a shelved case, a second way that waits on the shelf is declined with it, and otherwise it comes back to the case that has its
