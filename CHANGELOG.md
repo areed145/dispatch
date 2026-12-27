@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `GET /api/measures` and the MCP tool `get_measures` say how well the last days of alarms and cases were handled: the time to accept
+  and to decide, what ended with nobody accepting it, late steps, pages and handovers (#113).
 - A page rule can say `{thing}`: the name Lattice has for what the event is about, so a page to approve a command says which equipment
   (#120). It is the id when Lattice has no name for it or can't be asked. It needs `lattice.url`.
 - A step can ask Helm for a command and wait for it (areed145/relay#225): `command` on a step, with its `action`, `params`, `target`, `reason`,
