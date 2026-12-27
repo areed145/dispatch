@@ -15,12 +15,13 @@ this Dispatch works are counted, not the copies a hub has of [other sites' cases
 | `decided` | From a case opening to its first [decision](cases.md#decisions). Declining or merging a case is one |
 | `undecided` | Cases that ended and still wait for somebody to say what they decided |
 | `steps`, `steps_late` | Steps with a time they were due by, and those that ran past it |
-| `pages` | `rings` is how often a phone was rung, and `busiest` who was rung most. `asked` is the pages that wanted an answer: `answered` by a person, `passed` (over before anyone did) or `waiting`. `unrouted` reached nobody |
-| `handovers` | Shifts handed over: how many were `offered`, `accepted`, had a note that somebody wrote (`written`, not only the list Dispatch drafts) and weren't answered in time (`late`) |
+| `pages` | `rings` is how often a phone was rung, whatever it was about, and `busiest` who was rung most. `asked` is the steps somebody was rung about: `answered` by a person, counted from the first ring however often it rang, `passed` (over before anyone did) or `waiting`. `unrouted` reached nobody. How long a command waits for approval is Helm's to say |
+| `handovers` | Shifts handed over: how many were `offered`, `accepted`, had something `written` in the note besides the list Dispatch drafts, and weren't answered in time (`late`) |
 
 A time (`accepted`, `decided`, `answered`) has a `count`, a median (`median_s`) and the longest (`longest_s`), in seconds. The count
 comes first for a reason: a median of two cases says little. One that hasn't happened yet has no time, so a case that nobody
-accepted for a day isn't in the median. It shows as `waiting`, or as `passed`. Read the two together.
+accepted for a day isn't in the median. It shows as `waiting`, or as `passed`. Read the two together. An
+alarm whose step somebody finished without accepting it first is one of those too.
 
 Dispatch doesn't say what a good number is. That is for the site's
 [alarm philosophy](https://areed145.github.io/relay/ops-os/).

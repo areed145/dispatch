@@ -139,6 +139,7 @@ class Handover(BaseModel):
     escalated: bool = False
     settled: datetime | None = None
     settled_by: str | None = None
+    written: bool = Field(False, description="Whether a person put something in the note, beside the first draft of it")
 
     @property
     def to(self) -> str:
@@ -147,12 +148,6 @@ class Handover(BaseModel):
     @property
     def open(self) -> bool:
         return self.state is HandoverState.OFFERED
-
-    @property
-    def written(self) -> bool:
-        """Whether a person put something in the note, beside the first draft of it."""
-        n = self.note
-        return any(x.strip() for x in (n.watch, n.unusual)) or n.summary.strip() not in ("", drafted(self).strip())
 
     def items(self) -> list[str]:
         """The id of everything in its scope."""
@@ -401,6 +396,8 @@ class Handovers:
             h.person, h.role, h.note = person, role, note or Note()
             if not h.note.summary.strip():
                 h.note.summary = drafted(h)
+            first = {*drafted(h).splitlines(), *drafted(self._scoped(by, None, commands, problems)).splitlines()}
+            h.written = any(x.strip() and x not in first for x in (*h.note.summary.splitlines(), h.note.watch, h.note.unusual))
             self._offer(h)
         self.svc.page()
         return h

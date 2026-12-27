@@ -47,12 +47,12 @@ class Rung(BaseModel):
 
 
 class PagesAnswered(BaseModel):
-    rings: int = Field(0, description="Times a page went out with a sound; one can be about several cases")
+    rings: int = Field(0, description="Times a page went out with a sound, whatever it was about; one can be about several cases")
     busiest: Rung | None = Field(None, description="Who was rung most")
-    asked: int = Field(0, description="Pages that asked for an answer, one for each case or event")
+    asked: int = Field(0, description="Steps that somebody was rung about and had to answer, however often it rang")
     answered: Took = Field(default_factory=Took, description="From the first ring to a person answering")
-    passed: int = Field(0, description="Over before anyone answered, such as when the alarm cleared")
-    waiting: int = Field(0, description="Unanswered, and still going")
+    passed: int = Field(0, description="Over before a person answered, such as when the alarm cleared")
+    waiting: int = Field(0, description="Not answered yet")
     unrouted: int = Field(0, description="Reached nobody, because nobody held the role")
 
 
@@ -110,23 +110,44 @@ def _pages(db: Database, since: str) -> PagesAnswered:
             for person in said.get("to") or []:
                 heard[person] = heard.get(person, 0) + 1
     rows = db.query(  # one that was only told asks for no answer
-        "SELECT state, sent, settled, by FROM dispatch_pages WHERE created >= ? AND "
-        "((sent IS NOT NULL AND state != 'told') OR state = 'unrouted')",
+        "SELECT p.task_id AS task_id, p.state AS state, p.sent AS sent, p.settled AS settled, p.by AS by FROM dispatch_pages p "
+        "JOIN dispatch_tasks t ON t.id = p.task_id WHERE t.created >= ? AND p.state != 'told'",
         (since,),
     )
-    asked = [r for r in rows if r["state"] != "unrouted"]
-    answered = [r for r in asked if r["state"] == "answered" and ActorKind.of(r["by"] or "service:") is ActorKind.PERSON]
-    waiting = sum(r["state"] in ("sent", "waiting") for r in asked)
+    steps: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        steps.setdefault(r["task_id"], []).append(r)
+    waits, asked, waiting, unrouted = list[tuple[str, str]](), 0, 0, 0
+    for of in steps.values():
+        # one whose alarm cleared before it went out was only a note, sent once it was over
+        rang = [r["sent"] for r in of if r["sent"] and (r["settled"] is None or r["sent"] < r["settled"])]
+        ended = [r for r in of if r["state"] == "answered"]
+        by_person = [r["settled"] for r in ended if ActorKind.of(r["by"] or "service:") is ActorKind.PERSON]
+        if not rang:
+            unrouted += any(r["state"] == "unrouted" for r in of)
+            continue
+        asked += 1
+        if by_person:
+            waits.append((min(rang), min(by_person)))
+        else:
+            waiting += any(r["state"] in ("sent", "waiting") for r in of)
     top = min(heard, key=lambda p: (-heard[p], p), default=None)
     return PagesAnswered(
         rings=rings,
         busiest=Rung(person=top, rings=heard[top]) if top else None,
-        asked=len(asked),
-        answered=took((r["sent"], r["settled"]) for r in answered),
-        passed=len(asked) - len(answered) - waiting,
+        asked=asked,
+        answered=took(waits),
+        passed=asked - len(waits) - waiting,
         waiting=waiting,
-        unrouted=len(rows) - len(asked),
+        unrouted=unrouted,
     )
+
+
+def _late(step: dict[str, Any], until: str) -> bool:
+    """Whether it ran past its time, also when nothing was running then to say so."""
+    if step["escalated"]:
+        return True
+    return bool((until if step["state"] in ("ready", "claimed") else step["updated"]) > step["due"])
 
 
 def _handovers(made: list[Handover]) -> HandoversMade:
@@ -153,7 +174,7 @@ def measure(db: Database, handovers: Handovers, site: str, days: int, at: dateti
         (since,),
     )
     steps = db.query(
-        "SELECT due, escalated FROM dispatch_tasks WHERE created >= ? AND (due IS NOT NULL OR escalated = 1)", (since,)
+        "SELECT state, due, escalated, updated FROM dispatch_tasks WHERE created >= ? AND due IS NOT NULL", (since,)
     )
     return Measures(
         site=site,
@@ -170,7 +191,7 @@ def measure(db: Database, handovers: Handovers, site: str, days: int, at: dateti
         decided=took((r["opened"], r["at"]) for r in decided),
         undecided=sum(r["decision_owed_by"] is not None for r in cases),
         steps=len(steps),
-        steps_late=sum(bool(r["escalated"]) for r in steps),
+        steps_late=sum(_late(r, str(iso(until))) for r in steps),
         pages=_pages(db, since),
         handovers=_handovers(handovers.shifts(start)),
     )

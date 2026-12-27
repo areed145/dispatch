@@ -30,14 +30,15 @@ ALARMS: dict[str, Any] = {
 PAGING = {"batch": "0s", "escalation": {"ops": [{"to": "ops"}, {"to": "boss", "after": "10m"}]}}
 
 
+def make(**kw: Any) -> DispatchService:
+    raw = {"site": "lake", "store": "memory", "processes": {"cold": COLD}, "triggers": [ALARMS], "paging": PAGING}
+    cfg = Config.model_validate(raw | {"roles": {"kate": ["ops"], "sam": ["boss"]}} | kw)
+    return DispatchService(cfg, Database("memory"), MemoryBus("dispatch", "lake"))
+
+
 @pytest.fixture
 async def svc() -> DispatchService:
-    raw = {"site": "lake", "store": "memory", "processes": {"cold": COLD}, "triggers": [ALARMS], "paging": PAGING}
-    s = DispatchService(
-        Config.model_validate(raw | {"roles": {"kate": ["ops"], "sam": ["boss"]}}),
-        Database("memory"),
-        MemoryBus("dispatch", "lake"),
-    )
+    s = make()
     await s.connect()
     return s
 
@@ -95,6 +96,37 @@ async def test_rings_count_every_level_and_who_heard_most(svc: DispatchService) 
     assert p.busiest and (p.busiest.person, p.busiest.rings) == ("kate", 1)
 
 
+async def test_an_answer_counts_from_the_first_ring_also_after_the_step_ran_late(svc: DispatchService) -> None:
+    case = await alert(svc, "cold")
+    svc.page()
+    earlier(svc, case, minutes=76)
+    svc.sweep(now() + timedelta(hours=2))  # the first page ends, and another goes out for the late step
+    svc.page()
+    await svc.accept(case, "kate")
+    p = svc.measures().pages
+    assert (p.asked, p.answered.count, p.passed) == (1, 1, 0)
+    assert p.answered.median_s == pytest.approx(76 * 60, abs=5)
+
+
+async def test_a_note_about_an_alarm_that_was_over_already_is_no_ring() -> None:
+    svc = make(paging=PAGING | {"escalation": {"ops": [{"to": "ops", "after": "10m"}]}})
+    await svc.connect()
+    await alert(svc, "blip")
+    await alert(svc, "blip", "closed")
+    svc.page(now() + timedelta(minutes=1))
+    assert svc.db.query("SELECT kind FROM dispatch_events WHERE kind = 'work.page.cleared'")  # the note went out
+    p = svc.measures().pages
+    assert (p.rings, p.asked, p.passed) == (0, 0, 0)
+
+
+async def test_a_step_finished_late_while_nothing_watched(svc: DispatchService) -> None:
+    case = await alert(svc, "cold")
+    svc.db.execute("UPDATE dispatch_tasks SET due = ?", (iso(now() - timedelta(minutes=1)),))
+    assert svc.measures().steps_late == 1  # nothing has swept yet
+    await svc.accept(case, "kate")
+    assert svc.measures().steps_late == 1
+
+
 async def test_decisions_and_late_steps(svc: DispatchService) -> None:
     case = await alert(svc, "cold")
     earlier(svc, case, minutes=30)
@@ -111,11 +143,17 @@ async def test_decisions_and_late_steps(svc: DispatchService) -> None:
 
 
 async def test_handovers_of_a_shift_and_whether_they_say_anything(svc: DispatchService) -> None:
-    said = await svc.handovers.offer("kate", person="sam", note=Note(summary="Quiet night"))
-    await svc.handovers.accept(said.id, "sam")
-    await svc.handovers.offer("sam", person="kate", note=Note(summary="  "))  # Dispatch says what is open
+    case = await alert(svc, "cold")
+    await svc.accept(case, "kate")
+    draft = (await svc.handovers.draft("kate"))["note"]["summary"]
+    same = await svc.handovers.offer("kate", person="sam", note=Note(summary=draft))  # sent on as it was drafted
+    await svc.accept(await alert(svc, "later"), "kate")
+    await svc.handovers.accept(same.id, "sam")
+    said = await svc.handovers.offer("sam", person="kate", note=Note(summary=draft + "\nThe pump is noisy"))
+    assert said.written and not same.written
+    await svc.handovers.offer("kate", person="sam", note=Note(watch="The sky"))
     h = svc.measures().handovers
-    assert (h.offered, h.accepted.count, h.written, h.late) == (2, 1, 1, 0)
+    assert (h.offered, h.accepted.count, h.written, h.late) == (3, 1, 2, 0)
 
 
 async def test_only_the_days_asked_for(svc: DispatchService) -> None:
