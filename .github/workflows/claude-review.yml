@@ -3,7 +3,7 @@ name: Claude review
 # Reviews every pull request against CLAUDE.md (which points at the Ops OS conventions) and posts inline comments.
 # Needs the Claude GitHub App on the repo and a CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY secret; without one
 # the job skips. The review stops by itself on a pull request it has commented on before, or takes for trivial, and that is no
-# failure to it, so the last step looks for what it wrote: a check that is green has a review behind it.
+# failure to it, so the last step looks for what it wrote, and warns when it only skimmed.
 # Written by relay/tools/sync_devkit.py; change it there, not here.
 on:
   pull_request:
@@ -36,6 +36,7 @@ jobs:
         with:
           fetch-depth: 1
       - if: steps.auth.outputs.ok == 'true'
+        id: review
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -49,6 +50,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SINCE: ${{ steps.auth.outputs.since }}
+          LOG: ${{ steps.review.outputs.execution_file }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
         run: |
@@ -67,5 +69,14 @@ jobs:
           elif [[ "$last" < "$SINCE" ]]; then
             echo "::warning::This run reviewed nothing. The last review was at $last, so what was pushed after it was not reviewed."
           else
-            echo "Reviewed at $last."
+            # A full review starts seven agents: three that prepare it and four that read the change. Fewer is a skim.
+            agents=$(jq '[.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use")
+              | select(.name == "Agent" or .name == "Task")] | length' "$LOG" 2>/dev/null) || agents=""
+            if [ -z "$agents" ]; then
+              echo "::warning::Commented at $last, but its log can't be read, so nobody knows how closely it looked."
+            elif [ "$agents" -lt 7 ]; then
+              echo "::warning::Only skimmed: the review started $agents agents, and a full one starts at least seven. Have somebody review it."
+            else
+              echo "Reviewed at $last with $agents agents."
+            fi
           fi
