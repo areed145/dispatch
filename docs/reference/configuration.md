@@ -217,4 +217,4 @@ paging:
 | `events[].person` | The event's field that names one person to page, such as `data.placed_by`. They get one page, with no more levels. Needs `to`, whose levels are paged when the field names nobody here, or an agent |
 | `events[].quiet` | `true` for something to know and not to answer: one page to the first level, without a sound, and no more levels. One about something more than 10 minutes ago isn't sent. Needs `to`; takes no `answered_by` or `mark` |
 | `events[].about` | `case` or `command`: what a tap opens |
-| `events[].title`, `message`, `mark` | Templates with `{site}`, `{kind}`, `{time}`, `{title}` (the case's), `{thing}` (what Lattice calls the first thing the event is about; its id when Lattice has no name for it or can't be asked) and `{data[...]}`. `mark` is put on the open step |
+| `events[].title`, `message`, `mark` | Templates with `{site}` (the one the event is about), `{kind}`, `{time}`, `{title}` (the case's), `{thing}` (what Lattice calls the first thing the event is about; its id when Lattice has no name for it or can't be asked) and `{data[...]}`. `mark` is put on the open step |
