@@ -24,8 +24,8 @@ is stored once and causation can name it.
 | `work.case.triaged` | A person accepted, declined or merged a case in triage, with the `label` for its source (`true`, `false`, `consequential`) and the `source` it came from |
 | `work.case.closed`, `work.case.cancelled` | The case ended, with its outcome and, for a trigger's case, `alerts`: each alert's state (`open` or `cleared`) |
 | `work.task.created` | A step opened as a task, with the case's title and priority (so a pager can say what it is) |
-| `work.task.claimed`, `.released`, `.handed_off` | Who has it changed. A hand-off from a handover has its `handover_id` and the note as `summary` |
-| `work.task.completed` | Finished, with its result |
+| `work.task.claimed`, `.released`, `.handed_off` | Who has it changed. A hand-off from a handover has its `handover_id` and the note as `summary`. When someone else handed it off, `assignee` says who had it |
+| `work.task.completed` | Finished, with its result. When someone else finished it, `assignee` says who had it |
 | `work.task.cancelled` | Its case ended first, by closing, or by being cancelled, declined or merged. One for each step still open, after the case's own event: the `step`, the `assignee` and `queue` that had it, and the case's outcome as the `reason` |
 | `work.task.escalated` | It ran past its SLA, with the case's `title`, its `step` and `priority`, and the `queue` or `assignee` that has it now |
 | `work.task.marked` | Something its holder should know was put on it (`mark`), such as a command that wasn't approved in time |

@@ -111,6 +111,10 @@ claimed from there: `o` on the case in the [console](../reference/console.md), `
 [MCP](../reference/mcp.md), or `POST /tasks/{id}/handoff`. A task with a **form** (a JSON Schema) accepts only a result
 that fits it.
 
+Anyone may finish a step that someone else has, or hand it to a queue or an agent, so that work goes on while its holder is
+away. The case's history then says who had it. Only a person may finish a person's step: an agent or a service finishes its
+own, and those nobody has.
+
 ## My work
 
 `GET /work?for=<person>` lists what waits on someone: tasks assigned to them, then unclaimed tasks in their roles'

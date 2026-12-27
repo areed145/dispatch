@@ -103,7 +103,8 @@ def build_server(svc: DispatchService) -> Any:
         task_id: str, by: str, result: dict[str, Any] | None = None, decided: str = "", why: str = ""
     ) -> dict[str, Any]:
         """Finish a task. result must fit the task's form; {"close": "<outcome>"} closes the case early. When the task's
-        decision is set, a person also says what they decided, and why unless it is one of its options."""
+        decision is set, a person also says what they decided, and why unless it is one of its options. Only a person can finish
+        a task that a person has."""
         made = DecisionMade(decided=decided, why=why) if decided or why else None
         return await svc.complete(task_id, me(by), result, made)
 
