@@ -50,6 +50,9 @@ from .oncall import OnCall, Override, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging
 from .processes import NextSteps, Process, Processes, StepsProcess
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
+from .retired import CONSUMER as RETIRED_CONSUMER
+from .retired import PATTERN as RETIRED_PATTERN
+from .retired import RETIRED, RetiredThings
 from .retrospectives import (
     FollowUp,
     Retrospective,
@@ -157,6 +160,7 @@ CREATE TABLE IF NOT EXISTS dispatch_overrides (
 ALERTS = "_alerts"
 RANG = "_rang"  # the alarms that rang since they joined a case that was set aside, by alert
 MERGED_INTO = "_merged_into"
+ENDED_RETIRED = "_ended_retired"  # one of its alarms ended because what it watched is gone, so a person closes the case
 # What a case may be joined on: the trigger that opened it and the entity its first alert is about, or is a knock-on of.
 GROUP = "_group"
 # What Lattice said is downstream of the case's entities when it opened: [{id, name, kind, depth}], nearest first.
@@ -307,6 +311,7 @@ class DispatchService:
         self.commands = Commands(self)
         self.handovers = Handovers(self, cfg.handover)
         self.shelf = Shelf(self)
+        self.retired = RetiredThings(self)
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
         self.decisions = DecisionStore(db)
@@ -318,6 +323,7 @@ class DispatchService:
         self.sites.fill()
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
+        self._deaf_to_lattice = False  # Relay carries nothing of Lattice's here, or not yet: tried again with each sweep
         # what Lattice last said is wrong with a trigger's areas, by its name, and the areas it said it of
         self._misplaced_now: dict[str, tuple[AreaRule, list[str]]] = {}
         self._areas_changed = asyncio.Event()
@@ -391,6 +397,7 @@ class DispatchService:
         if self.retrospective_rule().rule.unconfirmed:
             name = "dispatch-unconfirmed"
             out["", name] = Wanted("command", "unconfirmed", "control.*.command.unconfirmed", name)
+        out["", RETIRED_CONSUMER] = Wanted("thing", "retired", RETIRED_PATTERN, RETIRED_CONSUMER)
         return list(out.values())
 
     def _from_setups(self, *, aside: bool) -> list[tuple[str, str, str]]:
@@ -439,13 +446,22 @@ class DispatchService:
                         if w.kind == "trigger"
                         else self._page_on(w.of, w.pattern)
                         if w.kind == "page"
+                        else self.retired.heard
+                        if w.kind == "thing"
                         else self._unconfirmed
                     )
                     self._heard.pop(name, None)  # changing it stops it first, so until it is back nothing reads there
                     await self.bus.consume(w.pattern, name, handler)
                     self.consumers.reads(name, w.pattern)
                     self._heard[name] = w.pattern
+                    if w.kind == "thing":
+                        self._deaf_to_lattice = False
                 except Exception as e:
+                    if w.kind == "thing":  # work goes on without it, and a site need not have a Lattice
+                        if not self._deaf_to_lattice:
+                            log.info("not hearing what is retired in Lattice, will try again: %s", e or type(e).__name__)
+                        self._deaf_to_lattice = True
+                        continue
                     self.unheard[name] = f"{w.pattern}: {e or type(e).__name__}"
                     log.error("can't listen to %s: %s", w.pattern, e or type(e).__name__)
 
@@ -1207,7 +1223,7 @@ class DispatchService:
                     await self.hub.pass_over_agents()
                 except Exception:
                     log.exception("passing over the hub's agents failed")
-            if self.unheard and self._reading.is_set():
+            if (self.unheard or self._deaf_to_lattice) and self._reading.is_set():
                 await self._subscribe()
             try:
                 await self.handovers.move_commands()
@@ -1307,7 +1323,10 @@ class DispatchService:
 
     def case_detail(self, case_id: str) -> dict[str, Any]:
         if copy := self.sites.detail(case_id):
-            return copy
+            about = [*(copy.get("entities") or []), *(e for a in copy.get("alerts") or [] for e in a.get("entities") or [])]
+            gone = {r["id"]: r for r in copy.get("retired") or []}  # the site may not hear Lattice, or this node may not
+            gone |= {r.id: r.model_dump(mode="json") for r in self.retired.among(about)}
+            return copy | {"retired": list(gone.values())}
         c = self.case(case_id)
         c.aside = self.shelf.aside(c)
         self._add_up([c])
@@ -1315,6 +1334,8 @@ class DispatchService:
         tasks = self._as_they_are([_task(r) for r in rows])
         kept = self.db.one("SELECT steps FROM dispatch_cases WHERE id = ?", (c.id,))
         put_off = self.shelf.deferral_of(c.id)
+        alerts = self.alerts_of(c)
+        about = [*c.entities, *(e for a in alerts for e in a["entities"])]
         return c.model_dump(mode="json") | {
             "deferral": put_off.model_dump(mode="json") if put_off else None,  # also when another alarm made the case loud
             "about": self.processes.get(c.process).description if c.process in self.processes else "",
@@ -1324,7 +1345,8 @@ class DispatchService:
             "retrospective": found.model_dump(mode="json") if (found := self.retrospectives.of(c.id)) else None,
             # what one would start from, so that a person sees it before they write
             "facts": [f.model_dump(mode="json") for f in self._facts(c)] if c.state is not CaseState.OPEN else [],
-            "alerts": self.alerts_of(c),
+            "alerts": alerts,
+            "retired": [r.model_dump(mode="json") for r in self.retired.among(about)],  # what it is about that is gone
             "impact": c.data.get(IMPACT) or [],
             "impact_truncated": bool(c.data.get(IMPACT_TRUNCATED)),
             "area": c.data.get(AREA),
@@ -2555,6 +2577,10 @@ class DispatchService:
         if deliver:
             self._apply(case, self.process_of(case).message(case, name, data), actor)
 
+    def note_on(self, case: Case, name: str, data: dict[str, Any], *, actor: str) -> None:
+        """Put something in a case's history, and on Relay, that its process has no say in."""
+        self._message(case, name, data, actor, deliver=False)
+
     async def clear(
         self, key: str, member: str, name: str, data: dict[str, Any], *, actor: str, hold: timedelta | None
     ) -> Case | None:
@@ -2613,11 +2639,22 @@ class DispatchService:
         case.data[ALERTS] = alerts
         if rang := case.data.get(RANG):  # when it goes off again, that is news
             case.data[RANG] = {m: names for m, names in rang.items() if m != member}
+        if data.get("reason") == RETIRED:
+            case.data[ENDED_RETIRED] = True
         self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
         self.shelf.forget(case.id, member)
         # a repair that is put off is still to do when its alarm clears, as that of a sensor that comes and goes
-        over = "open" not in alerts.values() and self.shelf.due_in(case.id) is None
+        waits = self.shelf.due_in(case.id) is not None or self._about_a_retired_thing(case)
+        over = "open" not in alerts.values() and not waits
         self._message(case, name, {**data, "member": member}, actor, deliver=over)
+
+    def _about_a_retired_thing(self, case: Case) -> bool:
+        """Whether a case is about something that Lattice no longer has. Then the end of its last alarm doesn't say that anything
+        got better, only that nobody looks any more, and a person closes it (relay#381). The close of any of its alarms may
+        have said so: a site needn't hear Lattice, and a sensor that is gone isn't the room that the case is about."""
+        if case.data.get(ENDED_RETIRED):
+            return True
+        return bool(self.retired.among([*case.entities, *(e for a in self.alerts_of(case) for e in a["entities"])]))
 
     def _merged_root(self, key: str) -> Case | None:
         """The open case that the latest case on ``key`` was merged into, following merges into merged cases."""
@@ -2840,6 +2877,8 @@ class DispatchService:
             # the root now holds the merged case's alerts, and their closes find it through the merged case (#99)
             if case.data.get(ALERTS):
                 target.data[ALERTS] = {**(target.data.get(ALERTS) or {}), **case.data[ALERTS]}
+                if case.data.get(ENDED_RETIRED):
+                    target.data[ENDED_RETIRED] = True
                 self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(target.data), target.id))
             self.db.execute(
                 "UPDATE dispatch_alerts SET case_id = ?, joined = CASE WHEN joined = 'opened' THEN 'merged' ELSE joined END "

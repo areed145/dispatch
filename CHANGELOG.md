@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A case says when a thing it is about is retired in Lattice, by whom and why (areed145/relay#381): `retired` in `GET /cases/{id}`, a line on the
+  case, and a `case.message` in its history. A person closes such a case. The end of its last alarm no longer does, since Sigint ends the alarms of what is retired. The note
+  goes away when the thing is back.
 - A case says what is being lost while its alerts are open (areed145/relay#350): `loss`, a `value` and a `unit`, added up over the things
   they are about. It comes from `data.loss` on the event, or where the trigger's `loss` says. It never changes the priority.
 - One alarm that two systems raise is one case (areed145/relay#347). With `group_by`, an alert that names another in `same_as` joins the

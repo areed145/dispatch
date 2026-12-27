@@ -6,7 +6,8 @@ A process says what happens to a case, step by step. Processes are configuration
 
 An ordered list of steps. Each completed task opens the next step; the last one closes the case with outcome `done`
 (or the result's `outcome`). A result with `"close": "<outcome>"` closes the case at that step. A message whose name
-is in `close_on` closes the case from outside, at whatever step it is.
+is in `close_on` closes the case from outside, at whatever step it is, unless the thing it is about was
+[retired in Lattice](cases.md#cases) or its repair is [put off](shelving.md).
 
 ```yaml
 processes:

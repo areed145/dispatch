@@ -74,7 +74,7 @@ async def _svc(**trigger: object) -> DispatchService:
 async def test_a_trigger_reads_open_and_close_through_one_ordered_consumer() -> None:
     s = await _svc()
     bus: MemoryBus = s.bus  # type: ignore[assignment]
-    assert bus.durables == ["dispatch-alarms"]  # one consumer per trigger, by a name that survives a restart
+    assert bus.durables == ["dispatch-retired", "dispatch-alarms"]  # one consumer per trigger, by a name that survives a restart
     await s.outbox.stop()
 
 

@@ -10,6 +10,12 @@ A case can carry a **key**. Starting a case with the key of an open case doesn't
 
 A case's **history** is every event recorded against it, in order: the same rows the outbox publishes on Relay.
 
+When a thing is **retired** in Lattice, every open case about it says so, with who retired it and why, and so does a case that is read or
+opened later. Such a case waits for a person, also when its process closes on `cleared`: Sigint ends the alarms of what is retired, and that
+says nothing about what set them off. A sensor that was taken down may be the repair itself, or the reason to look again. If the thing comes back, the case says that too. Dispatch hears of it on Relay (`lattice.*.entity.*`), so a site whose
+Relay doesn't carry Lattice's events doesn't have the note, and the hub's copy of its case does.
+[Why it doesn't close them](decisions/0005-a-retired-thing-closes-no-case.md).
+
 ## Triage
 
 A case a trigger opens with `triage: true` starts in **triage** (the way incident.io treats what an alert opens):
