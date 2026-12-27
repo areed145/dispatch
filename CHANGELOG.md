@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A site's setup says which project the site is part of (areed145/relay#451): `namespace`, the Lattice namespace with its things, the
+  node's own when left out. A trigger or page rule hears only what is about a site of its own project, so an alarm at one opens no case
+  and pages nobody in another. Areas, impact and `{thing}` are asked for in that namespace. A node whose setups name none works as before.
 - A case says when a thing it is about is retired in Lattice, by whom and why (areed145/relay#381): `retired` in `GET /cases/{id}`, a line on the
   case, and a `case.message` in its history. A person closes such a case. The end of its last alarm no longer does, since Sigint ends the alarms of what is retired. The note
   goes away when the thing is back.

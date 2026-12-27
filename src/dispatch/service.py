@@ -69,7 +69,7 @@ from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warn
 from .shelf import Shelf
 from .sites import ADDED_COLUMNS as COPY_COLUMNS
 from .sites import Hub, Sites
-from .triggers import AreaRule, Group, RuleTrigger, Trigger, covering, fits, lookup
+from .triggers import AreaRule, Group, RuleTrigger, Trigger, covering, fits, lookup, site_about
 
 log = logging.getLogger("dispatch.service")
 
@@ -525,8 +525,29 @@ class DispatchService:
     def _use(self, run: Running) -> None:
         self.run, self.cfg, self.processes, self.triggers = run, run.cfg, run.processes, run.triggers
         self._sites = {rule_id(kind, name): site for kind, name, site in self._from_setups(aside=False)}
+        # also of a setup that is left out for now: its site's alarms must not become the node's own meanwhile
+        self._namespaces = {str(r["site"]): str(ns) for r in self.setups.rows() if (ns := r["body"].get("namespace"))}
         if self.paging and run.cfg.paging:
             self.paging.use(run.cfg.paging)
+
+    # -- which project ---------------------------------------------------------------------------------------
+    def project(self, site: str | None) -> str:
+        """The project a site is part of: the namespace its setup names, else the node's own, as for the config file."""
+        return self._namespaces.get(site or "", self.cfg.lattice.namespace)
+
+    def project_about(self, env: Envelope) -> str:
+        """The project an event is about: of the site it names, else of the site its case is about, else of its source."""
+        if not self._namespaces:  # one project, so there is nothing to look up
+            return self.cfg.lattice.namespace
+        if (site := site_about(env)) is None and (case := self.case_by_correlation(env.correlation)):
+            source = case.data.get("_source") or {}
+            site = source.get("about_site") or source.get("site")
+        return self.project(site or env.source.site)
+
+    def hears(self, rule: str, env: Envelope) -> bool:
+        """Whether an event is about the project that a trigger or page rule is for: one project's alarm opens no case and
+        pages nobody in another (areed145/relay#451)."""
+        return self.project(self._sites.get(rule)) == self.project_about(env)
 
     def _held(self, cfg: Config, role: str) -> bool:
         return role in cfg.on_call.rotas or any(role in held for held in cfg.roles.values())
@@ -567,7 +588,7 @@ class DispatchService:
             theirs = {str(t.get("name")) for t in setup.triggers}
             for t in run.triggers:
                 if t.name in theirs and isinstance(t, RuleTrigger) and (a := t.cfg.areas):
-                    wrong, unasked = await self._misplaced(t, a)
+                    wrong, unasked = await self._misplaced(t, a, setup.namespace or run.cfg.lattice.namespace)
                     plan.warnings += wrong + ([unasked] if unasked else [])
             plan.warnings += self._changed_steps(run, setup) + self._lost_steps(run)
             plan.warnings += [
@@ -667,9 +688,13 @@ class DispatchService:
             to = None if person else first.get("role") or t.cfg.queue or self.cfg.default_queue
             return {"process": process, "to": to, "person": person}
 
+        parts = (subject or "").split(".")
+        at = parts[1] if len(parts) > 1 and parts[1] not in ("*", ">") else None  # the site it would come from
         out = []
         for t in self.triggers:
             if not isinstance(t, RuleTrigger) or (subject and not matches(t.cfg.open, subject)):
+                continue
+            if at and self.project(self._sites.get(rule_id("trigger", t.name))) != self.project(at):
                 continue
             try:
                 usual = starts(t, t.cfg.process)
@@ -686,9 +711,9 @@ class DispatchService:
         whys = [(r.alarm, self.unheard_rule(r.rule, run)) for r in self.recipients.all()]
         return [f"nobody hears of {alarm!r} by its recipient rule: {why}" for alarm, why in whys if why]
 
-    async def _misplaced(self, t: RuleTrigger, areas: AreaRule) -> tuple[list[str], str | None]:
+    async def _misplaced(self, t: RuleTrigger, areas: AreaRule, ns: str) -> tuple[list[str], str | None]:
         """What Lattice says is wrong with a trigger's areas, or why it couldn't be asked."""
-        wrong, unasked = await self.lattice.misplaced(list(areas.roles), areas.hierarchy)
+        wrong, unasked = await self.lattice.misplaced(list(areas.roles), areas.hierarchy, namespace=ns)
         said = f"trigger {t.name!r}: "
         return [said + why for why in wrong], f"{said}Lattice couldn't be asked about its areas: {unasked}" if unasked else None
 
@@ -697,7 +722,7 @@ class DispatchService:
         nothing new: the piece that stopped then is Lattice."""
         for t in self.triggers:
             if isinstance(t, RuleTrigger) and (a := t.cfg.areas):
-                wrong, unasked = await self._misplaced(t, a)
+                wrong, unasked = await self._misplaced(t, a, self.project(self._sites.get(rule_id("trigger", t.name))))
                 if unasked is None:
                     self._misplaced_now[t.name] = (a, wrong)
 
@@ -1145,10 +1170,14 @@ class DispatchService:
                     if why:
                         log.warning("the change to page rule %s isn't used: %s", name, why)
                 tells.append((rule, key))
-            off = change is not None and not change.on or self.sites.works(env.source.site)
+            off = (
+                (change is not None and not change.on)
+                or self.sites.works(env.source.site)
+                or not self.hears(rule_id("page", name), env)
+            )
             thing = None  # asked before anything is written, and only for a page that says it
             if env.entities and not off and any(r.names_the_thing() and r.pages_for(env) for r, _ in tells):
-                thing = await self.lattice.name(env.entities[0])
+                thing = await self.lattice.name(env.entities[0], namespace=self.project_about(env))
             with caused_by(env.id):
                 with self.db.transaction():
                     for rule, key in tells:
@@ -1201,7 +1230,11 @@ class DispatchService:
     def _handler(self, name: str) -> Any:
         async def on(env: Envelope) -> None:
             trigger = next((t for t in self.triggers if t.name == name), None)  # as it is now: a setup may change it
-            if trigger is None or (self.sites.works(env.source.site) and not isinstance(trigger, RuleTrigger)):
+            if trigger is None:
+                return
+            if not isinstance(trigger, RuleTrigger) and (
+                self.sites.works(env.source.site) or not self.hears(rule_id("trigger", name), env)
+            ):  # a rule trigger sees to this itself, since what it opened before still clears
                 return
             with caused_by(env.id):  # what the trigger writes names this message as its cause
                 await trigger.handle(env, self)
