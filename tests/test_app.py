@@ -135,5 +135,5 @@ def test_the_terminal_console_can_be_off_open_or_signed_in(monkeypatch: pytest.M
 def test_a_caller_over_mcp_without_a_token_is_an_agent() -> None:
     from dispatch.mcp_server import agent_name
 
-    names = {"kim": "agent:kim", " agent:seer ": "agent:seer", "agent": "agent", "": "agent", "service:conn": "agent:service:conn"}
-    assert {n: agent_name(n) for n in names} == names
+    given = ["kim", " agent:seer ", "agent", "", "service:conn"]
+    assert [agent_name(n) for n in given] == ["agent:kim", "agent:seer", "agent", "agent", "agent:service:conn"]
