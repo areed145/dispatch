@@ -92,3 +92,13 @@ def test_a_named_file_that_isnt_there_stops_it(tmp_path: Path, monkeypatch: pyte
         load_config()
     monkeypatch.setenv("DISPATCH_CONFIG", "")
     assert load_config()
+
+
+def test_a_refused_config_does_not_print_the_secret(tmp_path: Path) -> None:
+    f = tmp_path / "dispatch.yaml"
+    for text in ('http: {token: "hunter2-${NOPE}"}', "htpp: {token: hunter2}"):
+        f.write_text(text)
+        with pytest.raises(ValidationError) as e:
+            load_config(f)
+        assert "hunter2" not in str(e.value)
+        assert text[:4] in str(e.value)
