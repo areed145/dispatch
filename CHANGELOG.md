@@ -28,6 +28,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A page about another site, such as one that went quiet or is running out of room, says "At" that site. It said "At" the hub that
+  noticed (#59).
 - Accepting a case whose first step waits for a decision gives that step to whoever accepted, also when somebody else had claimed it to
   have a look (#121). It stayed with them. Somebody the process or the case names still keeps it.
 - When Dispatch refuses its config, the error names the setting and no longer repeats its value, which can be a token (#122).

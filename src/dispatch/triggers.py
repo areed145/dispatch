@@ -283,6 +283,9 @@ class RuleTrigger:
         }
         if self.cfg.feedback:
             out["ref"] = lookup(env, self.cfg.feedback)
+        about = lookup(env, "data.site")  # a hub says that another site went quiet, or is running out of room
+        if isinstance(about, str) and about and about != env.source.site:
+            out["about_site"] = about
         return out
 
     def process(self, env: Envelope, known: Container[str]) -> str:
