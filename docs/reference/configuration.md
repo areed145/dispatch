@@ -55,8 +55,9 @@ triggers: [...]                     # see Triggers
 
 An empty `DISPATCH_TOKEN` is the same as an unset one: it never turns off the token the file asks for. To run without a token, leave `http.token` out of the file.
 
-`${NAME}` in `http.token` reads the environment, and Dispatch won't start if it isn't set. In a caller's `token` it does
-too, and a caller whose variable is unset can't get in.
+`${NAME}` in `http.token`, `nats.password` and `nats.token` reads the environment, and Dispatch won't start if it isn't set.
+In the `token` of `lattice`, `helm` and a caller it does too, and a caller whose variable is unset can't get in. A variable
+has to be the whole value: with anything around it, or with a default, Dispatch won't start.
 
 ## Who is calling
 
