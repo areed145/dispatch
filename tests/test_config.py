@@ -81,3 +81,14 @@ def test_the_lattice_token_comes_from_the_environment(tmp_path: Path, monkeypatc
     assert load_config(f).lattice.token == "s3"
     monkeypatch.delenv("LATTICE_TOKEN")
     assert load_config(f).lattice.token is None
+
+
+def test_a_named_file_that_isnt_there_stops_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gone = tmp_path / "dispatch.yaml"
+    with pytest.raises(ValueError, match="--config names a config file that isn't there: .*dispatch.yaml"):
+        load_config(gone)
+    monkeypatch.setenv("DISPATCH_CONFIG", str(gone))
+    with pytest.raises(ValueError, match=r"\$DISPATCH_CONFIG names a config file that isn't there"):
+        load_config()
+    monkeypatch.setenv("DISPATCH_CONFIG", "")
+    assert load_config()

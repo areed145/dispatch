@@ -20,6 +20,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Dispatch doesn't start when the config file it was given isn't there (areed145/relay#422). It ran on its defaults, without the token the
+  file asks for. The image names `/etc/dispatch/dispatch.yaml`: to run it without a file, set `DISPATCH_CONFIG` to nothing.
 - A step keeps what became of its command, also when the alarm cleared and closed the case first (#124). Dispatch looked at Helm once more
   and stopped, so the step could say `confirming` for good, whether the command then worked or not.
 - Over MCP a caller without a token is an agent, whatever name it gives (#117). One that gave a person's name could accept, decline or merge a
