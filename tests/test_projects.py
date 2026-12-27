@@ -6,13 +6,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from relay import Envelope, Source
 
-from dispatch.bus import MemoryBus
+from dispatch.bus import MemoryBus, own_registry
 from dispatch.config import Config, LatticeLink
 from dispatch.db import Database, loads
 from dispatch.lattice import Lattice
-from dispatch.service import DispatchService
+from dispatch.service import DispatchService, WorkError
 from dispatch.setups import Setup
 
 
@@ -163,3 +164,68 @@ async def test_a_sites_things_are_asked_for_in_its_own_namespace() -> None:
     assert opened(svc) == ["field"]
     assert {"lookup", "hierarchies", "path", "impact"} <= {p.rsplit("/", 1)[1] for p in asked}
     assert all(p.startswith("/api/ns/field/") for p in asked), asked
+
+
+PRACTICE = FIELD | {"exercise": True}
+
+
+async def requested(svc: DispatchService) -> list[dict[str, Any]]:
+    svc.page()
+    await svc.outbox.flush()
+    bus: Any = svc.bus
+    registry = own_registry()
+    pages = [e for e in bus.published if e.kind.startswith("work.page.")]
+    for e in pages:
+        registry.check(e)
+    return [e.data for e in pages if e.kind == "work.page.requested"]
+
+
+async def test_an_exercises_pages_and_cases_say_so_and_make_no_sound() -> None:
+    svc = await node()
+    await svc.set_up("field", Setup.model_validate(PRACTICE), "adam")
+    await deliver(svc, alarm("f-1", "lake", site="field"), alarm("h-1", "lake"))
+    pages = {p["to"][0]: p for p in await requested(svc)}
+    assert pages["nora"]["title"].startswith("Exercise: ") and pages["nora"]["exercise"] and pages["nora"]["quiet"]
+    assert "exercise" not in pages["adam"] and not pages["adam"]["quiet"] and "Exercise" not in pages["adam"]["title"]
+    assert {c.process: c.exercise for c in svc.cases()} == {"field": True, "home": False}
+    [case] = [c for c in svc.cases() if c.exercise]
+    assert svc.case_detail(case.id)["exercise"] is True
+
+
+async def test_who_takes_part_hears_an_exercise_as_if_it_were_real() -> None:
+    svc = await node()
+    await svc.set_up("field", Setup.model_validate(PRACTICE | {"taking_part": ["nora"]}), "adam")
+    await deliver(svc, alarm("f-1", "field"))
+    [page] = await requested(svc)
+    assert not page["quiet"] and page["title"].startswith("Exercise: ")
+
+
+async def test_a_page_about_an_exercises_command_says_so_too() -> None:
+    svc = await node()
+    await svc.set_up("field", Setup.model_validate(PRACTICE), "adam")
+    await deliver(svc, event("control.command.pending", id="cmd_1", action="stop", site="field"))
+    [page] = await requested(svc)
+    assert page["to"] == ["nora"] and page["title"] == "Exercise: Approve stop" and page["quiet"] and page["exercise"]
+
+
+async def test_an_exercise_never_holds_up_or_joins_a_real_page() -> None:
+    svc = await node(paging=HOME["paging"] | {"batch": "5m"})
+    both = PRACTICE | {"roles": {"adam": ["pumper"]}, "taking_part": ["adam"]}
+    await svc.set_up("field", Setup.model_validate(both), "adam")
+    await deliver(svc, alarm("f-1", "field"))
+    assert [p["exercise"] for p in await requested(svc)] == [True]
+    await deliver(svc, alarm("h-1", "lake"))  # well within the batch
+    pages = await requested(svc)
+    assert len(pages) == 2 and "exercise" not in pages[1] and not pages[1]["quiet"] and pages[1]["count"] == 1
+
+
+async def test_an_exercise_is_a_project_of_its_own() -> None:
+    svc = await node()
+    for sent in (PRACTICE | {"namespace": "home"}, {k: v for k, v in PRACTICE.items() if k != "namespace"}):
+        with pytest.raises(WorkError, match="other than this node's own"):
+            await svc.set_up("field", Setup.model_validate(sent), "adam")
+    with pytest.raises(WorkError, match="which is for an exercise"):
+        await svc.set_up("field", Setup.model_validate(FIELD | {"taking_part": ["nora"]}), "adam")
+    await svc.set_up("field", Setup.model_validate(FIELD), "adam")
+    with pytest.raises(WorkError, match="field in the same namespace"):
+        await svc.set_up("pad", Setup.model_validate({"namespace": "field", "exercise": True}), "adam")

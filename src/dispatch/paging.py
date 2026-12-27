@@ -144,6 +144,11 @@ def _site(source: dict[str, Any], case: Case) -> str:
     return str(source.get("about_site") or source.get("site") or case.site)
 
 
+def site_of(case: Case) -> str:
+    """The site a case is about."""
+    return _site(case.data.get("_source") or {}, case)
+
+
 def _own_step(r: dict[str, Any]) -> bool:
     """Whether a page tells one person that a step opened as theirs."""
     return r["reason"] == "new" and r["person"] is not None
@@ -690,6 +695,8 @@ class Paging:
         about = {"entities": env.entities, "correlation": env.correlation or env.id, "site": env.source.site}
         if rule.quiet:
             about["quiet"] = True
+        if (site := self.svc.site_about(env)) and self.svc.exercise(site) is not None:
+            about["exercise"] = site
         if isinstance(alarm := lookup(env, "data.record"), str) and alarm:
             about["alarm"] = alarm  # a person can shelve it
         if case is None and not rule.to and (there := self.svc.sites.step_of(env.correlation)):  # a site works that case
@@ -743,7 +750,7 @@ class Paging:
         ):
             self._alone(partial(self._take_off, r["tag"], at))
         steps: list[Callable[[], int]] = []
-        groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+        groups: dict[tuple[str, bool, tuple[str, ...]], list[dict[str, Any]]] = {}
         for r in rows:
             try:
                 if self._held(r):  # it goes out when the case isn't quiet any more
@@ -766,8 +773,8 @@ class Paging:
             if r["reason"] == "event" or _own_step(r) or (r["why"] == "cleared" and r["tag"]):
                 steps.append(partial(self._send, [r], at))
             else:
-                groups.setdefault((r["why"], *r["to"]), []).append(r)
-        steps += [partial(self._ring, why, people, group, at) for (why, *people), group in groups.items()]
+                groups.setdefault((r["why"], self._exercise(r) is not None, tuple(r["to"])), []).append(r)
+        steps += [partial(self._ring, why, list(people), group, at) for (why, _, people), group in groups.items()]
         sent = sum(self._alone(step) for step in steps)
         for r in self.db.query("SELECT DISTINCT tag FROM dispatch_pages WHERE update_at <= ?", (iso(at),)):
             self._alone(partial(self._update, r["tag"], at))
@@ -820,6 +827,9 @@ class Paging:
 
     def _not_too_soon(self, why: str, people: list[str], group: list[dict[str, Any]], at: datetime) -> list[dict[str, Any]]:
         marks = ",".join("?" for _ in people)
+        clearing = why == "cleared"
+        if self._exercise(group[0]) is not None:  # what isn't real never holds up a page about something that is
+            why = f"exercise {why}"
         rings = self.db.query(
             f"SELECT * FROM dispatch_rings WHERE reason = ? AND at > ? AND person IN ({marks})",
             (why, iso(at - self.batch), *people),
@@ -827,7 +837,7 @@ class Paging:
         go = group
         if rings:
             rank = min(int(x["rank"]) for x in rings)
-            go = [r for r in group if why != "cleared" and Priority(r["priority"]).rank < rank]
+            go = [r for r in group if not clearing and Priority(r["priority"]).rank < rank]
             over = max(parse_time(x["at"]) or at for x in rings) + self.batch
             for r in group:
                 if r not in go:
@@ -1008,7 +1018,20 @@ class Paging:
             out[part] = _fill(template, values, standard) if template else standard
         return out
 
+    def _exercise(self, r: dict[str, Any]) -> set[str] | None:
+        """Who is taking part in the exercise a page is about. None when it is about something real."""
+        if r["case_id"]:
+            return self.svc.exercise(site_of(self.svc.case(r["case_id"])))
+        site = loads(r["data"]).get("exercise")
+        return (self.svc.exercise(site) or set()) if site else None
+
     def _record(self, kind: str, rows: list[dict[str, Any]], body: dict[str, Any]) -> None:
+        if (part := self._exercise(rows[0])) is not None:
+            body = body | {"exercise": True}
+            if "title" in body:
+                body["title"] = f"Exercise: {body['title']}"
+            if "quiet" in body and not set(body["to"]) <= part:
+                body["quiet"] = True
         cases = [self.svc.case(r["case_id"]) for r in rows if r["case_id"]]
         data = loads(rows[0]["data"])
         entities = [e for c in cases for e in c.entities] or data.get("entities") or []

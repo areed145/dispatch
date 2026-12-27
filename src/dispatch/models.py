@@ -237,5 +237,6 @@ class Case(BaseModel):
     opened: datetime
     closed: datetime | None = None
     aside: Aside | None = None
+    exercise: bool = False  # it is about a project that isn't real
     loss: Loss | None = None  # what is being lost now, over its alerts that are still open
     copied: Copied | None = None
