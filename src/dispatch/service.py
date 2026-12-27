@@ -1104,15 +1104,21 @@ class DispatchService:
             named = [(r, f"{name}#{n}" if n > 1 else name) for n, r in enumerate(rules, 1)]
             mine = [x for x in named if pattern in covering(x[0].patterns())]
             change = self._change_to(rule_id("page", name))
+            tells: list[tuple[PageRule, str]] = []
+            for rule, key in mine or named:  # none reads this pattern: the config changed a moment ago
+                if change:
+                    rule, why = self._reworded(rule, change, self.cfg, now())
+                    if why:
+                        log.warning("the change to page rule %s isn't used: %s", name, why)
+                tells.append((rule, key))
+            off = change is not None and not change.on or self.sites.works(env.source.site)
+            thing = None  # asked before anything is written, and only for a page that says it
+            if env.entities and not off and any(r.names_the_thing() and r.pages_for(env) for r, _ in tells):
+                thing = await self.lattice.name(env.entities[0])
             with caused_by(env.id):
                 with self.db.transaction():
-                    for rule, key in mine or named:  # none reads this pattern: the config changed a moment ago
-                        if change:
-                            rule, why = self._reworded(rule, change, self.cfg, now())
-                            if why:
-                                log.warning("the change to page rule %s isn't used: %s", name, why)
-                        off = change is not None and not change.on
-                        self.paging.event(rule, env, key, off=off or self.sites.works(env.source.site))
+                    for rule, key in tells:
+                        self.paging.event(rule, env, key, off=off, thing=thing)
                 self.page()
 
         return on

@@ -175,6 +175,7 @@ paging:
       to: supervisor
       about: command
       title: "Approve {data[action]} at {site}"
+      message: "{thing}: {data[reason]}"
     - name: expired
       match: control.*.command.expired
       ref: data.command_id
@@ -193,7 +194,7 @@ paging:
       person: data.placed_by
       to: supervisor
       title: "{data[by]} lifted your hold"
-      message: "On {data[target]}: {data[reason]}. Don't go back to work on it before you have placed a new one"
+      message: "On {thing}: {data[reason]}. Don't go back to work on it before you have placed a new one"
 ```
 
 | Key | Means |
@@ -212,4 +213,4 @@ paging:
 | `events[].person` | The event's field that names one person to page, such as `data.placed_by`. They get one page, with no more levels. Needs `to`, whose levels are paged when the field names nobody here, or an agent |
 | `events[].quiet` | `true` for something to know and not to answer: one page to the first level, without a sound, and no more levels. One about something more than 10 minutes ago isn't sent. Needs `to`; takes no `answered_by` or `mark` |
 | `events[].about` | `case` or `command`: what a tap opens |
-| `events[].title`, `message`, `mark` | Templates with `{site}`, `{kind}`, `{time}`, `{title}` (the case's) and `{data[...]}`. `mark` is put on the open step |
+| `events[].title`, `message`, `mark` | Templates with `{site}`, `{kind}`, `{time}`, `{title}` (the case's), `{thing}` (what Lattice calls the first thing the event is about; its id when Lattice has no name for it or can't be asked) and `{data[...]}`. `mark` is put on the open step |

@@ -1,9 +1,11 @@
 """What Dispatch asks Lattice: what a failure reaches (the entities downstream of a case's, along its ontology's impact
-relations), and which area a thing is in (the nearest place above it that a trigger's ``areas`` names).
+relations), which area a thing is in (the nearest place above it that a trigger's ``areas`` names), and what a thing is
+called.
 
-Lattice owns how things connect; Dispatch only asks, once, when a trigger opens a case, and keeps the answer on the
-case. Lattice being slow or down never holds a case back: the case opens without an impact, and goes where its process
-says. Each question is then left alone for a minute, so a backlog of alarms doesn't wait on it one by one.
+Lattice owns what things are and how they connect; Dispatch only asks, once, when a trigger opens a case or a rule pages,
+and keeps the answer there. Lattice being slow or down never holds a case or a page back: the case opens without an impact,
+and goes where its process says. Each question is then left alone for a minute, so a backlog of alarms doesn't wait on it
+one by one.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ def _plain(err: Exception) -> str:
 
 
 class LatticeLink(Model):
-    """Where to ask what a case affects and which area it is in. Off unless ``url`` is set."""
+    """Where to ask what a case affects, which area it is in and what a thing is called. Off unless ``url`` is set."""
 
     url: str | None = None
     namespace: str = "home"
@@ -107,6 +109,24 @@ class Lattice:
             self._leave("impact")
             return None
         return sorted(found.values(), key=lambda x: x["depth"])
+
+    async def name(self, entity: str) -> str | None:
+        """What Lattice calls a thing, for a page about it. None when it has no name for it, or can't be asked: whoever is
+        paged is told all the same, so this never raises and never takes longer than ``timeout`` in all."""
+        if not self._asks("name"):
+            return None
+        try:
+            async with asyncio.timeout(self.link.timeout):
+                r = await self._client().get(f"{self._ns}/entities/{quote(entity, safe='')}")
+                if r.status_code == 404:
+                    return None
+                r.raise_for_status()
+                said = r.json().get("name")
+                return str(said) if said else None
+        except Exception as err:
+            log.warning("Lattice didn't say what %s is called; asking again in %.0f s: %s", entity, PAUSE_S, _plain(err))
+            self._leave("name")
+            return None
 
     async def _one(self, place: str) -> None:
         """Learn the one thing a place names now, following merges. A GET, so a token that may only read is enough."""
