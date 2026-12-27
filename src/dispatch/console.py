@@ -307,6 +307,8 @@ def case_view(c: Row) -> RenderableType:
         ("opened", cell("opened", c.get("opened"))),
         ("id", str(c.get("id"))),
     ]
+    if loss := c.get("loss"):
+        about.insert(2, ("losing", f"{loss['value']:,.10g} {loss['unit']}"))
     if c.get("outcome"):
         about.insert(1, ("outcome", str(c["outcome"])))
     if c.get("entities"):
