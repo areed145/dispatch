@@ -2831,6 +2831,8 @@ class DispatchService:
             # the root now holds the merged case's alerts, and their closes find it through the merged case (#99)
             if case.data.get(ALERTS):
                 target.data[ALERTS] = {**(target.data.get(ALERTS) or {}), **case.data[ALERTS]}
+                if case.data.get(ENDED_RETIRED):
+                    target.data[ENDED_RETIRED] = True
                 self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(target.data), target.id))
             self.db.execute(
                 "UPDATE dispatch_alerts SET case_id = ?, joined = CASE WHEN joined = 'opened' THEN 'merged' ELSE joined END "

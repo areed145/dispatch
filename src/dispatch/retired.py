@@ -82,12 +82,13 @@ class RetiredThings:
         entity, state, into = str(data.get("id") or ""), SAYS.get(env.kind), str(data.get("into") or "") or None
         if not entity or not state or (state == "returned" and not data.get("returned")) or (state == "merged" and not into):
             return
+        at = env.time.replace(microsecond=env.time.microsecond // 1000 * 1000)  # as precise as what is kept
         cause, seq = data.get("cause") or {}, int(data.get("seq") or 0)
         by = str(cause.get("by") or "") or None
         why = str(cause.get("why") or "") or None
         with caused_by(env.id), self.db.transaction():
             had = next(iter(self._rows("id", [entity])), None)
-            if had and (datetime.fromisoformat(had["at"]), had["seq"]) >= (env.time, seq):
+            if had and (datetime.fromisoformat(had["at"]), had["seq"]) >= (at, seq):
                 return  # heard before, or something later was: Relay delivers one that failed again after those behind it
             self.db.execute("DELETE FROM dispatch_retired WHERE id = ?", (entity,))
             self.db.execute(
