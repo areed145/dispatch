@@ -182,6 +182,18 @@ async def test_a_knock_on_stays_with_its_root_and_goes_by_its_own_area_if_that_w
     assert left["tasks"][0]["queue"] == "south-pumper" and left["area"]["name"] == "LT-SOUTH0"
 
 
+async def test_the_declined_alarm_seen_a_second_way_does_not_say_where_its_knock_ons_go() -> None:
+    svc = await node(**FIELD)
+    Field(svc, unit="lt-north0", w2="lt-south0")
+    speed = at("lt-unit", "a-speed", root_entity="lt-unit", same_as="a-trip")  # joins before the well does
+    await deliver(svc, at("lt-unit", "a-trip"), speed, at("lt-w2", "a-w2", root_entity="lt-unit"))
+    [trip] = svc.cases()
+    await svc.decline(trip.id, "nora", "a test of the panel")
+    [left] = [svc.case_detail(c.id) for c in svc.cases() if c.id != trip.id]
+    assert left["tasks"][0]["queue"] == "south-pumper" and left["area"]["name"] == "LT-SOUTH0"
+    assert [a["id"] for a in left["alerts"]] == ["a-w2"]
+
+
 async def test_an_alarm_that_repeats_is_not_asked_about_again() -> None:
     svc = await node(**FIELD)
     lattice = Field(svc, w1="lt-north0")

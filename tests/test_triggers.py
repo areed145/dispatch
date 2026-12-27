@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from relay import Envelope, Source
 from dispatch.bus import MemoryBus
 from dispatch.decisions import DecisionMade
 from dispatch.models import CaseState, Priority, Triage
-from dispatch.service import DispatchService
+from dispatch.service import GROUP, DispatchService
 
 SIGINT = Source(service="sigint", site="lake")
 
@@ -541,3 +542,155 @@ async def test_a_piece_that_stops_again_soon_opens_a_case_that_stays_open() -> N
     [second] = [c for c in s.cases() if c.id != first.id]
     assert second.state is CaseState.OPEN
     await s.outbox.stop()
+
+
+# -- one alarm seen two ways (relay#347) ----------------------------------------------------------------------------
+async def _joined(s: DispatchService, case_id: str) -> list[tuple[str, str]]:
+    return [(a["id"], a["joined"]) for a in s.case_detail(case_id)["alerts"]]
+
+
+async def test_the_same_alarm_seen_another_way_joins_the_first_ones_case_however_old() -> None:
+    s = await _svc(**GROUPED, window="1h", apart=["gas-high"])
+    await _deliver(s, opened("a-low", "lt-w1", record="gas-high"))
+    [case] = s.cases()
+    late = opened("a-scada", "lt-w1", "lt-w1", record="gas-high", same_as="a-low")
+    late.time = late.time + timedelta(hours=9)
+    await _deliver(s, late, late)  # delivered twice
+    assert [c.id for c in s.cases()] == [case.id] and len(s.case_detail(case.id)["tasks"]) == 1
+    assert await _joined(s, case.id) == [("a-low", "opened"), ("a-scada", "same")]
+    await _deliver(s, alert("closed", "a-low"))
+    assert s.case(case.id).state is CaseState.OPEN  # the control system still says so
+    await _deliver(s, alert("closed", "a-scada"))
+    assert s.case(case.id).state is CaseState.CLOSED
+
+
+async def test_a_fault_of_its_own_seen_again_during_a_trip_stays_out_of_the_trips_case() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(
+        s,
+        opened("a-low", "lt-w1"),
+        opened("a-trip", "lt-unit"),
+        opened("a-w2", "lt-w2", "lt-unit"),
+        opened("a-scada", "lt-w1", "lt-w1", same_as="a-low"),
+        opened("a-w2s", "lt-w2", "lt-unit", same_as="a-w2"),
+    )
+    [own], [trip] = s.cases(entity="lt-w1"), s.cases(entity="lt-unit")
+    assert await _joined(s, own.id) == [("a-low", "opened"), ("a-scada", "same")]
+    assert await _joined(s, trip.id) == [("a-trip", "opened"), ("a-w2", "grouped"), ("a-w2s", "same")]
+
+
+async def test_it_follows_the_first_one_into_a_merged_case() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-power", "lt-power"), opened("a-low", "lt-w1"))
+    [power], [low] = s.cases(entity="lt-power"), s.cases(entity="lt-w1")
+    await s.merge(low.id, power.id, "jo")
+    await _deliver(s, opened("a-scada", "lt-w1", "lt-w1", same_as="a-low"))
+    assert (await _joined(s, power.id))[-1] == ("a-scada", "same")
+
+
+async def test_declining_an_alarm_declines_both_ways_of_seeing_it_and_not_its_knock_ons() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(
+        s,
+        opened("a-trip", "lt-unit"),
+        opened("a-speed", "lt-unit", "lt-unit", same_as="a-trip"),
+        opened("a-w1", "lt-w1", "lt-unit"),
+        opened("a-w1s", "lt-w1", "lt-unit", same_as="a-w1"),
+    )
+    [trip] = s.cases()
+    await s.decline(trip.id, "jo", "a test of the panel")
+    [left] = s.cases(state=CaseState.OPEN)
+    assert await _joined(s, left.id) == [("a-w1", "opened"), ("a-w1s", "same")]
+
+
+@pytest.mark.parametrize("first", ["a-trip", "a-speed"])
+async def test_when_both_open_again_either_may_be_first(first: str) -> None:
+    s = await _svc(**GROUPED)
+    trip, speed = opened("a-trip", "lt-unit"), opened("a-speed", "lt-unit", "lt-unit", same_as="a-trip")
+    await _deliver(s, trip, speed, alert("closed", "a-trip"), alert("closed", "a-speed"))
+    again = [opened("a-trip", "lt-unit"), opened("a-speed", "lt-unit", "lt-unit", same_as="a-trip")]
+    await _deliver(s, *(again if first == "a-trip" else again[::-1]))
+    [case] = s.cases(state=CaseState.OPEN)
+    assert dict(await _joined(s, case.id)) == {"a-trip": "same", "a-speed": "same"} | {first: "opened"}
+    await s.decline(case.id, "jo", "a test")
+    assert s.cases(state=CaseState.OPEN) == []
+
+
+async def test_the_second_way_of_seeing_it_leaves_the_priority_a_person_gave() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-trip", "lt-unit"))
+    [case] = s.cases()
+    await s.update_case(case.id, "jo", priority=Priority.LOW)
+    await _deliver(s, opened("a-speed", "lt-unit", "lt-unit", same_as="a-trip"))
+    assert s.case(case.id).priority is Priority.LOW
+    await _deliver(s, opened("a-w1", "lt-w1", "lt-unit"))
+    assert s.case(case.id).priority is Priority.NORMAL  # a more urgent knock-on still raises it
+
+
+async def test_a_more_urgent_second_way_raises_the_case() -> None:
+    urgent = {"field": "data.severity", "map": {"critical": "urgent", "warning": "high"}}
+    s = await _svc(**{**GROUPED, "priority": urgent})
+    await _deliver(s, opened("a-speed", "lt-unit", severity="warning"))
+    await _deliver(s, opened("a-trip", "lt-unit", "lt-unit", same_as="a-speed", severity="critical"))
+    [case] = s.cases()
+    assert case.priority is Priority.URGENT
+
+
+async def test_one_that_opens_again_goes_where_the_same_alarm_is_now() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-trip", "lt-unit"), opened("a-low", "lt-w1", "lt-unit"), opened("a-w2", "lt-w2", "lt-unit"))
+    [trip] = s.cases()
+    await _deliver(s, alert("closed", "a-low"), alert("closed", "a-trip"))  # a-w2 keeps the trip's case open
+    await _deliver(s, opened("a-scada", "lt-w1"), opened("a-low", "lt-w1", "lt-w1", same_as="a-scada"))
+    [own] = [c for c in s.cases(state=CaseState.OPEN) if c.id != trip.id]
+    assert await _joined(s, own.id) == [("a-scada", "opened"), ("a-low", "same")]
+    assert {a["id"]: a["state"] for a in s.case_detail(trip.id)["alerts"]}["a-low"] != "open"
+    await _deliver(s, alert("closed", "a-scada"), alert("closed", "a-low"))
+    assert s.case(own.id).state is CaseState.CLOSED and s.case(trip.id).state is CaseState.OPEN
+
+
+async def test_a_more_urgent_second_way_joins_a_case_from_before_grouping() -> None:
+    s = await _svc(**{**GROUPED, "priority": {"field": "data.severity", "map": {"critical": "urgent"}}})
+    await _deliver(s, opened("a-speed", "lt-unit"))
+    [case] = s.cases()
+    old = {k: v for k, v in case.data.items() if k != GROUP}
+    s.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (json.dumps(old), case.id))
+    await _deliver(s, opened("a-trip", "lt-unit", "lt-unit", same_as="a-speed", severity="critical"))
+    assert await _joined(s, case.id) == [("a-speed", "opened"), ("a-trip", "same")]
+    assert s.case(case.id).priority is Priority.URGENT
+
+
+async def test_a_close_finds_the_case_an_alert_went_back_to() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-trip", "lt-unit"), opened("a-low", "lt-w1", "lt-unit"), alert("closed", "a-low"))
+    await _deliver(s, opened("a-scada", "lt-w1"), opened("a-low", "lt-w1", "lt-w1", same_as="a-scada"))
+    await _deliver(s, opened("a-pump", "lt-p1", "lt-w1"), alert("closed", "a-scada"), alert("closed", "a-low"))
+    await _deliver(s, opened("a-x", "lt-w1", "lt-unit"), opened("a-low", "lt-w1", "lt-unit", same_as="a-x"))
+    [trip] = s.cases(entity="lt-unit")
+    assert {a["id"]: a["state"] for a in s.case_detail(trip.id)["alerts"]}["a-low"] == "open"
+    await _deliver(s, *(alert("closed", i) for i in ("a-low", "a-x", "a-trip", "a-pump")))
+    assert s.cases(state=CaseState.OPEN) == []
+
+
+async def test_declining_reaches_a_third_way_that_names_the_second() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(
+        s,
+        opened("a", "lt-unit"),
+        opened("b", "lt-unit", "lt-unit", same_as="a"),
+        opened("c", "lt-unit", "lt-unit", same_as="b"),
+    )
+    [case] = s.cases()
+    await s.decline(case.id, "jo", "a test")
+    assert s.cases(state=CaseState.OPEN) == []
+
+
+async def test_the_first_one_follows_the_second_into_a_merged_case() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-power", "lt-power"), opened("a-speed", "lt-unit", "lt-unit", same_as="a-trip"))
+    [power], [speed] = s.cases(entity="lt-power"), s.cases(entity="lt-unit")
+    await s.merge(speed.id, power.id, "jo")
+    await _deliver(s, opened("a-trip", "lt-unit"))
+    assert (await _joined(s, power.id))[-1] == ("a-trip", "same")
+    await s.decline(power.id, "jo", "a test")
+    assert s.cases(state=CaseState.OPEN) == []

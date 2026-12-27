@@ -7,6 +7,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- One alarm that two systems raise is one case (areed145/relay#347). With `group_by`, an alert that names another in `same_as` joins the
+  case that one is in, with no `window` and also when the alarm is `apart`. It is listed there as `joined: same`, isn't counted as a
+  knock-on on the page, and doesn't get a case again when a person declines the first. `same_as` on the trigger says where the event
+  has it, by default `data.same_as`.
 - A person can shelve one alarm for a while with a reason, or defer a case's repair until a date with the limits that hold meanwhile
   (areed145/relay#54, areed145/relay#68). Neither pages nor runs late until then, and both end by themselves: an alarm that is still on
   opens its case, and a deferred repair escalates. `POST /cases/{id}/shelve`, `/defer` and `/resume`, `/shelved`, `/deferrals`, the MCP

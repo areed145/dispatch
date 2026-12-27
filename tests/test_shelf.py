@@ -876,3 +876,16 @@ async def test_what_a_step_said_already_is_kept_when_its_repair_is_due() -> None
     await svc.shelf.defer(case.id, "adam", due=now() + DAY, reason="Snow")
     await later(svc, DAY + timedelta(seconds=2))
     assert svc.task(task.id).mark == "The repair was deferred until now: Snow. Nobody approved the command in time"
+
+
+async def test_an_alarm_that_two_systems_raise_is_shelved_once_and_comes_back_as_one_case() -> None:
+    """relay#347: both alerts have the same record and are about the same thing, so shelving one holds the other too."""
+    svc = await node(triggers=[ALARMS | {"triage": False, "group_by": "data.root_entity"}])
+    await deliver(svc, went_off("a-1"))
+    [case] = svc.cases()
+    await svc.shelf.shelve_case(case.id, "adam", until=now() + HOUR, reason="Painting the door")
+    await deliver(svc, went_off("a-2", same_as="a-1"))
+    assert [c.id for c in svc.cases()] == [case.id] and [a["id"] for a in svc.case_detail(case.id)["alerts"]] == ["a-1"]
+    await later(svc, HOUR + timedelta(seconds=1))
+    assert [c.id for c in svc.cases()] == [case.id]
+    assert [(a["id"], a["joined"]) for a in svc.case_detail(case.id)["alerts"]] == [("a-1", "opened"), ("a-2", "same")]
