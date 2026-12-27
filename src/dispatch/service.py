@@ -2687,8 +2687,8 @@ class DispatchService:
 
     async def accept(self, case_id: str, by: str) -> dict[str, Any]:
         """Take a case out of triage: it goes live, the clock to respond starts now, and the triage task is done. One that
-        waits for a decision stays open instead, with whoever accepted: they finish it by saying what they decided. So does one
-        that asks Helm for a command, which it does from now."""
+        waits for a decision stays open instead, with whoever accepted unless the process or the case names somebody: they
+        finish it by saying what they decided. So does one that asks Helm for a command, which it does from now."""
         with self.db.transaction():
             case = self._in_triage(case_id, by)
             t = now()
@@ -2705,12 +2705,16 @@ class DispatchService:
             if task and (task.command or self._undecided(case, task) is not None):
                 if task.command:
                     self.commands.ask(task.id)
+                step = self.step_named(case, task.step)
+                named = (step.person if step else None) or case.data.get("assignee")
+                # who only claimed the step to look at it no longer has it; who the process or the case names keeps it
+                holder = task.assignee if task.assignee and task.assignee == named else by
                 self._keep(case, by)
                 self.db.execute(
-                    "UPDATE dispatch_tasks SET state = 'claimed', assignee = COALESCE(assignee, ?), updated = ? WHERE id = ?",
-                    (by, iso(t), task.id),
+                    "UPDATE dispatch_tasks SET state = 'claimed', assignee = ?, updated = ? WHERE id = ?",
+                    (holder, iso(t), task.id),
                 )
-                self.event("claimed", task, case, by, assignee=task.assignee or by)
+                self.event("claimed", task, case, by, assignee=holder)
                 self.answered(task, by)
             elif task:  # the triage step is finished by accepting; the process opens what comes next
                 self.db.execute(

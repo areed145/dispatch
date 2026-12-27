@@ -329,6 +329,21 @@ async def test_accepting_leaves_the_decision_to_whoever_accepted(process: dict[s
     assert done["state"] == ("closed" if len(process["steps"]) == 1 else "open")
 
 
+async def test_accepting_takes_the_decision_from_who_had_only_claimed_it() -> None:
+    s, case = await started({"requires_decision": True, "steps": [{"name": "triage"}]}, triage=True)
+    await s.claim(step(s, case)["id"], "kim")
+    await s.accept(case, "adam")
+    assert (step(s, case)["state"], step(s, case)["assignee"]) == ("claimed", "adam")
+    assert [t.assignee for t in s.work_for("kim")] == []
+
+
+@pytest.mark.parametrize(("person", "given"), [("kim", {}), (None, {"assignee": "kim"})])
+async def test_accepting_leaves_the_decision_with_who_is_named_for_it(person: str | None, given: dict[str, str]) -> None:
+    s, case = await started({"requires_decision": True, "steps": [{"name": "triage", "person": person}]}, triage=True, **given)
+    await s.accept(case, "adam")
+    assert step(s, case)["assignee"] == "kim"
+
+
 async def test_an_agent_cant_claim_a_step_that_waits_for_a_decision(svc: DispatchService) -> None:
     case = await alert(svc, "a-1")
     await svc.accept(case, "adam")
