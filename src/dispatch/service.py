@@ -45,7 +45,7 @@ from .handover import Handovers, HandoverState
 from .helm import Helm
 from .lattice import Lattice, Reach
 from .measures import MOST_DAYS, Measures, measure
-from .models import ActorKind, Aside, Case, CaseState, Priority, Step, StepDecision, Task, TaskState, Triage
+from .models import MOST_LOST, ActorKind, Aside, Case, CaseState, Loss, Priority, Step, StepDecision, Task, TaskState, Triage
 from .oncall import OnCall, Override, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging
 from .processes import NextSteps, Process, Processes, StepsProcess
@@ -137,6 +137,7 @@ CREATE TABLE IF NOT EXISTS dispatch_alerts (
   start    TEXT,
   alarm    TEXT,
   site     TEXT,
+  loss     TEXT,
   PRIMARY KEY (case_id, member)
 );
 CREATE INDEX IF NOT EXISTS dispatch_alerts_key ON dispatch_alerts (key);
@@ -184,6 +185,7 @@ ADDED_COLUMNS = [
     ("dispatch_tasks", "mark", "TEXT"),
     ("dispatch_alerts", "alarm", "TEXT"),
     ("dispatch_alerts", "site", "TEXT"),
+    ("dispatch_alerts", "loss", "TEXT"),
     ("dispatch_tasks", "command", "TEXT"),
     ("dispatch_tasks", "asking", "INTEGER NOT NULL DEFAULT 0"),
     ("dispatch_consumers", "lender", "TEXT"),
@@ -1308,6 +1310,7 @@ class DispatchService:
             return copy
         c = self.case(case_id)
         c.aside = self.shelf.aside(c)
+        self._add_up([c])
         rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (c.id,))
         tasks = self._as_they_are([_task(r) for r in rows])
         kept = self.db.one("SELECT steps FROM dispatch_cases WHERE id = ?", (c.id,))
@@ -1328,6 +1331,33 @@ class DispatchService:
             "pages": self.paging.of(c) if self.paging else [],
             "history": self.outbox.history(c.id),
         }
+
+    def _add_up(self, cases: list[Case]) -> None:
+        """Say on each case what it is losing now: the sum over the things its open alerts are about (areed145/relay#350).
+        Two alerts about one thing count once, as the larger, since a well can't lose its production twice. Units can't be
+        added, so of several only that of the first alert counts."""
+        by = {c.id: c for c in cases if c.state is CaseState.OPEN}
+        ids, found = list(by), dict[str, dict[str, Loss]]()
+        for i in range(0, len(ids), 500):
+            some = ids[i : i + 500]
+            rows = self.db.query(
+                "SELECT case_id, member, entities, start, loss FROM dispatch_alerts WHERE loss IS NOT NULL "
+                f"AND case_id IN ({', '.join('?' * len(some))}) ORDER BY at, member",
+                some,
+            )
+            for r in rows:
+                if (by[r["case_id"]].data.get(ALERTS) or {}).get(r["member"]) != "open":
+                    continue
+                things, loss = found.setdefault(r["case_id"], {}), Loss.model_validate(loads(r["loss"]))
+                same = (loads(r["start"])["group"] or {}).get("same") if r["start"] else None
+                about = r["entities"] if loads(r["entities"]) else same or r["member"]  # nobody says what it is about
+                if things and next(iter(things.values())).unit != loss.unit:
+                    continue
+                if about not in things or loss.value > things[about].value:
+                    things[about] = loss
+        for case_id, things in found.items():
+            of = list(things.values())
+            by[case_id].loss = Loss(value=min(sum(x.value for x in of), MOST_LOST), unit=of[0].unit)
 
     def alerts_of(self, case: Case) -> list[dict[str, Any]]:
         """Every alert counted against a case, in the order they joined it: what it says, what it is about, whether it
@@ -1392,6 +1422,7 @@ class DispatchService:
         own = [_case(r) for r in self.db.query(sql, args)] if site in (None, self.cfg.site) else []
         for c in own:
             c.aside = self.shelf.aside(c)
+        self._add_up(own)
         copies = self.sites.cases(
             state=state,
             process=process,
@@ -1593,6 +1624,7 @@ class DispatchService:
         area: dict[str, Any] | None = None,
         alarm: str | None = None,
         into: str | None = None,
+        loss: Loss | None = None,
     ) -> Case:
         """Start a case. With a ``key`` that matches an open case, that case is returned and counted again instead.
 
@@ -1606,7 +1638,8 @@ class DispatchService:
         ``impact`` is what Lattice says is downstream of the entities, kept on the case and sent when it opens.
         ``to`` is the role whose queue the first step goes to, whoever the process names (:mod:`dispatch.recipients`),
         and ``area`` the place that role has, or why no area says who hears. ``alarm`` is the name of the alarm it is
-        about, which a person can shelve it by (:mod:`dispatch.shelf`), and ``into`` a case it joins if that is open."""
+        about, which a person can shelve it by (:mod:`dispatch.shelf`), and ``into`` a case it joins if that is open.
+        ``loss`` is what is lost while the alert is open (:meth:`_add_up`)."""
         proc = self.processes.get(process)
         root: Case | None = None
         with self.db.transaction():
@@ -1629,6 +1662,7 @@ class DispatchService:
                     "group": group.model_dump(mode="json") if group else None,
                     **({"to": to} if to else {}),
                     **({"alarm": alarm} if alarm else {}),
+                    **({"loss": loss.model_dump()} if loss else {}),
                 }
                 self._group(root, key, member, priority, start, actor)
         if root:
@@ -1646,7 +1680,8 @@ class DispatchService:
                     alerts[member] = "open"
                     existing.data[ALERTS] = alerts
                     self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(existing.data), existing.id))
-                    self._add_alert(existing.id, member, key, title, entities or [], "repeated", alarm=alarm, source=source)
+                    self._add_alert(existing.id, member, key, title, entities or [], "repeated", alarm=alarm, source=source,
+                                    loss=loss)
                     if new:
                         start = {"title": title, "to": to, "queue": queue, "source": source, "alarm": alarm}
                         self._no_longer_quiet(existing, was, member, start, entities or [])
@@ -1734,7 +1769,8 @@ class DispatchService:
                 if impact.truncated:
                     opened["impact_truncated"] = True
             if member is not None:
-                self._add_alert(case.id, member, key, title, case.entities, "opened", alarm=alarm, source=source)
+                self._add_alert(case.id, member, key, title, case.entities, "opened", alarm=alarm, source=source,
+                                loss=loss)
             self.outbox.record("case.opened", case.id, opened, entities=case.entities, correlation=case.correlation, actor=actor)
             self._apply(case, proc.start(case), actor)
             if key and member is not None:
@@ -1753,10 +1789,11 @@ class DispatchService:
         start: dict[str, Any] | None = None,
         alarm: str | None = None,
         source: dict[str, Any] | None = None,
+        loss: Loss | None = None,
     ) -> None:
         self.db.execute(
-            "INSERT INTO dispatch_alerts (case_id, member, key, title, entities, joined, at, start, alarm, site) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (case_id, member) DO NOTHING",
+            "INSERT INTO dispatch_alerts (case_id, member, key, title, entities, joined, at, start, alarm, site, loss) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (case_id, member) DO UPDATE SET loss = excluded.loss",
             (
                 case_id,
                 member,
@@ -1768,6 +1805,7 @@ class DispatchService:
                 dumps(start) if start else None,
                 alarm if isinstance(alarm, str) else None,
                 (source or {}).get("site"),
+                dumps(loss.model_dump()) if loss else None,
             ),
         )
 
@@ -1846,7 +1884,8 @@ class DispatchService:
         case.data[ALERTS] = alerts
         alarm, source = start.get("alarm"), start.get("source")
         joined = "same" if same else "grouped"
-        self._add_alert(case.id, member, key, start["title"], start["entities"], joined, start, alarm, source)
+        loss = Loss.model_validate(start["loss"]) if start.get("loss") else None
+        self._add_alert(case.id, member, key, start["title"], start["entities"], joined, start, alarm, source, loss)
         self.db.execute(
             "UPDATE dispatch_cases SET data = ?, occurrences = occurrences + 1 WHERE id = ?", (dumps(case.data), case.id)
         )
@@ -2736,6 +2775,7 @@ class DispatchService:
                 s: dict[str, Any] = loads(r["start"])
                 within = s.pop("respond_within_s")
                 s["priority"] = Priority(s["priority"])
+                s["loss"] = Loss.model_validate(loads(r["loss"])) if r["loss"] else None  # as it said last
                 s["group"] = Group.model_validate(s["group"]) if s["group"] else None
                 s["process"] = self._still_here(s["process"], s["group"], case)
                 if not s.get("to"):  # else a person said who hears about that alarm
@@ -2828,7 +2868,9 @@ class DispatchService:
         """Open cases waiting in triage, oldest first."""
         rows = self.db.query("SELECT * FROM dispatch_cases WHERE state = 'open' AND triage = 'pending' ORDER BY opened")
         copies = self.sites.cases(state=CaseState.OPEN, process=None, entity=None, triage=Triage.PENDING, decision_owed_by=None)
-        return sorted([*map(_case, rows), *copies], key=lambda c: c.opened)
+        own = [_case(r) for r in rows]
+        self._add_up(own)
+        return sorted([*own, *copies], key=lambda c: c.opened)
 
     def sweep(self, at: datetime | None = None) -> list[str]:
         """Escalate every open task past its due time, once: raise its priority, and move it if its step says where."""

@@ -352,6 +352,98 @@ async def test_a_case_that_affects_more_than_lattice_counts_says_so() -> None:
     assert "1 or more, such as lake/Water" in drawn.export_text()
 
 
+def bbl(value: float, unit: str = "bbl/d") -> dict[str, object]:
+    return {"value": value, "unit": unit}
+
+
+def losing(s: DispatchService, case_id: str) -> tuple[float, str] | None:
+    """What a case is losing, which the list of cases and its own page agree on."""
+    found = next(c for c in s.cases() if c.id == case_id).loss
+    assert s.case_detail(case_id)["loss"] == (found.model_dump() if found else None)
+    return (found.value, found.unit) if found else None
+
+
+async def test_a_case_adds_up_what_its_open_alerts_lose() -> None:
+    """relay#350: a trip is worth the wells it took down, for as long as each is down."""
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-trip", "lt-unit"))
+    [trip] = s.cases()
+    assert losing(s, trip.id) is None
+    await _deliver(s, opened("a-w1", "lt-w1", "lt-unit", loss=bbl(90)), opened("a-w2", "lt-w2", "lt-unit", loss=bbl(410)))
+    assert losing(s, trip.id) == (500, "bbl/d") and s.case(trip.id).priority is trip.priority
+    drawn = Console(record=True, width=200)
+    drawn.print(case_view(s.case_detail(trip.id)))
+    assert "500 bbl/d" in drawn.export_text()
+    await _deliver(s, alert("closed", "a-w2"))
+    assert losing(s, trip.id) == (90, "bbl/d")
+    await _deliver(s, opened("a-w2", "lt-w2", "lt-unit", loss=bbl(410)))  # down again
+    assert losing(s, trip.id) == (500, "bbl/d")
+    await _deliver(s, *(alert("closed", a) for a in ("a-trip", "a-w1", "a-w2")))
+    assert s.case(trip.id).state is CaseState.CLOSED and losing(s, trip.id) is None
+
+
+async def test_two_alarms_about_one_thing_lose_it_once() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(
+        s,
+        opened("a-low", "lt-w1", loss=bbl(90)),
+        opened("a-seen", "lt-w1", "lt-w1", same_as="a-low", loss=bbl(90)),
+        opened("a-dead", "lt-w1", "lt-w1", loss=bbl(410)),
+    )
+    [case] = s.cases()
+    assert losing(s, case.id) == (410, "bbl/d")
+    await _deliver(s, alert("closed", "a-dead"), alert("closed", "a-low"))
+    assert losing(s, case.id) == (90, "bbl/d")  # it still stands, seen the other way
+
+
+async def test_one_alarm_seen_twice_counts_once_when_nobody_says_what_it_is_about() -> None:
+    s = await _svc(**GROUPED)
+    first, second = opened("a-1", "x", loss=bbl(90)), opened("a-2", "x", "x", same_as="a-1", loss=bbl(90))
+    first.entities, second.entities = [], []
+    await _deliver(s, first, second)
+    [case] = s.cases()
+    assert len(s.case_detail(case.id)["alerts"]) == 2 and losing(s, case.id) == (90, "bbl/d")
+
+
+async def test_an_alert_that_opens_again_loses_what_it_says_now() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-trip", "lt-unit"), opened("a-w1", "lt-w1", "lt-unit", loss=bbl(90)), alert("closed", "a-w1"),
+                   opened("a-w1", "lt-w1", "lt-unit", loss=bbl(300)))
+    [case] = s.cases()
+    assert losing(s, case.id) == (300, "bbl/d")
+    await s.decline(case.id, "jo")
+    [left] = s.cases(state=CaseState.OPEN)
+    assert losing(s, left.id) == (300, "bbl/d")
+
+
+async def test_numbers_too_large_to_be_true_still_leave_the_cases_listed() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-w1", "lt-w1", loss=bbl(9e14)), opened("a-w2", "lt-w2", "lt-w1", loss=bbl(9e14)))
+    [case] = s.cases()
+    assert losing(s, case.id) == (1e15, "bbl/d")
+
+
+async def test_what_is_lost_goes_with_the_alerts_when_a_person_merges_or_declines() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-trip", "lt-unit"), opened("a-w1", "lt-w1", "lt-unit", loss=bbl(90)),
+                   opened("a-w9", "lt-w9", loss=bbl(5)))
+    trip, own = s.cases(entity="lt-unit")[0], s.cases(entity="lt-w9")[0]
+    await s.merge(own.id, trip.id, "jo")
+    assert losing(s, trip.id) == (95, "bbl/d") and losing(s, own.id) is None
+    await s.decline(trip.id, "jo", "the speed sensor failed")
+    [left] = s.cases(state=CaseState.OPEN)
+    assert losing(s, left.id) == (90, "bbl/d")
+
+
+async def test_units_that_differ_are_not_added_and_a_wrong_loss_opens_the_case_all_the_same() -> None:
+    s = await _svc(**GROUPED)
+    wrong = [90, {"value": "many", "unit": "bbl/d"}, {"value": -1, "unit": "bbl/d"}, {"value": 1e308, "unit": "bbl/d"}]
+    await _deliver(s, opened("a-trip", "lt-unit", loss=bbl(10)), opened("a-w1", "lt-w1", "lt-unit", loss=bbl(3, "MMscf/d")),
+                   *(opened(f"a-x{i}", f"lt-x{i}", "lt-unit", loss=x) for i, x in enumerate(wrong)))
+    [trip] = s.cases()
+    assert losing(s, trip.id) == (10, "bbl/d") and trip.occurrences == 6
+
+
 async def test_lattice_being_down_never_holds_a_case_back() -> None:
     s = await _svc(**GROUPED, impact={})
     s.lattice, asked = _lattice(httpx.ConnectError("down"))
