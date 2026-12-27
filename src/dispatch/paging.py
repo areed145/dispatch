@@ -745,7 +745,8 @@ class Paging:
         )
         # first, because a new page can take the place of one that goes
         for r in self.db.query(
-            "SELECT DISTINCT tag FROM dispatch_pages WHERE state NOT IN ('waiting', 'sent', 'told', 'clearing') AND update_at <= ?",
+            "SELECT DISTINCT tag FROM dispatch_pages WHERE state NOT IN ('waiting', 'sent', 'told', 'clearing') "
+            "AND update_at <= ?",
             (iso(at),),
         ):
             self._alone(partial(self._take_off, r["tag"], at))
