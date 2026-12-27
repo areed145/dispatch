@@ -1030,6 +1030,65 @@ async def test_a_page_about_several_late_steps_drops_the_one_that_is_done() -> N
     assert on_phones(s) == {}
 
 
+async def _mine_and_the_queues() -> tuple[DispatchService, str, str, str]:
+    """One page to adam about two late steps: his own, and one in the queue he is on call for."""
+    s = await _svc(**LATE)
+    mine, queues = sorted(await briefed(s, "a-1", "a-2"), key=lambda c: s.case(c).title)
+    await s.handoff(await step_of(s, queues), "sue", queue="on-call")
+    s.sweep(after(hours=2))
+    both = pages(s)[-1]
+    assert both["reason"] == "overdue" and both["count"] == 2 and both["to"] == ["adam"]
+    return s, mine, queues, both["tag"]
+
+
+@pytest.mark.parametrize("done", ["mine", "queues", "cleared"])
+async def test_a_page_about_your_late_step_and_a_queues_says_which_is_left(done: str) -> None:
+    s, mine, queues, tag = await _mine_and_the_queues()
+    if done == "cleared":
+        await deliver(s, alert("closed", "a-2"))
+    else:
+        await s.complete(await step_of(s, mine if done == "mine" else queues), "adam")
+    s.page(after(hours=2, seconds=1))
+    left = on_phones(s)[tag]
+    assert left["count"] == 1 and left["case_id"] == (queues if done == "mine" else mine) and left["quiet"]
+    if done != "mine":
+        await s.complete(await step_of(s, mine), "adam")
+        s.page(after(hours=2, seconds=2))
+        assert tag not in on_phones(s)
+
+
+async def test_a_refused_page_that_another_replaced_doesnt_ring_again() -> None:
+    s = await _svc({"batch": "0s"})
+    await deliver(s, alert("opened", "a-1", "ent_1"), alert("opened", "a-2", "ent_2"))
+    first = pages(s)[0]
+    s.page(after(minutes=6))
+    n = len(pages(s))
+    assert s.paging and not s.paging.resend("work.page.requested", first)
+    s.page(after(minutes=7))
+    assert len(pages(s)) == n
+
+
+async def test_a_refused_update_doesnt_put_older_words_back() -> None:
+    s = await _svc(**LATE)
+    [case] = await briefed(s, "a-1")
+    s.sweep(after(hours=2))
+    late = on_phones(s)[case]
+    assert s.paging and not s.paging.resend("work.page.updated", late | {"quiet": True})
+    s.page(after(hours=2, seconds=1))
+    again = on_phones(s)[case]
+    assert again["quiet"] and again["title"] == late["title"] and again["count"] == 1
+
+
+async def test_a_refused_withdrawal_is_sent_again_when_the_new_page_is_someone_elses() -> None:
+    s = await _svc(**BRIEFED)
+    [case] = await briefed(s, "a-1")
+    await s.handoff(await step_of(s, case), "adam", queue="on-call")
+    s.page(after(minutes=1))
+    [gone] = [p for p in pages(s) if p.get("withdraw")]
+    assert s.paging and not s.paging.resend("work.page.updated", gone)  # adam is on call: the new page is his
+    assert s.paging.resend("work.page.updated", gone | {"to": ["kate"]})
+
+
 async def test_a_refused_page_rings_again_without_the_others_about_its_case() -> None:
     s = await _svc(**BRIEFED)
     await deliver(s, alert("opened", "a-1"))

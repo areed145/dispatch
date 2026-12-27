@@ -120,6 +120,22 @@ async def test_who_had_a_step_before_it_rang_and_gave_it_up_didnt_answer_the_rin
     assert (p.asked, p.answered.count, p.waiting) == (1, 0, 1)
 
 
+async def test_a_page_that_told_someone_about_their_own_step_asks_for_no_answer(svc: DispatchService) -> None:
+    case = await alert(svc, "a")
+    svc.page()
+    await svc.accept(case, "adam")
+    task = svc.open_step(svc.case(case))
+    assert task and svc.paging
+    svc.paging.given(task, svc.case(case), "agent:seer")
+    svc.page()
+    before = svc.measures().pages
+    await svc.complete(task.id, "adam")
+    svc.page(now() + timedelta(seconds=1))
+    [told] = [p for p in svc.paging.of(svc.case(case)) if p["state"] == "over"]
+    after = svc.measures().pages
+    assert told["task_id"] == task.id and (after.asked, after.answered) == (before.asked, before.answered)
+
+
 async def test_a_note_about_an_alarm_that_was_over_already_is_no_ring() -> None:
     svc = make(paging=PAGING | {"escalation": {"ops": [{"to": "ops", "after": "10m"}]}})
     await svc.connect()
