@@ -59,6 +59,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- What checks a person's sign-in is now `id_token.py`, the same file in every piece, copied from Relay's developer kit (areed145/relay#416).
+  Who gets in, and what they may do, is as before.
 - The review check on a pull request fails when nothing was reviewed and warns when it was only skimmed, and the drills job runs every drill in Relay's `drill/`
   (areed145/relay#406). It prints how
   the review ended, in the review's own words (areed145/relay#419).
