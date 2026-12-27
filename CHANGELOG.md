@@ -12,6 +12,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- What was learned from a big case is asked of whoever had it as it closed (#114). It went to who had an earlier step, or to who was on call
+  when nothing was done yet.
 - The step after an agent's late one goes to whom the alarm's recipient rule names (#74). An agent's step that ran late and moved to
   people counted as their first, so the next one went where the process says. A step that people hand to an agent still counts as theirs.
 - Dispatch no longer loses a request to Helm or Lattice now and then (#106). It lets an idle connection go before the

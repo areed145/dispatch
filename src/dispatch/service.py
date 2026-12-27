@@ -159,6 +159,8 @@ AREA = "_area"
 AREAS_S = 300.0  # how often Lattice is asked which things the areas are now
 # The commands for the case that Helm never saw take effect: [{id, action, at}].
 UNCONFIRMED = "_unconfirmed"
+# Who had the case as it closed. Its open steps are cancelled then, and a command can turn out unconfirmed later.
+HAD = "_had"
 
 # Columns added after the first release, for stores made before them.
 ADDED_COLUMNS = [
@@ -1952,7 +1954,8 @@ class DispatchService:
 
     def _close(self, case: Case, outcome: str, state: CaseState, actor: str) -> None:
         t = now()
-        owed = self._on_it(case) if state is CaseState.CLOSED and self._lacks_decision(case) else None
+        had = self._on_it(case) if state is CaseState.CLOSED else None  # before its open steps are cancelled
+        owed = had if had and self._lacks_decision(case) else None
         rows = self.db.query(
             "UPDATE dispatch_tasks SET state = 'cancelled', updated = ? WHERE case_id = ? AND state IN ('ready', 'claimed') "
             "RETURNING *",
@@ -1977,7 +1980,11 @@ class DispatchService:
         for task in sorted(map(_task, rows), key=lambda x: (x.created, x.id)):  # after the case's own event
             self._event("cancelled", task, case, actor, step=task.step, assignee=task.assignee, queue=task.queue, reason=outcome)
         if state is CaseState.CLOSED:
-            self._ask_to_look_back(self.case(case.id), actor)
+            over = self.case(case.id)
+            if had and over.data.get(ALERTS):
+                over.data[HAD] = had
+                self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(over.data), over.id))
+            self._ask_to_look_back(over, actor)
 
     # -- retrospectives --------------------------------------------------------------------------------------
     def retrospective_rule(self) -> RuleSeen:
@@ -2019,7 +2026,7 @@ class DispatchService:
             return
         lost = case.data.get(UNCONFIRMED) or []
         because = self.retrospective_rule().rule.because(case, len(case.data[ALERTS]), len(lost), case.closed)
-        who = self._on_it(case) or self._was_to_have_it(case) if because else None
+        who = case.data.get(HAD) or self._on_it(case) or self._was_to_have_it(case) if because else None
         if who is None:
             return
         self.db.execute(
