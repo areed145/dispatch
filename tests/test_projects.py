@@ -208,6 +208,14 @@ async def test_a_page_about_an_exercises_command_says_so_too() -> None:
     assert page["to"] == ["nora"] and page["title"] == "Exercise: Approve stop" and page["quiet"] and page["exercise"]
 
 
+async def test_a_page_rules_words_name_the_site_an_event_is_about() -> None:
+    svc = await node()
+    rule = FIELD["paging"]["events"][0] | {"title": "Approve a command at {site}"}
+    await svc.set_up("field", Setup.model_validate(FIELD | {"paging": FIELD["paging"] | {"events": [rule]}}), "adam")
+    await deliver(svc, event("control.command.pending", id="cmd_1", action="stop", site="field"))
+    assert [p["title"] for p in await requested(svc)] == ["Approve a command at field"]
+
+
 async def test_an_exercise_never_holds_up_or_joins_a_real_page() -> None:
     svc = await node(paging=HOME["paging"] | {"batch": "5m"})
     both = PRACTICE | {"roles": {"adam": ["pumper"]}, "taking_part": ["adam"]}

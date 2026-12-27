@@ -676,7 +676,7 @@ class Paging:
         case = self.svc.case_by_correlation(env.correlation)
         task = self.svc.open_step(case) if case else None
         words = _Safe(
-            site=env.source.site,
+            site=self.svc.site_about(env),
             kind=env.kind,
             title=case.title if case else "",
             time=self._clock(env.time),

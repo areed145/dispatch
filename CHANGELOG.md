@@ -38,6 +38,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `{site}` in a page rule's words is the site the event is about (#148). On a node that works for several, the page about a command at an
+  airport named the node's own site.
 - The automatic review of a pull request waits for the agents it starts, and no longer ends with nothing reviewed (areed145/relay#427).
 - A page that told someone about a step of theirs, new or late, is taken off their phone without a sound once the step is done, released
   or handed on, or its case is over (#82). It stayed there. A page about several late steps says which are left.
