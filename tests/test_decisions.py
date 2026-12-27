@@ -229,6 +229,7 @@ async def test_past_decisions_about_a_thing(svc: DispatchService) -> None:
 
 async def test_the_http_api_and_mcp_have_it(svc: DispatchService) -> None:
     from fastmcp import Client
+    from fastmcp.exceptions import ToolError
 
     from dispatch.mcp_server import build_server
 
@@ -253,7 +254,9 @@ async def test_the_http_api_and_mcp_have_it(svc: DispatchService) -> None:
         assert tools["list_decisions"].annotations and tools["list_decisions"].annotations.readOnlyHint
         assert len((await mcp.call_tool("list_decisions", {"entity": "ent_KITCHEN"})).structured_content["result"]) == 2
         made = {"case_id": case, "person": "adam", "decided": "Go home", "why": "It is warm"}
-        assert len((await mcp.call_tool("decide_case", made)).structured_content["decisions"]) == 3
+        with pytest.raises(ToolError, match="person"):
+            await mcp.call_tool("decide_case", made)
+        assert len(svc.case_detail(case)["decisions"]) == 2
 
 
 async def test_nobody_closes_it_by_saying_that_the_alarm_cleared(svc: DispatchService) -> None:
