@@ -12,6 +12,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The step after an agent's late one goes to whom the alarm's recipient rule names (#74). An agent's step that ran late and moved to
+  people counted as their first, so the next one went where the process says. A step that people hand to an agent still counts as theirs.
 - Dispatch no longer loses a request to Helm or Lattice now and then (#106). It lets an idle connection go before the
   other piece does, so a request can't go out just as that one hangs up.
 - Accepting a case no longer gets around the decision it needs (#90). A triage step that waits for one stays open with whoever
