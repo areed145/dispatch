@@ -94,9 +94,10 @@ one page, and the case stays open until the last alert clears.
   coincidence would cost too much, such as gas at a well during a compressor trip. It can still be the root of others.
 - One alarm can be seen two ways, such as by Sigint's limit and by the control system's own alarm, and Sigint then names the first
   alert in the second's `same_as`. The second joins the first one's open case, however old that case is, and also when `apart` lists the
-  alarm. It rings nobody, leaves the case's priority as it is, and the page doesn't count it as a knock-on. If a person declines the
-  case, neither of the two in it comes back. One that alerts after its case has ended opens a new one, since the alarm still stands and
-  nobody has it.
+  alarm. It rings nobody and leaves the case's priority as it is, unless it is more urgent than the first one was, and the page
+  doesn't count it as a knock-on. If a person declines the
+  case, neither of the two in it comes back. One that alerts after the first has cleared opens a case of its own, since Sigint then calls it a new
+  alarm, and so does one whose case has ended.
 - If a person merges the root's case into another, later knock-ons follow it there.
 - If a person declines the root as a false alarm, its knock-ons weren't its consequences: those still open get a new
   case together, back in triage.

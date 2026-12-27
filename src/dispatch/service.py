@@ -1585,7 +1585,11 @@ class DispatchService:
             if member is not None:
                 case.data[ALERTS] = {member: "open"}
             if group is not None:
-                case.data[GROUP] = {"trigger": group.trigger, "about": [group.root] if group.root else case.entities}
+                case.data[GROUP] = {
+                    "trigger": group.trigger,
+                    "about": [group.root] if group.root else case.entities,
+                    "priority": priority.value,  # what the alert asked for, whatever a person makes of it (_group)
+                }
                 if group.same:  # who asked, so that the alert it names can find it if it opens again (_named_by)
                     case.data[GROUP] |= {"same": group.same, "member": member}
             if impact:
@@ -1664,12 +1668,11 @@ class DispatchService:
         )
 
     def joins(self, key: str, group: Group | None, member: str) -> Case | None:
-        """The open case the alert ``member`` on ``key`` would join instead of opening one: the one on its key, the one it
-        is already grouped in, the one that has the same alarm (:meth:`_same_case`), or the newest one of ``group``'s
+        """The open case the alert ``member`` on ``key`` would join instead of opening one: the one on its key, the one that
+        has the same alarm (:meth:`_same_case`), the one it is already grouped in, or the newest one of ``group``'s
         trigger about its root and opened in its window (followed into the case a person merged that one into)."""
-        if found := self.open_case_by_key(key) or self._grouped_case(key):
-            return found
-        if group and (found := self._same_case(group, member)):
+        same = self._same_case(group, member) if group else None
+        if found := self.open_case_by_key(key) or same or self._grouped_case(key):
             return found
         if group is None or group.root is None:
             return None
@@ -1719,8 +1722,8 @@ class DispatchService:
     def _group(self, case: Case, key: str, member: str, priority: Priority, start: dict[str, Any], actor: str) -> None:
         """Count a knock-on alert, or one that is the same alarm as another, against the case it joins: one of its alerts,
         with no triage, task or page of its own.
-        A more urgent knock-on raises the case and its open tasks, and rings (:meth:`Paging.raised`). The same alarm again
-        says nothing new, so it leaves the case at the priority a person may have given it."""
+        A more urgent one raises the case and its open tasks, and rings (:meth:`Paging.raised`). The same alarm again only
+        does if it is more urgent than the first one was: else it says nothing new, and a person may have lowered the case."""
         alerts = dict(case.data.get(ALERTS) or {})
         if alerts.get(member) == "open":
             return  # the same message again
@@ -1748,7 +1751,12 @@ class DispatchService:
             correlation=case.correlation,
             actor=actor,
         )
-        raised = not same and priority.rank < case.priority.rank
+        raised = priority.rank < case.priority.rank
+        if raised and same:
+            first = self.db.one("SELECT * FROM dispatch_alerts WHERE case_id = ? AND member = ?", (case.id, group["same"]))
+            if first and (first["start"] or first["joined"] == "opened"):
+                asked = loads(first["start"])["priority"] if first["start"] else case.data[GROUP].get("priority")
+                raised = not asked or priority.rank < Priority(asked).rank
         if raised:
             self._set_priority(case, priority, actor)
         if self.paging:

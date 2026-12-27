@@ -626,6 +626,28 @@ async def test_the_second_way_of_seeing_it_leaves_the_priority_a_person_gave() -
     assert s.case(case.id).priority is Priority.NORMAL  # a more urgent knock-on still raises it
 
 
+async def test_a_more_urgent_second_way_raises_the_case() -> None:
+    urgent = {"field": "data.severity", "map": {"critical": "urgent", "warning": "high"}}
+    s = await _svc(**{**GROUPED, "priority": urgent})
+    await _deliver(s, opened("a-speed", "lt-unit", severity="warning"))
+    await _deliver(s, opened("a-trip", "lt-unit", "lt-unit", same_as="a-speed", severity="critical"))
+    [case] = s.cases()
+    assert case.priority is Priority.URGENT
+
+
+async def test_one_that_opens_again_goes_where_the_same_alarm_is_now() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-trip", "lt-unit"), opened("a-low", "lt-w1", "lt-unit"), opened("a-w2", "lt-w2", "lt-unit"))
+    [trip] = s.cases()
+    await _deliver(s, alert("closed", "a-low"), alert("closed", "a-trip"))  # a-w2 keeps the trip's case open
+    await _deliver(s, opened("a-scada", "lt-w1"), opened("a-low", "lt-w1", "lt-w1", same_as="a-scada"))
+    [own] = [c for c in s.cases(state=CaseState.OPEN) if c.id != trip.id]
+    assert await _joined(s, own.id) == [("a-scada", "opened"), ("a-low", "same")]
+    assert {a["id"]: a["state"] for a in s.case_detail(trip.id)["alerts"]}["a-low"] != "open"
+    await _deliver(s, alert("closed", "a-scada"), alert("closed", "a-low"))
+    assert s.case(own.id).state is CaseState.CLOSED and s.case(trip.id).state is CaseState.OPEN
+
+
 async def test_declining_reaches_a_third_way_that_names_the_second() -> None:
     s = await _svc(**GROUPED)
     await _deliver(
