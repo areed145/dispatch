@@ -7,6 +7,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- One alarm that two systems raise is one case (areed145/relay#347). With `group_by`, an alert that names another in `same_as` joins the
+  case that one is in, with no `window` and also when the alarm is `apart`. It is listed there as `joined: same`, isn't counted as a
+  knock-on on the page, and doesn't get a case again when a person declines the first. `same_as` on the trigger says where the event
+  has it, by default `data.same_as`.
 - A page rule can page the person an event names: `person: data.placed_by`, such as whose hold for work on equipment someone else lifted
   (#100). Its `to` hears when that names nobody here. `GET /api/standing-rules` gives the field as `named`.
 

@@ -541,3 +541,75 @@ async def test_a_piece_that_stops_again_soon_opens_a_case_that_stays_open() -> N
     [second] = [c for c in s.cases() if c.id != first.id]
     assert second.state is CaseState.OPEN
     await s.outbox.stop()
+
+
+# -- one alarm seen two ways (relay#347) ----------------------------------------------------------------------------
+async def _joined(s: DispatchService, case_id: str) -> list[tuple[str, str]]:
+    return [(a["id"], a["joined"]) for a in s.case_detail(case_id)["alerts"]]
+
+
+async def test_the_same_alarm_seen_another_way_joins_the_first_ones_case_however_old() -> None:
+    s = await _svc(**GROUPED, window="1h", apart=["gas-high"])
+    await _deliver(s, opened("a-low", "lt-w1", record="gas-high"))
+    [case] = s.cases()
+    late = opened("a-scada", "lt-w1", "lt-w1", record="gas-high", same_as="a-low")
+    late.time = late.time + timedelta(hours=9)
+    await _deliver(s, late, late)  # delivered twice
+    assert [c.id for c in s.cases()] == [case.id] and len(s.case_detail(case.id)["tasks"]) == 1
+    assert await _joined(s, case.id) == [("a-low", "opened"), ("a-scada", "same")]
+    await _deliver(s, alert("closed", "a-low"))
+    assert s.case(case.id).state is CaseState.OPEN  # the control system still says so
+    await _deliver(s, alert("closed", "a-scada"))
+    assert s.case(case.id).state is CaseState.CLOSED
+
+
+async def test_a_fault_of_its_own_seen_again_during_a_trip_stays_out_of_the_trips_case() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(
+        s,
+        opened("a-low", "lt-w1"),
+        opened("a-trip", "lt-unit"),
+        opened("a-w2", "lt-w2", "lt-unit"),
+        opened("a-scada", "lt-w1", "lt-w1", same_as="a-low"),
+        opened("a-w2s", "lt-w2", "lt-unit", same_as="a-w2"),
+    )
+    [own], [trip] = s.cases(entity="lt-w1"), s.cases(entity="lt-unit")
+    assert await _joined(s, own.id) == [("a-low", "opened"), ("a-scada", "same")]
+    assert await _joined(s, trip.id) == [("a-trip", "opened"), ("a-w2", "grouped"), ("a-w2s", "same")]
+
+
+async def test_it_follows_the_first_one_into_a_merged_case() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(s, opened("a-power", "lt-power"), opened("a-low", "lt-w1"))
+    [power], [low] = s.cases(entity="lt-power"), s.cases(entity="lt-w1")
+    await s.merge(low.id, power.id, "jo")
+    await _deliver(s, opened("a-scada", "lt-w1", "lt-w1", same_as="a-low"))
+    assert (await _joined(s, power.id))[-1] == ("a-scada", "same")
+
+
+async def test_declining_an_alarm_declines_both_ways_of_seeing_it_and_not_its_knock_ons() -> None:
+    s = await _svc(**GROUPED)
+    await _deliver(
+        s,
+        opened("a-trip", "lt-unit"),
+        opened("a-speed", "lt-unit", "lt-unit", same_as="a-trip"),
+        opened("a-w1", "lt-w1", "lt-unit"),
+        opened("a-w1s", "lt-w1", "lt-unit", same_as="a-w1"),
+    )
+    [trip] = s.cases()
+    await s.decline(trip.id, "jo", "a test of the panel")
+    [left] = s.cases(state=CaseState.OPEN)
+    assert await _joined(s, left.id) == [("a-w1", "opened"), ("a-w1s", "same")]
+
+
+@pytest.mark.parametrize("first", ["a-trip", "a-speed"])
+async def test_when_both_open_again_either_may_be_first(first: str) -> None:
+    s = await _svc(**GROUPED)
+    trip, speed = opened("a-trip", "lt-unit"), opened("a-speed", "lt-unit", "lt-unit", same_as="a-trip")
+    await _deliver(s, trip, speed, alert("closed", "a-trip"), alert("closed", "a-speed"))
+    again = [opened("a-trip", "lt-unit"), opened("a-speed", "lt-unit", "lt-unit", same_as="a-trip")]
+    await _deliver(s, *(again if first == "a-trip" else again[::-1]))
+    [case] = s.cases(state=CaseState.OPEN)
+    assert dict(await _joined(s, case.id)) == {"a-trip": "same", "a-speed": "same"} | {first: "opened"}
+    await s.decline(case.id, "jo", "a test")
+    assert s.cases(state=CaseState.OPEN) == []

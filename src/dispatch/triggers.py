@@ -25,6 +25,7 @@ Every rule lives in configuration; nothing about Sigint, Lattice or Home Assista
         group_by: data.root_entity            # an alert that names its root joins the root's open case
         window: 4h                            # when that case opened at most this long before the alert
         apart: [gas-high]                     # alarms, by that name, that always open a case of their own
+        same_as: data.same_as                 # an alert that is another one again, seen another way, joins that one's case
         areas:                                # who hears by where it is, asked of Lattice (needs ``lattice.url``)
           hierarchy: routes                   # which of its hierarchies says so (may be left out when there is one)
           roles:                              # a place, by its Lattice id or a reference, and the role that has it
@@ -42,7 +43,9 @@ which then opens already cleared.
 With ``group_by``, one failure is one case. An alert that carries the field (Sigint's ``root_entity``, on an alert that
 is a knock-on of another) joins the open case of the same trigger about that entity: it becomes one of the case's alerts,
 with no triage, task or page of its own. With no such case, it opens its own, and the next knock-on of the same root
-joins that one. An alarm listed under ``apart`` never joins another's case. If the root's case is declined as a false
+joins that one. An alarm listed under ``apart`` never joins another's case. One that names another alert as the same alarm
+(``same_as``: a limit and the control system's own alarm, say) joins the case that one is in, however old that is, also when it
+is listed under ``apart``. If the root's case is declined as a false
 alarm, the alerts grouped under it that are still open get a case again.
 
 With ``areas``, the first step that people do goes to the role that has the nearest place above the thing the alarm is
@@ -103,11 +106,13 @@ class SlaFrom(BaseModel):
 
 
 class Group(BaseModel):
-    """What an alert may share a case with: the open case of ``trigger`` about ``root``, opened since ``since``."""
+    """What an alert may share a case with: the open case of ``trigger`` that holds the alert ``same``, which is this same
+    alarm, or else the one about ``root``, opened since ``since``."""
 
     trigger: str
     root: str | None = None
     since: datetime
+    same: str | None = None
 
 
 class AreaRule(BaseModel):
@@ -165,6 +170,7 @@ class RuleConfig(BaseModel):
     group_by: str | None = None
     window: str = "4h"
     apart: list[str] = Field(default_factory=list)
+    same_as: str = "data.same_as"
     areas: AreaRule | None = None
     impact: ImpactRule | None = None
 
@@ -330,14 +336,16 @@ class RuleTrigger:
             if self.cfg.group_by:
                 # an alarm that must never be somebody else's knock-on, whatever is failing upstream (relay#340)
                 root = None if lookup(env, self.cfg.record) in self.cfg.apart else lookup(env, self.cfg.group_by)
+                same = lookup(env, self.cfg.same_as)
                 group = Group(
                     trigger=self.name,
+                    same=str(same) if same else None,
                     root=str(root) if root else None,
                     since=env.time - parse_duration(self.cfg.window),
                 )
             to, area = told.rule.to if told else None, None
             priority, impact = self.priority(env), None
-            opens = svc.joins(key, group) is None  # only a case about to open is worth asking Lattice for
+            opens = svc.joins(key, group, self.member(env, key)) is None  # only a case about to open is worth asking Lattice for
             if opens and told is None:
                 to, area = await self.area(env.entities, svc)
             if opens and self.cfg.impact:
