@@ -83,7 +83,7 @@ class DecisionMade(Model):
 
 
 class DecisionRule(BaseModel):
-    """The step of the playbook that offered the options, and whether what was decided is one of them."""
+    """The step of the process that offered the options, and whether what was decided is one of them."""
 
     process: str
     step: str

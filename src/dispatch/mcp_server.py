@@ -117,7 +117,7 @@ def build_server(svc: DispatchService) -> Any:
 
     @mcp.tool(annotations={"readOnlyHint": True})
     def list_decisions(entity: str | None = None, process: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
-        """What people decided on past cases, newest first: what, why, on what evidence, by whom, and the playbook step it came
+        """What people decided on past cases, newest first: what, why, on what evidence, by whom, and the process step it came
         under. entity is a Lattice id."""
         return [d.model_dump(mode="json") for d in svc.find_decisions(entity=entity, process=process, limit=limit)]
 
