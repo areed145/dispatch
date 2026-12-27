@@ -273,12 +273,19 @@ def _area(area: Row) -> str:
     return f"{place}, to {area.get('role')}" if not why else f"{place}, so its process says who hears: {why}"
 
 
+def gone(x: Row) -> str:
+    """A thing a case is about that Lattice no longer has, by whom and why."""
+    by = f" by {x['by']}" if x.get("by") else ""
+    return f"{x.get('name') or x.get('id')} was retired in Lattice{by}" + (f": {x['why']}" if x.get("why") else "")
+
+
 def case_view(c: Row) -> RenderableType:
     """One case: what to do about it, its steps, the alerts it holds, who was told, and what happened."""
     d = c.get("data") or {}
     out: list[RenderableType] = [Text(str(c.get("title")), style=f"bold {INK}")]
     if copied := c.get("copied"):
         out.append(copy_of(copied))
+    out += [Text(gone(x), style=WARN) for x in c.get("retired") or []]
     out += [Text(str(t["mark"]), style=WARN) for t in c.get("tasks") or [] if t.get("mark") and t.get("state") != "done"]
     for t in c.get("tasks") or []:
         if (asked := t.get("command")) and t.get("state") in ("ready", "claimed"):
@@ -385,6 +392,10 @@ def happened(h: Row) -> str:
     what = str(h.get("kind") or "").removeprefix("work.").replace(".", " ")
     said = ("reason", "mark", "decision", "decided", "assignee", "step", "outcome")
     more = next((d[k] for k in said if d.get(k)), None)
+    if h.get("kind") == "work.case.message" and d.get("message") in ("retired", "returned"):
+        now = "was retired" if d["message"] == "retired" else "is back"
+        about = d.get("data") or {}
+        what, more = f"{about.get('name') or about.get('entity')} {now} in Lattice", about.get("reason")
     if h.get("kind") == "work.task.cancelled":  # which step matters more than why: several can end with one case
         more = f"{d.get('step')} ({d.get('reason')})"
     elif h.get("kind") in ("work.task.completed", "work.task.handed_off") and d.get("assignee"):  # by someone else

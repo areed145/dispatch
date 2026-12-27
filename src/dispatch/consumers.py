@@ -25,7 +25,7 @@ BEGUN = ""  # the row that says the names have been written down once
 
 @dataclass(frozen=True, slots=True)
 class Wanted:
-    kind: str  # ``trigger`` or ``page``
+    kind: str  # ``trigger``, ``page``, ``command`` or ``thing``
     of: str  # the trigger's or page rule's name
     pattern: str
     name: str  # what to call its consumer, if it needs a new one

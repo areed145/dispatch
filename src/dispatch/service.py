@@ -50,6 +50,9 @@ from .oncall import OnCall, Override, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging
 from .processes import NextSteps, Process, Processes, StepsProcess
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
+from .retired import CONSUMER as RETIRED_CONSUMER
+from .retired import PATTERN as RETIRED_PATTERN
+from .retired import RetiredThings
 from .retrospectives import (
     FollowUp,
     Retrospective,
@@ -304,6 +307,7 @@ class DispatchService:
         self.commands = Commands(self)
         self.handovers = Handovers(self, cfg.handover)
         self.shelf = Shelf(self)
+        self.retired = RetiredThings(self)
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
         self.decisions = DecisionStore(db)
@@ -315,6 +319,7 @@ class DispatchService:
         self.sites.fill()
         self.left_out: dict[str, str]  # a stored setup that no longer fits the file, and why
         self.unheard: dict[str, str] = {}  # a consumer that couldn't subscribe, and why
+        self._deaf_to_lattice = False  # Relay carries nothing of Lattice's here, or not yet: tried again with each sweep
         # what Lattice last said is wrong with a trigger's areas, by its name, and the areas it said it of
         self._misplaced_now: dict[str, tuple[AreaRule, list[str]]] = {}
         self._areas_changed = asyncio.Event()
@@ -388,6 +393,7 @@ class DispatchService:
         if self.retrospective_rule().rule.unconfirmed:
             name = "dispatch-unconfirmed"
             out["", name] = Wanted("command", "unconfirmed", "control.*.command.unconfirmed", name)
+        out["", RETIRED_CONSUMER] = Wanted("thing", "retired", RETIRED_PATTERN, RETIRED_CONSUMER)
         return list(out.values())
 
     def _from_setups(self, *, aside: bool) -> list[tuple[str, str, str]]:
@@ -436,13 +442,22 @@ class DispatchService:
                         if w.kind == "trigger"
                         else self._page_on(w.of, w.pattern)
                         if w.kind == "page"
+                        else self.retired.heard
+                        if w.kind == "thing"
                         else self._unconfirmed
                     )
                     self._heard.pop(name, None)  # changing it stops it first, so until it is back nothing reads there
                     await self.bus.consume(w.pattern, name, handler)
                     self.consumers.reads(name, w.pattern)
                     self._heard[name] = w.pattern
+                    if w.kind == "thing":
+                        self._deaf_to_lattice = False
                 except Exception as e:
+                    if w.kind == "thing":  # work goes on without it, and a site need not have a Lattice
+                        if not self._deaf_to_lattice:
+                            log.info("not hearing what is retired in Lattice, will try again: %s", e or type(e).__name__)
+                        self._deaf_to_lattice = True
+                        continue
                     self.unheard[name] = f"{w.pattern}: {e or type(e).__name__}"
                     log.error("can't listen to %s: %s", w.pattern, e or type(e).__name__)
 
@@ -1204,7 +1219,7 @@ class DispatchService:
                     await self.hub.pass_over_agents()
                 except Exception:
                     log.exception("passing over the hub's agents failed")
-            if self.unheard and self._reading.is_set():
+            if (self.unheard or self._deaf_to_lattice) and self._reading.is_set():
                 await self._subscribe()
             try:
                 await self.handovers.move_commands()
@@ -1304,13 +1319,18 @@ class DispatchService:
 
     def case_detail(self, case_id: str) -> dict[str, Any]:
         if copy := self.sites.detail(case_id):
-            return copy
+            about = [*(copy.get("entities") or []), *(e for a in copy.get("alerts") or [] for e in a.get("entities") or [])]
+            gone = {r["id"]: r for r in copy.get("retired") or []}  # the site may not hear Lattice, or this node may not
+            gone |= {r.id: r.model_dump(mode="json") for r in self.retired.among(about)}
+            return copy | {"retired": list(gone.values())}
         c = self.case(case_id)
         c.aside = self.shelf.aside(c)
         rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (c.id,))
         tasks = self._as_they_are([_task(r) for r in rows])
         kept = self.db.one("SELECT steps FROM dispatch_cases WHERE id = ?", (c.id,))
         put_off = self.shelf.deferral_of(c.id)
+        alerts = self.alerts_of(c)
+        about = [*c.entities, *(e for a in alerts for e in a["entities"])]
         return c.model_dump(mode="json") | {
             "deferral": put_off.model_dump(mode="json") if put_off else None,  # also when another alarm made the case loud
             "about": self.processes.get(c.process).description if c.process in self.processes else "",
@@ -1320,7 +1340,8 @@ class DispatchService:
             "retrospective": found.model_dump(mode="json") if (found := self.retrospectives.of(c.id)) else None,
             # what one would start from, so that a person sees it before they write
             "facts": [f.model_dump(mode="json") for f in self._facts(c)] if c.state is not CaseState.OPEN else [],
-            "alerts": self.alerts_of(c),
+            "alerts": alerts,
+            "retired": [r.model_dump(mode="json") for r in self.retired.among(about)],  # what it is about that is gone
             "impact": c.data.get(IMPACT) or [],
             "area": c.data.get(AREA),
             "pages": self.paging.of(c) if self.paging else [],
@@ -2509,6 +2530,10 @@ class DispatchService:
         self.outbox.record("case.message", case.id, body, entities=case.entities, correlation=case.correlation, actor=actor)
         if deliver:
             self._apply(case, self.process_of(case).message(case, name, data), actor)
+
+    def note_on(self, case: Case, name: str, data: dict[str, Any], *, actor: str) -> None:
+        """Put something in a case's history, and on Relay, that its process has no say in."""
+        self._message(case, name, data, actor, deliver=False)
 
     async def clear(
         self, key: str, member: str, name: str, data: dict[str, Any], *, actor: str, hold: timedelta | None
