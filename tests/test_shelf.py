@@ -836,3 +836,32 @@ async def test_merging_puts_an_alarm_off_only_for_who_may_defer(by: str) -> None
     [third] = [c for c in svc.cases(state=CaseState.OPEN) if c.id != case.id]
     await svc.merge(third.id, case.id, "sam")
     assert svc.case_detail(case.id)["aside"] is None
+
+
+@pytest.mark.parametrize("cleared", [False, True])
+async def test_an_alarm_is_back_with_its_repair_however_often_that_was_put_off(cleared: bool) -> None:
+    svc = await node(triggers=[{**KEYED, "key": ["entities"]}])
+    await deliver(svc, went_off("a-1"))
+    [case] = svc.cases()
+    await svc.shelf.defer(case.id, "adam", due=now() + 60 * DAY, reason="The part is on order")
+    if cleared:
+        await deliver(svc, went_off("a-1", kind="closed"))
+    await deliver(svc, went_off("g-1", record="gas-high"))  # under the same alert, so the case goes by its name now
+    await svc.shelf.defer(case.id, "adam", due=now() + 2 * DAY, reason="It comes sooner")
+    assert {s.until for s in svc.shelf.shelved()} == {svc.shelf.deferrals()[0].due}
+    await svc.shelf.resume(case.id, "adam")
+    assert svc.shelf.shelved() == []
+
+
+async def test_an_alarm_that_joins_after_weeks_rings_whoever_is_on_call_now() -> None:
+    svc = await node(triggers=[{**KEYED, "key": ["entities"], "feedback": "data.alert_id"}])
+    await deliver(svc, went_off("a-1"))
+    svc.page()
+    [case] = svc.cases()
+    await svc.shelf.defer(case.id, "adam", due=now() + 30 * DAY, reason="The part is on order")
+    assert [p["to"] for p in await pages(svc)] == [["adam"]]
+    svc.cfg.roles = {"pat": ["on-call", "ops"], "sam": ["owner"]}
+    await deliver(svc, went_off("g-1", record="gas-high", summary="Gas"))
+    svc.page()
+    await later(svc, timedelta(minutes=6))
+    assert [p["to"] for p in await pages(svc) if p["title"] == "Gas"] == [["pat"], ["sam"]]

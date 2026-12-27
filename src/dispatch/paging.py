@@ -368,23 +368,26 @@ class Paging:
         message = f"{priority.value.capitalize()} priority. At {site}. It joined an open case: {case.title}."
         self._rings(case, alert, start, priority, message)
 
-    def _rings(self, case: Case, alert: str, start: dict[str, Any], priority: Priority, message: str) -> None:
+    def _rings(
+        self, case: Case, alert: str, start: dict[str, Any], priority: Priority, message: str, *, afresh: bool = False
+    ) -> None:
         self._add(
             f"raised:{case.id}:{alert}",
             "event",
             case=case,
             title=start["title"],
             message=message,
-            data={"alert": alert, "queues": [start.get("to"), start.get("queue")]},
+            data={"alert": alert, "queues": [start.get("to"), start.get("queue")], "afresh": afresh},
             priority=priority,
             published=parse_time((start.get("source") or {}).get("sent")),
             prefix=RAISED,
         )
 
     def _on_it(self, r: dict[str, Any], at: datetime) -> tuple[list[str], str | None]:
-        """Who a raised page goes to: whoever has the case's step, else everyone paged about it and not answered yet, else
-        the first role that someone holds now, which then climbs its levels like any other: the one the step waits for,
-        where the alarm would have gone by itself, then those of the process."""
+        """Who a raised page goes to: whoever has the case's step, else everyone paged about it and not answered yet (not
+        when it rings ``afresh``: that was before the case was set aside, maybe weeks ago), else the first role that someone
+        holds now, which then climbs its levels like any other: the one the step waits for, where the alarm would have gone
+        by itself, then those of the process."""
         case = self.svc.case(r["case_id"])
         task = self.svc.open_step(case)
         if task and task.assignee:
@@ -395,7 +398,8 @@ class Paging:
             "SELECT paged FROM dispatch_pages WHERE case_id = ? AND state = 'sent' AND reason != 'event' ORDER BY created, id",
             (case.id,),
         )
-        if people := list(dict.fromkeys(p for x in asked for p in loads(x["paged"]))):
+        people = list(dict.fromkeys(p for x in asked for p in loads(x["paged"])))
+        if people and not loads(r["data"]).get("afresh"):
             return people, None
         known = case.process in self.svc.processes  # a setup may have taken it away since
         steps = self.svc.processes.get(case.process).describe().get("steps") or [] if known else []
@@ -474,6 +478,7 @@ class Paging:
             start,
             case.priority,
             f"It went off in a case that {by} set aside until {self._clock(until)}: {case.title}",
+            afresh=True,
         )
 
     def fell_due(self, case: Case, ref: str, by: str, reason: str) -> None:

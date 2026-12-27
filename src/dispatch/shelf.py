@@ -551,6 +551,13 @@ class Shelf:
             for alarm, entity, site, title in self._alarms(case):
                 if alarm not in self.svc.cfg.shelving.never:
                     self._put(alarm, entity, site, title, by, end, why, case=case, deferral_id=ref, replaces=replaces)
+            for s in self._shelved("deferral_id = ? AND ended IS NULL", (replaces,)) if replaces else []:
+                # an alarm the case doesn't name any more, since another came in under the same alert: it goes on waiting too
+                self.db.execute(
+                    "UPDATE dispatch_shelved SET deferral_id = ?, reason = ?, by = ?, said = ?, until = ? WHERE id = ?",
+                    (ref, why, by, iso(t), iso(end), s.id),
+                )
+                self._event("shelved", self._one(s.id), by)
             self.db.execute(
                 "UPDATE dispatch_tasks SET due = ?, escalated = 0, updated = ? WHERE case_id = ? "
                 "AND state IN ('ready', 'claimed')",
@@ -736,9 +743,12 @@ class Shelf:
                         self._end_deferral(d, self.svc.case(d.case_id), "due", "sla", at)
             except Exception:
                 log.exception("deferral %s couldn't be ended", r["id"])
-        for r in self.db.query("SELECT id, alarm, until FROM dispatch_shelved WHERE ended IS NULL"):
+        for r in self.db.query(
+            "SELECT s.id, s.alarm, s.until, d.ended AS over FROM dispatch_shelved s "
+            "LEFT JOIN dispatch_deferrals d ON d.id = s.deferral_id WHERE s.ended IS NULL"
+        ):
             never = r["alarm"] in self.svc.cfg.shelving.never
-            if not never and r["until"] > iso(at):
+            if not never and not r["over"] and r["until"] > iso(at):  # nothing outlives the deferral it waits for
                 continue
             try:
                 with self.db.transaction():
