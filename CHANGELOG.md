@@ -38,6 +38,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A page about a made-up shift handover is marked as an exercise's, like the page about its case (#147), and a late one goes to `escalate_to` only
+  when the exercise has that role itself. A handover with any real work in it is a real one.
 - `{site}` in a page rule's words is the site the event is about (#148). On a node that works for several, the page about a command at an
   airport named the node's own site.
 - The automatic review of a pull request waits for the agents it starts, and no longer ends with nothing reviewed (areed145/relay#427).

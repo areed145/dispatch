@@ -216,6 +216,48 @@ async def test_a_page_rules_words_name_the_site_an_event_is_about() -> None:
     assert [p["title"] for p in await requested(svc)] == ["Approve a command at field"]
 
 
+async def shifts(*, taken: bool = False) -> DispatchService:
+    """A house and a made-up field, where nora hands her shift to omar. With ``taken`` she has a case."""
+    late = {"accept_within": "10m", "escalate_to": "on-call"}
+    svc = await node(roles={"adam": ["on-call"], "kate": ["on-call"]}, handover=late)
+    crew = {"nora": ["pumper"], "omar": ["pumper"]}
+    await svc.set_up("field", Setup.model_validate(PRACTICE | {"roles": crew}), "adam")
+    if taken:
+        await deliver(svc, alarm("f-1", "lake", site="field"))
+        [step] = svc.work_for("nora")
+        await svc.claim(step.id, "nora")
+    return svc
+
+
+@pytest.mark.parametrize("taken", [False, True])
+async def test_a_made_up_shifts_handover_says_so_and_stays_in_its_project(taken: bool) -> None:
+    svc = await shifts(taken=taken)
+    h = await svc.handovers.offer("nora", person="omar")
+    page = (await requested(svc))[-1]
+    assert page["to"] == ["omar"] and page["title"] == "Exercise: nora hands over a shift" and page["exercise"] and page["quiet"]
+    svc.handovers.sweep(h.due)
+    late = [p for p in await requested(svc) if "accepted" in p["title"]]
+    assert [p["to"] for p in late] == [["nora"]] and late[0]["exercise"]  # nobody at the house hears that omar is late
+
+
+async def test_a_real_shifts_handover_is_as_it_was() -> None:
+    svc = await shifts()
+    h = await svc.handovers.offer("adam", person="kate")
+    [page] = await requested(svc)
+    assert page["title"] == "adam hands over a shift" and "exercise" not in page and not page["quiet"]
+    svc.handovers.sweep(h.due)
+    assert {who for p in (await requested(svc))[1:] for who in p["to"]} == {"adam", "kate"}
+
+
+async def test_somebody_who_is_real_too_offers_a_real_shift() -> None:
+    svc = await shifts()
+    both = PRACTICE | {"roles": {"adam": ["pumper"], "nora": ["pumper"]}}
+    await svc.set_up("field", Setup.model_validate(both), "adam")
+    await svc.handovers.offer("adam", person="nora")
+    [page] = await requested(svc)
+    assert "exercise" not in page
+
+
 async def test_an_exercise_never_holds_up_or_joins_a_real_page() -> None:
     svc = await node(paging=HOME["paging"] | {"batch": "5m"})
     both = PRACTICE | {"roles": {"adam": ["pumper"]}, "taking_part": ["adam"]}
