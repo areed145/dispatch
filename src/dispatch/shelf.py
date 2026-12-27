@@ -1,0 +1,668 @@
+"""Living with a known fault: an alarm shelved for a while, and a repair that is deferred (areed145/relay#54, areed145/relay#68).
+
+A person *shelves* one alarm until a time, with a reason. While it is shelved it opens no case and pages nobody, and a case
+that is only about shelved alarms neither pages nor runs late. Its source goes on judging it, and every time it goes off is
+kept here. When the time is up, or a person returns it sooner, an alarm that is still on opens its case as if it had just
+come in.
+
+A person *defers* a case whose fault can't be repaired now: until a due date, with a reason and the limits that hold
+meanwhile. Its alarms are shelved for as long, and its steps are due when the deferral is. On that day they escalate.
+
+    shelving:
+      longest: 24h             # an alarm can't be shelved for longer than this; a repair that takes longer is deferred
+      never: [gas-high]        # alarms, by the name their trigger's ``record`` gives them, that can't be shelved at all
+    deferral:
+      longest: 90d
+      approve_by: supervisor   # only whoever holds this role may defer (default: any person)
+
+Both always end. Nothing here hides an alarm until somebody remembers it.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterable
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel, Field, field_validator
+from relay import Envelope, new_id
+
+from .db import dumps, iso, loads, now, parse_time
+from .errors import WorkError
+from .models import ActorKind, Aside, Case, CaseState, Triage
+from .settings import Model, parse_duration
+
+if TYPE_CHECKING:
+    from .service import DispatchService
+
+log = logging.getLogger("dispatch.shelf")
+
+DDL = """
+CREATE TABLE IF NOT EXISTS dispatch_shelved (
+  id          TEXT PRIMARY KEY,
+  alarm       TEXT NOT NULL,
+  entity      TEXT,
+  title       TEXT NOT NULL,
+  case_id     TEXT,
+  deferral_id TEXT,
+  members     TEXT NOT NULL,
+  reason      TEXT NOT NULL,
+  by          TEXT NOT NULL,
+  at          TEXT NOT NULL,
+  until       TEXT NOT NULL,
+  ended       TEXT,
+  ended_by    TEXT,
+  why         TEXT
+);
+CREATE INDEX IF NOT EXISTS dispatch_shelved_ended ON dispatch_shelved (ended);
+CREATE TABLE IF NOT EXISTS dispatch_shelved_alerts (
+  shelved_id TEXT NOT NULL REFERENCES dispatch_shelved (id),
+  source     TEXT NOT NULL,
+  member     TEXT NOT NULL,
+  state      TEXT NOT NULL,
+  at         TEXT NOT NULL,
+  message    TEXT NOT NULL,
+  PRIMARY KEY (shelved_id, source, member)
+);
+CREATE INDEX IF NOT EXISTS dispatch_shelved_alerts_state ON dispatch_shelved_alerts (state, source, member);
+CREATE TABLE IF NOT EXISTS dispatch_deferrals (
+  id       TEXT PRIMARY KEY,
+  case_id  TEXT NOT NULL REFERENCES dispatch_cases (id),
+  title    TEXT NOT NULL,
+  reason   TEXT NOT NULL,
+  limits   TEXT NOT NULL,
+  members  TEXT NOT NULL,
+  dues     TEXT NOT NULL,
+  by       TEXT NOT NULL,
+  at       TEXT NOT NULL,
+  due      TEXT NOT NULL,
+  ended    TEXT,
+  ended_by TEXT,
+  why      TEXT
+);
+CREATE INDEX IF NOT EXISTS dispatch_deferrals_case ON dispatch_deferrals (case_id, ended)
+"""
+
+MOST_LIMITS, LONG = 10, 500  # limits a deferral may have, and characters in one or in a reason
+
+
+class ShelvingConfig(Model):
+    longest: str = "24h"
+    never: list[str] = Field(default_factory=list)
+
+    @field_validator("longest")
+    @classmethod
+    def _longest(cls, v: str) -> str:
+        return _some_time(v)
+
+
+class DeferralConfig(Model):
+    longest: str = "90d"
+    approve_by: str | None = None
+
+    @field_validator("longest")
+    @classmethod
+    def _longest(cls, v: str) -> str:
+        return _some_time(v)
+
+
+def _some_time(v: str) -> str:
+    if parse_duration(v) <= timedelta(0):
+        raise ValueError("longest must be longer than zero")
+    return v
+
+
+class Shelved(BaseModel):
+    """One alarm that a person shelved."""
+
+    id: str
+    alarm: str = Field(description="The alarm's name: its record")
+    entity: str | None = Field(None, description="Only when it is about this thing; None is wherever it goes off")
+    title: str
+    case_id: str | None = Field(None, description="The case it was shelved from")
+    deferral_id: str | None = Field(None, description="The deferral it is out of service for")
+    reason: str
+    by: str
+    at: datetime
+    until: datetime
+    ended: datetime | None = None
+    ended_by: str | None = None
+    why: str | None = Field(None, description="How it ended: expired, returned, resumed, due or closed")
+    times: int = Field(0, description="How often it went off while shelved")
+    on: int = Field(0, description="How many of those are still on")
+    site: str | None = Field(None, description="The site whose Dispatch has it, when that isn't this one")
+
+
+class Deferral(BaseModel):
+    """A repair that a person put off."""
+
+    id: str
+    case_id: str
+    title: str
+    reason: str
+    limits: list[str] = Field(default_factory=list, description="What must or must not be done meanwhile")
+    by: str
+    at: datetime
+    due: datetime
+    ended: datetime | None = None
+    ended_by: str | None = None
+    why: str | None = Field(None, description="How it ended: due, resumed, closed or replaced")
+    alarms: list[str] = Field(default_factory=list, description="The alarms out of service for it")
+    still_ring: list[str] = Field(default_factory=list, description="The case's alarms that can't be shelved, so they still ring")
+    site: str | None = Field(None, description="The site whose Dispatch has it, when that isn't this one")
+
+
+def _said(what: str, text: str, need: str) -> str:
+    text = text.strip()
+    if not text:
+        raise WorkError(need)
+    if len(text) > LONG:
+        raise WorkError(f"{what} is at most {LONG} characters")
+    return text
+
+
+def _until(at: datetime, longest: str, what: str, instead: str) -> datetime:
+    if at.tzinfo is None:
+        raise WorkError("a time needs its offset, such as 2026-12-24T18:00:00-06:00")
+    t = now()
+    if at <= t:
+        raise WorkError(f"{what} ends in the future")
+    if at > t + parse_duration(longest) + timedelta(minutes=1):  # the minute a person takes to send it
+        raise WorkError(f"{what} is for at most {longest}{instead}")
+    return at
+
+
+class Shelf:
+    """What is shelved and deferred, over the service's own tables."""
+
+    def __init__(self, svc: DispatchService) -> None:
+        self.svc, self.db = svc, svc.db
+        self.db.script(DDL)
+
+    # -- reads -------------------------------------------------------------------------------------------------
+    def _shelved(self, where: str = "1=1", args: Iterable[Any] = ()) -> list[Shelved]:
+        rows = self.db.query(f"SELECT * FROM dispatch_shelved WHERE {where} ORDER BY until, id", list(args))
+        out = []
+        for r in rows:
+            n = self.db.query(  # a trigger and a page rule can both have heard it
+                "SELECT source, COUNT(*) AS n, SUM(CASE WHEN state = 'open' THEN 1 ELSE 0 END) AS still "
+                "FROM dispatch_shelved_alerts WHERE shelved_id = ? GROUP BY source",
+                (r["id"],),
+            )
+            times, on = (max((int(x[k]) for x in n), default=0) for k in ("n", "still"))
+            out.append(Shelved.model_validate(r | {"times": times, "on": on}))
+        return out
+
+    def shelved(self, *, ended: bool = False) -> list[Shelved]:
+        """What is shelved now, here and at the sites this one has copies from, the first to come back first. With ``ended``,
+        what was shelved here before too."""
+        there = [Shelved.model_validate(x) for x in self.svc.sites.aside("shelved")]
+        return sorted([*self._shelved("1=1" if ended else "ended IS NULL"), *there], key=lambda s: s.until)
+
+    def _deferrals(self, where: str = "1=1", args: Iterable[Any] = ()) -> list[Deferral]:
+        out = []
+        for r in self.db.query(f"SELECT * FROM dispatch_deferrals WHERE {where} ORDER BY due, id", list(args)):
+            alarms = self.db.query("SELECT DISTINCT alarm FROM dispatch_shelved WHERE deferral_id = ? ORDER BY alarm", (r["id"],))
+            own = [a for a, _, _ in self._alarms(self.svc.case(r["case_id"]))]
+            still = sorted({a for a in own if a in self.svc.cfg.shelving.never})
+            out.append(
+                Deferral.model_validate(
+                    r | {"limits": loads(r["limits"]), "alarms": [a["alarm"] for a in alarms], "still_ring": still}
+                )
+            )
+        return out
+
+    def deferrals(self, *, ended: bool = False) -> list[Deferral]:
+        """The repairs that are put off now, here and at the sites this one has copies from, the first due first."""
+        there = [Deferral.model_validate(x) for x in self.svc.sites.aside("deferrals")]
+        return sorted([*self._deferrals("1=1" if ended else "ended IS NULL"), *there], key=lambda d: d.due)
+
+    def own(self) -> dict[str, list[dict[str, Any]]]:
+        """What is set aside at this site, for its hub."""
+        shelved, deferrals = self._shelved("ended IS NULL"), self._deferrals("ended IS NULL")
+        return {
+            "shelved": [s.model_dump(mode="json") for s in shelved],
+            "deferrals": [d.model_dump(mode="json") for d in deferrals],
+        }
+
+    def deferral_of(self, case_id: str) -> Deferral | None:
+        return next(iter(self._deferrals("case_id = ? AND ended IS NULL", (case_id,))), None)
+
+    def _alarms(self, case: Case) -> list[tuple[str, str | None, str]]:
+        """A case's own alarms: each one's name, the thing it is about and its title. Not its knock-ons: each of those is an
+        alarm about something else, which may go off for a reason of its own."""
+        rows = self.db.query(
+            "SELECT * FROM dispatch_alerts WHERE case_id = ? AND joined IN ('opened', 'repeated') ORDER BY at, member", (case.id,)
+        )
+        out: dict[tuple[str, str | None], str] = {}
+        for r in rows:
+            if alarm := self._alarm(r, case):
+                out.setdefault((alarm, next(iter(loads(r["entities"])), None)), r["title"])
+        return [(alarm, entity, title) for (alarm, entity), title in out.items()]
+
+    @staticmethod
+    def _alarm(r: dict[str, Any], case: Case) -> str | None:
+        """The name of the alarm an alert is from. One kept before alerts had it goes by what started it."""
+        if r["alarm"]:
+            return str(r["alarm"])
+        started = loads(r["start"])["data"] if r["start"] else case.data if r["joined"] == "opened" else {}
+        found = started.get("record")
+        return found if isinstance(found, str) and found else None
+
+    def aside(self, case: Case) -> Aside | None:
+        """Why a case is quiet now: it is deferred, or every alarm in it that is still on is shelved. An alarm that joins it and
+        isn't makes it loud again."""
+        if case.state is not CaseState.OPEN:
+            return None
+        shelved = self.db.query("SELECT * FROM dispatch_shelved WHERE ended IS NULL")
+        put_off = self.db.one("SELECT * FROM dispatch_deferrals WHERE case_id = ? AND ended IS NULL", (case.id,))
+        if not shelved and put_off is None:
+            return None
+        known = set(loads(put_off["members"])) if put_off else set()
+        about = {r["member"]: r for r in self.db.query("SELECT * FROM dispatch_alerts WHERE case_id = ?", (case.id,))}
+        by: list[dict[str, Any]] = []
+        for member, state in (case.data.get("_alerts") or {}).items():
+            if state != "open" or member in known:
+                continue
+            r = about.get(member)
+            alarm, entities = (self._alarm(r, case), loads(r["entities"])) if r else (None, [])
+            cover = next(
+                (
+                    s
+                    for s in shelved
+                    if (s["case_id"] == case.id and member in loads(s["members"]))
+                    or (s["alarm"] == alarm and (s["entity"] is None or s["entity"] in entities))
+                ),
+                None,
+            )
+            if cover is None:
+                return None
+            by.append(cover)
+        if put_off:
+            return Aside(
+                kind="deferred",
+                id=put_off["id"],
+                since=put_off["at"],
+                until=put_off["due"],
+                by=put_off["by"],
+                reason=put_off["reason"],
+                limits=loads(put_off["limits"]),
+            )
+        if not by:
+            return None
+        first = min(by, key=lambda s: str(s["until"]))
+        since = max(str(s["at"]) for s in by)
+        return Aside(
+            kind="shelved", id=first["id"], since=since, until=first["until"], by=first["by"], reason=first["reason"]
+        )  # fmt: skip
+
+    # -- shelving ----------------------------------------------------------------------------------------------
+    @staticmethod
+    def _a_person(by: str, what: str) -> None:
+        if ActorKind.of(by) is not ActorKind.PERSON:
+            raise WorkError(f"{what} is a person's to decide, and {by} isn't one")
+
+    def _put(
+        self,
+        alarm: str,
+        entity: str | None,
+        title: str,
+        by: str,
+        until: datetime,
+        reason: str,
+        *,
+        case: Case | None = None,
+        members: list[str] | None = None,
+        deferral_id: str | None = None,
+    ) -> str:
+        """Shelve one alarm in the caller's transaction, or change how long an alarm that is shelved already stays so."""
+        if alarm in self.svc.cfg.shelving.never:
+            raise WorkError(f"{alarm} is never shelved at this site")
+        old = self.db.one(
+            "SELECT * FROM dispatch_shelved WHERE ended IS NULL AND alarm = ? AND COALESCE(entity, '') = ?", (alarm, entity or "")
+        )
+        if old and old["deferral_id"] and not deferral_id:
+            raise WorkError(f"{title} is out of service already, until its deferred repair is due: resume that instead")
+        ref = str(old["id"]) if old else f"shelved_{new_id()}"
+        case_id = case.id if case else old["case_id"] if old else None
+        kept = dumps(
+            list(dict.fromkeys([*(loads(old["members"]) if old and old["case_id"] == case_id else []), *(members or [])]))
+        )
+        if old:
+            self.db.execute(
+                "UPDATE dispatch_shelved SET case_id = ?, deferral_id = ?, members = ?, reason = ?, by = ?, until = ? "
+                "WHERE id = ?",
+                (case_id, deferral_id, kept, reason, by, iso(until), ref),
+            )
+        else:
+            self.db.execute(
+                "INSERT INTO dispatch_shelved (id, alarm, entity, title, case_id, deferral_id, members, reason, by, at, until) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (ref, alarm, entity, title, case_id, deferral_id, kept, reason, by, iso(now()), iso(until)),
+            )
+        self._event("shelved", self._one(ref), by)
+        return ref
+
+    def _one(self, shelved_id: str) -> Shelved:
+        found = self._shelved("id = ?", (shelved_id,))
+        if not found:
+            if site := self.svc.sites.owner("shelved", shelved_id):
+                raise WorkError(f"{shelved_id} is shelved at {site}: use the HTTP API here, which passes it on, or ask there")
+            raise LookupError(f"nothing shelved {shelved_id!r}")
+        return found[0]
+
+    async def shelve(
+        self,
+        alarm: str,
+        by: str,
+        *,
+        until: datetime,
+        reason: str,
+        entity: str | None = None,
+        title: str = "",
+        site: str | None = None,
+    ) -> Shelved:
+        """Shelve one alarm by its name: everywhere it goes off, or only on ``entity``. ``site`` is where it is judged, which is
+        refused when another Dispatch works that site, because it opens the cases there."""
+        self._a_person(by, "shelving an alarm")
+        if site and self.svc.sites.works(site):
+            raise WorkError(f"{site}'s own Dispatch opens its cases: shelve this alarm from one of its cases, or at {site}")
+        why = _said("a reason", reason, "say why it is shelved")
+        name = _said("an alarm's name", alarm, "say which alarm")
+        end = self._shelf_end(until)
+        with self.db.transaction():
+            before = self._quiet_now()
+            ref = self._put(name, entity, title.strip()[:LONG] or name, by, end, why)
+            self._changed(before)
+        return self._one(ref)
+
+    def _shelf_end(self, until: datetime) -> datetime:
+        return _until(until, self.svc.cfg.shelving.longest, "shelving", ". To live with a fault for longer, defer its repair")
+
+    async def shelve_case(self, case_id: str, by: str, *, until: datetime, reason: str) -> dict[str, Any]:
+        """Shelve a case's own alarms, each only on the thing it is about there. The case itself goes quiet with them, knock-ons
+        and all, but a knock-on that goes off again rings."""
+        self._a_person(by, "shelving an alarm")
+        why, end = _said("a reason", reason, "say why it is shelved"), self._shelf_end(until)
+        with self.db.transaction():
+            case = self.svc.case(case_id)
+            if self.deferral_of(case.id):
+                raise WorkError("this case is deferred, so its alarms are out of service already")
+            if not (alarms := self._alarms(case)):
+                raise WorkError("no alarm with a name opened this case, so there is none to shelve")
+            before = self._quiet_now()
+            members = self._open_members(case)
+            for alarm, entity, title in alarms:
+                self._put(alarm, entity, title, by, end, why, case=case, members=members)
+            self._changed(before, case.id)
+        return self.svc.case_detail(case_id)
+
+    @staticmethod
+    def _open_members(case: Case) -> list[str]:
+        return [m for m, state in (case.data.get("_alerts") or {}).items() if state == "open"]
+
+    async def take_back(self, shelved_id: str, by: str) -> Shelved:
+        """Return an alarm to service before its time. One that is on opens its case now."""
+        self._a_person(by, "returning an alarm")
+        with self.db.transaction():
+            s = self._one(shelved_id)
+            if s.ended:
+                raise WorkError(f"{s.title} is back already")
+            if s.deferral_id:
+                raise WorkError(f"{s.title} is out of service for a deferred repair: resume that instead")
+            self._end([s], "returned", by, now())
+        await self.give_back()
+        self.svc.page()
+        return self._one(shelved_id)
+
+    # -- deferring ---------------------------------------------------------------------------------------------
+    async def defer(
+        self,
+        case_id: str,
+        by: str,
+        *,
+        due: datetime,
+        reason: str,
+        limits: list[str] | None = None,
+        roles: Iterable[str] | None = None,
+    ) -> dict[str, Any]:
+        """Put a case's repair off until ``due``. Its own alarms are out of service until then, and its open steps are due then
+        too, so that they escalate. Deferring it again changes the date, the reason and the limits."""
+        self._a_person(by, "deferring a repair")
+        cfg = self.svc.cfg.deferral
+        if cfg.approve_by and cfg.approve_by not in (roles if roles is not None else self.svc.roles_of(by)):
+            raise WorkError(f"only whoever is {cfg.approve_by} may defer a repair here, and {by} isn't now")
+        why = _said("a reason", reason, "say why the repair is deferred")
+        kept = [_said("a limit", x, "a limit says something") for x in limits or [] if x.strip()]
+        if len(kept) > MOST_LIMITS:
+            raise WorkError(f"a deferral has at most {MOST_LIMITS} limits")
+        end = _until(due, cfg.longest, "a deferral", "")
+        with self.db.transaction():
+            case = self.svc.case(case_id)
+            if case.state is not CaseState.OPEN:
+                raise WorkError(f"case {case_id} is {case.state.value}")
+            if case.triage is Triage.PENDING:
+                raise WorkError("accept the case first: deferring its repair says that the fault is real")
+            before = self._quiet_now()
+            t, ref = now(), f"deferral_{new_id()}"
+            old = self.db.one("SELECT * FROM dispatch_deferrals WHERE case_id = ? AND ended IS NULL", (case.id,))
+            steps = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed')", (case.id,))
+            dues = {
+                x["id"]: [(d - t).total_seconds() if (d := parse_time(x["due"])) else None, int(x["escalated"])] for x in steps
+            }
+            if old:
+                dues |= loads(old["dues"])  # what each step had before any of this
+                self.db.execute(
+                    "UPDATE dispatch_deferrals SET ended = ?, ended_by = ?, why = 'replaced' WHERE id = ?",
+                    (iso(t), by, old["id"]),
+                )
+            members = list(dict.fromkeys([*(loads(old["members"]) if old else []), *self._open_members(case)]))
+            self.db.execute(
+                "INSERT INTO dispatch_deferrals (id, case_id, title, reason, limits, members, dues, by, at, due) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (ref, case.id, case.title, why, dumps(kept), dumps(members), dumps(dues), by, iso(t), iso(end)),
+            )
+            for alarm, entity, title in self._alarms(case):
+                if alarm not in self.svc.cfg.shelving.never:
+                    self._put(alarm, entity, title, by, end, why, case=case, deferral_id=ref)
+            self.db.execute(
+                "UPDATE dispatch_tasks SET due = ?, escalated = 0, updated = ? WHERE case_id = ? "
+                "AND state IN ('ready', 'claimed')",
+                (iso(end), iso(t), case.id),
+            )
+            self.svc.refresh_due(case.id)
+            self._deferral_event("deferred", ref, case, by)
+            self._changed(before, case.id)
+        return self.svc.case_detail(case_id)
+
+    async def resume(self, case_id: str, by: str) -> dict[str, Any]:
+        """Take the repair up again before it is due, or return the alarms a case was shelved with. Its steps have the time
+        they had left."""
+        self._a_person(by, "taking a case up again")
+        with self.db.transaction():
+            case, t = self.svc.case(case_id), now()
+            if d := self.deferral_of(case.id):
+                self._end_deferral(d, case, "resumed", by, t)
+            elif shelved := self._shelved("case_id = ? AND ended IS NULL", (case.id,)):
+                self._end(shelved, "returned", by, t)
+            else:
+                raise WorkError("this case isn't deferred, and nothing was shelved from it")
+        await self.give_back()
+        self.svc.page()
+        return self.svc.case_detail(case_id)
+
+    def closed(self, case: Case, by: str) -> None:
+        """A case ended, so its repair isn't put off any more: its alarms are back in service."""
+        if d := self.deferral_of(case.id):
+            self._end_deferral(d, case, "closed", by, now())
+
+    def due_in(self, case_id: str) -> datetime | None:
+        """When a step that opens in a case now is due, if the case is deferred."""
+        r = self.db.one("SELECT due FROM dispatch_deferrals WHERE case_id = ? AND ended IS NULL", (case_id,))
+        return parse_time(r["due"]) if r else None
+
+    def _end_deferral(self, d: Deferral, case: Case, why: str, by: str, t: datetime) -> None:
+        self.db.execute("UPDATE dispatch_deferrals SET ended = ?, ended_by = ?, why = ? WHERE id = ?", (iso(t), by, why, d.id))
+        if why == "resumed":
+            had = loads((self.db.one("SELECT dues FROM dispatch_deferrals WHERE id = ?", (d.id,)) or {})["dues"])
+            for r in self.db.query(
+                "SELECT * FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed')", (case.id,)
+            ):
+                step = None if r["id"] in had else self.svc.step_named(case, r["step"])
+                left, late = had.get(r["id"]) or [parse_duration(step.sla).total_seconds() if step and step.sla else None, 0]
+                due = iso(t + timedelta(seconds=max(left, 0))) if left is not None else None
+                self.db.execute("UPDATE dispatch_tasks SET due = ?, escalated = ? WHERE id = ?", (due, late, r["id"]))
+            self.svc.refresh_due(case.id)
+        self._end(self._shelved("deferral_id = ? AND ended IS NULL", (d.id,)), why, by, t)
+        self._deferral_event("resumed", d.id, case, by)
+        self._touch(case.id)
+        if why == "due" and (task := self.svc.open_step(case)):
+            self.svc.mark_task(task, case, f"The repair was deferred until now: {d.reason}", by)
+
+    # -- alarms that go off meanwhile --------------------------------------------------------------------------
+    def keep(self, source: str, member: str, alarm: Any, env: Envelope) -> bool:
+        """An alarm went off. True when it is shelved, and is kept for when it comes back. ``source`` is the trigger that heard
+        it, or ``page:`` and the page rule that did."""
+        if not isinstance(alarm, str) or not alarm:
+            return False
+        rows = self.db.query(
+            "SELECT * FROM dispatch_shelved WHERE ended IS NULL AND until > ? AND alarm = ?", (iso(now()), alarm)
+        )
+        s = next((r for r in rows if r["entity"] is None or r["entity"] in env.entities), None)
+        if s is None:
+            return False
+        with self.db.transaction():
+            had = self.db.one(
+                "SELECT message FROM dispatch_shelved_alerts WHERE shelved_id = ? AND source = ? AND member = ?",
+                (s["id"], source, member),
+            )
+            if had and loads(had["message"])["id"] == env.id:
+                return True  # the same message again
+            self.db.execute(
+                "INSERT INTO dispatch_shelved_alerts (shelved_id, source, member, state, at, message) "
+                "VALUES (?, ?, ?, 'open', ?, ?) ON CONFLICT (shelved_id, source, member) "
+                "DO UPDATE SET state = 'open', at = excluded.at, message = excluded.message",
+                (s["id"], source, member, iso(now()), env.model_dump_json()),
+            )
+        return True
+
+    def cleared(self, source: str, member: str) -> bool:
+        """An alert cleared. True when it was on the shelf, so nothing opens for it."""
+        return bool(
+            self.db.execute(
+                "UPDATE dispatch_shelved_alerts SET state = 'cleared' WHERE source = ? AND member = ? AND state = 'open'",
+                (source, member),
+            )
+        )
+
+    async def give_back(self) -> int:
+        """Handle every alert that is still on and whose alarm is back, as if it had just come in; how many. One that fails is
+        tried again with the next sweep."""
+        rows = self.db.query(
+            "SELECT a.*, s.case_id FROM dispatch_shelved_alerts a JOIN dispatch_shelved s ON s.id = a.shelved_id "
+            "WHERE a.state = 'open' AND s.ended IS NOT NULL ORDER BY a.at, a.member"
+        )
+        done = 0
+        for r in rows:
+            try:
+                await self.svc.hear_again(r["source"], Envelope.model_validate_json(r["message"]), r["case_id"])
+            except Exception:
+                log.exception("%s of %s couldn't be given back yet", r["member"], r["source"])
+                continue
+            self.db.execute(
+                "UPDATE dispatch_shelved_alerts SET state = 'back' WHERE shelved_id = ? AND source = ? AND member = ? "
+                "AND state = 'open'",
+                (r["shelved_id"], r["source"], r["member"]),
+            )
+            done += 1
+        return done
+
+    # -- time --------------------------------------------------------------------------------------------------
+    def sweep(self, at: datetime) -> None:
+        """End what has run out. Each on its own, so that one that fails doesn't keep the others."""
+        for r in self.db.query("SELECT id FROM dispatch_deferrals WHERE ended IS NULL AND due <= ?", (iso(at),)):
+            try:
+                with self.db.transaction():
+                    for d in self._deferrals("id = ? AND ended IS NULL", (r["id"],)):
+                        self._end_deferral(d, self.svc.case(d.case_id), "due", "sla", at)
+            except Exception:
+                log.exception("deferral %s couldn't be ended", r["id"])
+        for r in self.db.query("SELECT id FROM dispatch_shelved WHERE ended IS NULL AND until <= ?", (iso(at),)):
+            try:
+                with self.db.transaction():
+                    self._end(self._shelved("id = ? AND ended IS NULL", (r["id"],)), "expired", "sla", at)
+            except Exception:
+                log.exception("shelved alarm %s couldn't be returned", r["id"])
+
+    def _end(self, shelved: list[Shelved], why: str, by: str, t: datetime) -> None:
+        """Return alarms to service. A case that was quiet because of them has the time it was quiet added to its steps, and when
+        nobody did this, whoever has the case hears that it is back."""
+        if not shelved:
+            return
+        before = self._quiet_now()
+        for s in shelved:
+            self.db.execute("UPDATE dispatch_shelved SET ended = ?, ended_by = ?, why = ? WHERE id = ?", (iso(t), by, why, s.id))
+            self._event("returned", self._one(s.id), by)
+        for case_id, was in self._changed(before).items():
+            case = self.svc.case(case_id)
+            if was is None or was.kind != "shelved" or case.state is not CaseState.OPEN:
+                continue
+            for r in self.db.query(
+                "SELECT * FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed') AND escalated = 0 "
+                "AND due IS NOT NULL",
+                (case_id,),
+            ):
+                quiet = t - max(was.since, parse_time(r["created"]) or was.since)
+                due = (parse_time(r["due"]) or t) + max(quiet, timedelta(0))
+                self.db.execute("UPDATE dispatch_tasks SET due = ? WHERE id = ?", (iso(due), r["id"]))
+            self.svc.refresh_due(case_id)
+            if why == "expired" and self.svc.paging:
+                self.svc.paging.back(case, was, t)
+
+    # -- telling -----------------------------------------------------------------------------------------------
+    def _quiet_now(self) -> dict[str, Aside]:
+        """The open cases that are quiet, and why."""
+        if not self.db.one("SELECT id FROM dispatch_shelved WHERE ended IS NULL LIMIT 1") and not self.db.one(
+            "SELECT id FROM dispatch_deferrals WHERE ended IS NULL LIMIT 1"
+        ):
+            return {}
+        rows = self.db.query("SELECT id FROM dispatch_cases WHERE state = 'open'")
+        return {r["id"]: a for r in rows if (a := self.aside(self.svc.case(r["id"])))}
+
+    def _changed(self, before: dict[str, Aside], *also: str) -> dict[str, Aside | None]:
+        """The cases that went quiet or loud, or are quiet for another reason or time, with what they were. Each is noted as
+        changed, so that a hub hears of it."""
+        after = self._quiet_now()
+        ids = [i for i in {**before, **after} if before.get(i) != after.get(i)]
+        for i in dict.fromkeys([*ids, *also]):
+            self._touch(i)
+        return {i: before.get(i) for i in ids if i not in after}
+
+    def _touch(self, case_id: str) -> None:
+        self.db.execute("UPDATE dispatch_cases SET state = state WHERE id = ?", (case_id,))
+
+    def _event(self, what: str, s: Shelved, by: str) -> None:
+        correlation = self.svc.case(s.case_id).correlation if s.case_id else None
+        data = s.model_dump(mode="json", include={"alarm", "entity", "title", "reason", "until", "case_id", "deferral_id", "why"})
+        data |= {"shelved_id": s.id, "by": by} | ({"times": s.times, "on": s.on} if what == "returned" else {})
+        self.svc.outbox.record(
+            f"alarm.{what}",
+            s.id,
+            {k: v for k, v in data.items() if v is not None},
+            entities=[s.entity] if s.entity else [],
+            correlation=correlation or s.id,
+            actor=by,
+        )
+
+    def _deferral_event(self, what: str, deferral_id: str, case: Case, by: str) -> None:
+        [d] = self._deferrals("id = ?", (deferral_id,))
+        data = d.model_dump(mode="json", include={"case_id", "title", "reason", "limits", "due", "alarms", "still_ring", "why"})
+        self.svc.outbox.record(
+            f"case.{what}",
+            case.id,
+            {k: v for k, v in (data | {"deferral_id": d.id, "by": by}).items() if v is not None},
+            entities=case.entities,
+            correlation=case.correlation,
+            actor=by,
+        )

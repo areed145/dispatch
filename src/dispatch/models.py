@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -121,6 +121,18 @@ class Offer(BaseModel):
     role: str | None = None
 
 
+class Aside(BaseModel):
+    """Why nobody is paged about a case for now: its alarms are shelved, or its repair is deferred."""
+
+    kind: Literal["shelved", "deferred"]
+    id: str
+    since: datetime
+    until: datetime
+    by: str
+    reason: str
+    limits: list[str] = Field(default_factory=list)  # what holds while the repair is deferred
+
+
 class Copied(BaseModel):
     """On a case that another site's Dispatch works, and on its tasks: whose it is, and how old this copy may be."""
 
@@ -145,6 +157,7 @@ class Task(BaseModel):
     mark: str | None = None  # something its holder should know, such as a command that wasn't approved in time
     offer: Offer | None = None  # who it is offered to, while they haven't answered
     decision: StepDecision | None = None  # set while the task can't be done without a decision
+    aside: Aside | None = None  # set while nobody is paged about its case
     copied: Copied | None = None
     created: datetime
     updated: datetime
@@ -175,4 +188,5 @@ class Case(BaseModel):
     retrospective_because: list[str] = Field(default_factory=list)  # why it was big
     opened: datetime
     closed: datetime | None = None
+    aside: Aside | None = None
     copied: Copied | None = None

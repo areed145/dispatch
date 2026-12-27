@@ -1,0 +1,56 @@
+# Living with a known fault
+
+Some alarms are true and nobody can do anything about them yet: the door is being painted, or the part for a dead sensor comes in ten
+days. Turning the alarm off works until somebody forgets to turn it back on. Dispatch has two ways to live with a fault, and both end by
+themselves.
+
+| | Shelve | Defer |
+|---|---|---|
+| What | One alarm, or a case's | The repair a case is about |
+| For | Hours: at most `shelving.longest` (24h) | Days or weeks: at most `deferral.longest` (90d) |
+| Needs | A reason | A reason, a due date and, when there are any, the *limits* that hold meanwhile |
+| Who | Any person | Any person, or only whoever holds `deferral.approve_by` |
+| At the end | The alarm is back in service | The same, and the case's open steps escalate |
+
+Neither changes Sigint, or whatever else judges the alarm. It goes on judging, and Dispatch counts how often the alarm went off. An agent
+can read both lists and do neither.
+
+## Shelving
+
+`POST /cases/{id}/shelve` shelves the alarms that opened a case, each only on the thing it is about there. `POST /shelved` shelves one
+alarm by its name: the *record* that the trigger's [`record`](triggers.md) reads. Until the time is up:
+
+- It opens no case and pages nobody. A page rule or a quiet recipient rule for it is silent too.
+- A case whose alarms are all shelved is quiet: its pages wait, and its steps don't run late. An alarm that joins it and isn't shelved
+  makes it loud again.
+- A case's knock-ons are quiet with it, but aren't shelved. One that goes off again is about something else, so it rings.
+
+When the time is up, or a person returns the alarm sooner, an alarm that is still on opens its case as if it had just come in, or joins the
+case it was shelved from. A case that is still open rings again, or tells whoever has its step. Its steps get the time it was quiet added.
+
+Shelving again changes the time and the reason. Alarms under `shelving.never` can't be shelved at all.
+
+## Deferring a repair
+
+`POST /cases/{id}/defer` puts a case's repair off until its `due` date, once the case is accepted. It is what airlines do with a minimum
+equipment list: fly with a known defect, but only under written limits and a deadline.
+
+- The alarms that opened the case are out of service until then: shelved, for longer than a person could by hand.
+- The case is quiet, and stays open when its alarm clears. A sensor that comes and goes is still broken.
+- The case takes in no knock-ons. What goes wrong next is another case.
+- Every open step is due on that date, and so is one that opens meanwhile.
+
+On the day, the alarms are back and the steps escalate as any late step does, with the reason as their mark. `POST /cases/{id}/resume` takes
+the repair up sooner, and its steps have the time they had left. Closing the case ends the deferral. Deferring again changes the date, the
+reason and the limits, and the one before is kept.
+
+An alarm under `shelving.never` still rings while its case is deferred. The deferral says so in `still_ring`.
+
+Dispatch keeps the limits and shows them. Nothing enforces them: to stop a command, put a
+[hold](https://areed145.github.io/helm/) on the equipment in Helm.
+
+## Who knows
+
+Everything set aside is listed at `GET /shelved` and `GET /deferrals`, on the case and its steps (`aside`), and in every
+[handover](handover.md), whoever did it. At a hub the lists have the [sites'](sites.md) too, and an answer goes back to the site.
+A person's work lists what is set aside last.

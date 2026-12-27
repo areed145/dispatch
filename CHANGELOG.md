@@ -7,6 +7,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A person can shelve one alarm for a while with a reason, or defer a case's repair until a date with the limits that hold meanwhile
+  (areed145/relay#54, areed145/relay#68). Neither pages nor runs late until then, and both end by themselves: an alarm that is still on
+  opens its case, and a deferred repair escalates. `POST /cases/{id}/shelve`, `/defer` and `/resume`, `/shelved`, `/deferrals`, the MCP
+  tool `list_set_aside`, and `shelving` and `deferral` in the config. A handover lists both.
 - A page rule can page the person an event names: `person: data.placed_by`, such as whose hold for work on equipment someone else lifted
   (#100). Its `to` hears when that names nobody here. `GET /api/standing-rules` gives the field as `named`.
 

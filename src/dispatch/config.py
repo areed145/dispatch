@@ -15,6 +15,7 @@ from .paging import PagingConfig
 from .processes import ProcessConfig
 from .retrospectives import RetrospectiveRule
 from .settings import HttpConfig, Model, NodeConfig, load
+from .shelf import DeferralConfig, ShelvingConfig
 from .signin import Caller, SignInConfig
 from .sites import HubLink, SiteLink
 
@@ -53,6 +54,10 @@ class Config(NodeConfig):
     lattice: LatticeLink = Field(default_factory=LatticeLink)
     # how long an offered handover may wait, and who hears when it waited too long
     handover: HandoverConfig = Field(default_factory=HandoverConfig)
+    # how long an alarm may be shelved, and which never are
+    shelving: ShelvingConfig = Field(default_factory=ShelvingConfig)
+    # how long a repair may be deferred, and who may
+    deferral: DeferralConfig = Field(default_factory=DeferralConfig)
     # where the commands that wait on someone are; without it a handover holds none
     helm: HelmLink = Field(default_factory=HelmLink)
     # which cases ask whoever worked them to look back once they are over; none without it

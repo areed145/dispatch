@@ -53,7 +53,7 @@ from relay import Envelope, matches, new_id
 from relay.subjects import check_pattern
 
 from .db import dumps, iso, loads, now, parse_time
-from .models import ActorKind, Case, CaseState, Priority, Task, TaskState
+from .models import ActorKind, Aside, Case, CaseState, Priority, Task, TaskState
 from .settings import Model, parse_duration
 from .triggers import _Safe, fits, lookup
 
@@ -414,6 +414,35 @@ class Paging:
         alerts = case.data.get("_alerts") or {}
         return case.state is not CaseState.OPEN or alerts.get(loads(r["data"])["alert"]) != "open"
 
+    def _held(self, r: dict[str, Any]) -> bool:
+        """Whether a page is about a case whose alarms are shelved or whose repair is deferred. What another piece asks about
+        such a case, such as a command to approve, still goes out."""
+        if r["case_id"] is None or r["state"] == "clearing" or (r["reason"] == "event" and not r["id"].startswith(RAISED)):
+            return False
+        return self.svc.shelf.aside(self.svc.case(r["case_id"])) is not None
+
+    def back(self, case: Case, was: Aside, at: datetime) -> None:
+        """A case's alarms are back from the shelf and it is still open: whoever has its step is told, and a page that nobody
+        answered rings from its first level again."""
+        task = self.svc.open_step(case)
+        person = task.assignee if task else case.data.get("assignee")
+        if person and ActorKind.of(person) is ActorKind.PERSON:
+            self._add(
+                f"back:{was.id}:{case.id}",
+                "event",
+                case=case,
+                person=person,
+                title=f"Still open: {case.title}",
+                message=f"{was.by} shelved its alarm until {self._clock(was.until)}: {was.reason}",
+                priority=case.priority,
+            )
+            return
+        self.db.execute(
+            "UPDATE dispatch_pages SET state = 'waiting', level = 0, next_at = ? WHERE case_id = ? AND state = 'sent' "
+            "AND reason != 'event'",
+            (iso(at), case.id),
+        )
+
     def taken(self, case_id: str, by: str) -> None:
         """A person took the case or its step, so the raised pages that rang a role climb no further. One that hasn't gone
         out yet still does, to them."""
@@ -607,6 +636,8 @@ class Paging:
         groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
         for r in rows:
             try:
+                if self._held(r):  # it goes out when the case isn't quiet any more
+                    continue
                 over, to = self._over(r), self._recipients(r, at)
             except Exception:  # one that can't be worked out never keeps the others from going
                 log.exception("can't tell who page %s goes to", r["ref"])

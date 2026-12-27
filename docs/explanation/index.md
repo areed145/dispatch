@@ -17,4 +17,5 @@ flowchart LR
 - [Processes](processes.md): steps, forms and how a case moves.
 - [Triggers](triggers.md): how events on Relay start and close cases.
 - [Handover](handover.md): how open work moves to the next person, who has to accept it.
+- [Living with a known fault](shelving.md): shelving an alarm for a while, and deferring a repair.
 - [On call and paging](paging.md): who holds a role now, and who is told that work waits.
