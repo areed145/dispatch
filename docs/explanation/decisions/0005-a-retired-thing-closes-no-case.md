@@ -16,7 +16,8 @@ That holds for `close_on: [cleared]` too, which nearly every process has. Sigint
 `retired`, and a case that closed on that would say `cleared` when nothing was. So a last alarm that ends for that reason, or on a case about
 something that is gone, is written on the case and doesn't close it, as with a repair that is put off.
 
-Dispatch listens to Lattice's events on Relay and keeps what is gone in a table of its own. Asking Lattice for every case that is opened would
+Dispatch listens to Lattice's events on Relay and keeps the last word on each thing in a table of its own, by Lattice's order, and follows a
+merge to what the thing is now. Asking Lattice for every case that is opened would
 be a call per case per look, and a retired id answers 404, the same as one that never was. The event also carries who did it and why.
 
 It listens without a setting. A Relay that carries nothing of Lattice's is normal at a site, so not being able to listen there isn't a
@@ -26,5 +27,8 @@ fault in `/healthz`. Dispatch tries again with each sweep.
 
 - Whoever retires a thing with an open case has that case to close, and it goes on escalating until somebody does.
 - A case whose thing comes back doesn't close by itself if its alarm had ended by then.
-- What was retired before Dispatch first listened is known only as far back as Relay keeps Lattice's events.
+- What was retired before Dispatch first listened isn't known. Reading the past would write notes on cases about old news.
+- A room whose sensor is retired is still there, so its case has no `retired`. Sigint says that its alarm ended because of it, the history
+  says so, and that case waits for a person as well.
+- When only an alarm is taken away or changed, and nothing was retired (`monitor_removed`), its case still closes.
 - A case that ended doesn't get the note in its history. Its page shows it.

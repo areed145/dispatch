@@ -159,6 +159,7 @@ CREATE TABLE IF NOT EXISTS dispatch_overrides (
 ALERTS = "_alerts"
 RANG = "_rang"  # the alarms that rang since they joined a case that was set aside, by alert
 MERGED_INTO = "_merged_into"
+ENDED_RETIRED = "_ended_retired"  # one of its alarms ended because what it watched is gone, so a person closes the case
 # What a case may be joined on: the trigger that opened it and the entity its first alert is about, or is a knock-on of.
 GROUP = "_group"
 # What Lattice said is downstream of the case's entities when it opened: [{id, name, kind, depth}], nearest first.
@@ -2593,17 +2594,20 @@ class DispatchService:
         case.data[ALERTS] = alerts
         if rang := case.data.get(RANG):  # when it goes off again, that is news
             case.data[RANG] = {m: names for m, names in rang.items() if m != member}
+        if data.get("reason") == RETIRED:
+            case.data[ENDED_RETIRED] = True
         self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
         self.shelf.forget(case.id, member)
         # a repair that is put off is still to do when its alarm clears, as that of a sensor that comes and goes
-        waits = self.shelf.due_in(case.id) is not None or self._about_a_retired_thing(case, data)
+        waits = self.shelf.due_in(case.id) is not None or self._about_a_retired_thing(case)
         over = "open" not in alerts.values() and not waits
         self._message(case, name, {**data, "member": member}, actor, deliver=over)
 
-    def _about_a_retired_thing(self, case: Case, closing: dict[str, Any]) -> bool:
+    def _about_a_retired_thing(self, case: Case) -> bool:
         """Whether a case is about something that Lattice no longer has. Then the end of its last alarm doesn't say that anything
-        got better, only that nobody looks any more, and a person closes it (relay#381). The close itself may say so first."""
-        if closing.get("reason") == RETIRED:
+        got better, only that nobody looks any more, and a person closes it (relay#381). The close of any of its alarms may
+        have said so: a site needn't hear Lattice, and a sensor that is gone isn't the room that the case is about."""
+        if case.data.get(ENDED_RETIRED):
             return True
         return bool(self.retired.among([*case.entities, *(e for a in self.alerts_of(case) for e in a["entities"])]))
 

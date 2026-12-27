@@ -396,6 +396,8 @@ def happened(h: Row) -> str:
         now = "was retired" if d["message"] == "retired" else "is back"
         about = d.get("data") or {}
         what, more = f"{about.get('name') or about.get('entity')} {now} in Lattice", about.get("reason")
+    elif h.get("kind") == "work.case.message" and (d.get("data") or {}).get("reason") == "retired":
+        what = "an alarm ended because what it watched was retired in Lattice"
     if h.get("kind") == "work.task.cancelled":  # which step matters more than why: several can end with one case
         more = f"{d.get('step')} ({d.get('reason')})"
     elif h.get("kind") in ("work.task.completed", "work.task.handed_off") and d.get("assignee"):  # by someone else

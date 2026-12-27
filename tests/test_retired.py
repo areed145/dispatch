@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from datetime import UTC, datetime
 from typing import Any
 
@@ -11,6 +12,7 @@ from rich.console import Console
 
 from dispatch.bus import MemoryBus
 from dispatch.console import case_view, happened
+from dispatch.db import dumps
 from dispatch.service import DispatchService
 
 from .test_recipients import deliver, went_off
@@ -21,13 +23,16 @@ GONE_AT = datetime(2026, 12, 27, 6, 0, tzinfo=UTC)
 BY_ADAM = {"cause": {"what": "edit", "edit": 7, "by": "adam", "why": "Taken down"}}
 
 
+SEQ = itertools.count(1)
+
+
 async def said(svc: DispatchService, what: str, entity: str = "lt-sensor", **data: Any) -> Envelope:
     env = Envelope(
         source=Source(service="lattice", site="lake"),
         kind=f"lattice.entity.{what}",
         entities=[entity],
         time=GONE_AT,
-        data={"namespace": "home", "seq": 1, "id": entity, "name": "Porch sensor", "kind": "device", **data},
+        data={"namespace": "home", "seq": next(SEQ), "id": entity, "name": "Porch sensor", "kind": "device", **data},
     )
     assert isinstance(svc.bus, MemoryBus)
     await svc.bus.deliver(env)
@@ -127,6 +132,48 @@ async def test_the_end_of_its_alarm_closes_it_only_while_the_thing_is_there(hear
         d = svc.case_detail(gone.id)
         assert [a["state"] for a in d["alerts"]] == ["cleared"]
         assert (await svc.update_case(gone.id, "adam", close="taken down"))["outcome"] == "taken down"
+
+
+async def test_a_room_whose_sensor_is_gone_waits_for_a_person_too() -> None:
+    svc = await node()
+    for alert in ("a-1", "a-2"):
+        env = went_off(alert, "front-door")
+        env.entities = ["lt-room"]
+        await deliver(svc, env)
+    case = next(c for c in svc.cases() if c.data["alert_id"] == "a-1")
+    svc._add_alert(case.id, "a-9", "k", "Door", ["lt-room"], "grouped")
+    svc.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?",
+                   (dumps(case.data | {"_alerts": {"a-1": "open", "a-9": "open"}}), case.id))  # fmt: skip
+    case = svc.case(case.id)
+    svc._clear_member(case, "a-1", "cleared", {"reason": "retired"}, "trigger:x")
+    svc._clear_member(svc.case(case.id), "a-9", "cleared", {"reason": "cleared"}, "trigger:x")  # the last one did clear
+    d = svc.case_detail(case.id)
+    assert d["state"] == "open" and d["retired"] == []  # the room is there
+    assert "an alarm ended because what it watched was retired in Lattice" in [happened(h) for h in d["history"]]
+
+
+async def test_an_older_word_that_comes_late_changes_nothing() -> None:
+    svc = await node()
+    case = await about(svc, "lt-sensor")
+    gone = await said(svc, "retired", **BY_ADAM)
+    await said(svc, "minted", returned=True)
+    n = len(svc.case_detail(case)["history"])
+    await svc.retired.heard(gone)
+    d = svc.case_detail(case)
+    assert d["retired"] == [] and len(d["history"]) == n
+
+
+async def test_a_thing_that_was_merged_goes_by_what_it_is_now() -> None:
+    svc = await node()
+    case = await about(svc, "lt-sensor")
+    await said(svc, "retired", **BY_ADAM)
+    await said(svc, "merged", into="lt-b")  # its records came back as part of another
+    assert svc.case_detail(case)["retired"] == []
+    await said(svc, "merged", "lt-b", into="lt-c")
+    await said(svc, "retired", "lt-c", why="x", **BY_ADAM)
+    d = svc.case_detail(case)
+    assert [x["id"] for x in d["retired"]] == ["lt-c"]
+    assert [h["data"]["message"] for h in d["history"] if h["kind"] == "work.case.message"] == ["retired", "returned", "retired"]
 
 
 async def test_a_node_whose_relay_has_nothing_of_lattices_works_and_tries_again(monkeypatch: pytest.MonkeyPatch) -> None:
