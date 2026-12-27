@@ -38,6 +38,13 @@ async def test_a_person_can_finish_a_step_someone_else_has_and_the_case_says_who
     assert "assignee" not in next(h for h in reversed(own) if h["kind"] == "work.task.completed")["data"]
 
 
+async def test_accepting_a_case_says_whose_step_it_finished(svc: DispatchService) -> None:
+    case = await svc.start_case("triage", "Boiler", triage=True)
+    await svc.claim(svc.case_detail(case.id)["tasks"][0]["id"], "adam")
+    done = next(h for h in (await svc.accept(case.id, "bea"))["history"] if h["kind"] == "work.task.completed")
+    assert (done["actor"], done["data"]["assignee"]) == ("bea", "adam")
+
+
 async def test_case_walks_its_steps(svc: DispatchService) -> None:
     case = await svc.start_case("triage", "Boiler", entities=["ent_BOILER"])
     [look] = svc.work_for("adam")

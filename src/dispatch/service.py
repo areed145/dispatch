@@ -2463,7 +2463,8 @@ class DispatchService:
                     "updated = ? WHERE id = ?",
                     (by, dumps({"triage": "accepted"}), iso(t), task.id),
                 )
-                self._event("completed", task, case, by, step=task.step, result={"triage": "accepted"})
+                done = {"step": task.step, "result": {"triage": "accepted"}}
+                self._event("completed", task, case, by, **done, **self._from_another(task, by))
                 self._answered(task, by)
                 out = self.process_of(case).advance(case, task, {"triage": "accepted"})
                 if out.close is None:

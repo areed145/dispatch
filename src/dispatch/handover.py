@@ -501,7 +501,7 @@ class Handovers:
             if step.id not in have:
                 h.tasks.append(step)
             said = f"{h.by} to {by}" + (f": {h.note.summary}" if h.note.summary else "")
-            task = self.svc.task(step.id)
+            task = self.svc.task(step.id).model_copy(update={"assignee": step.holder})  # who had it until now
             self.svc.handed_off(task, h.by, to_person=by, to_queue=task.queue, handover_id=h.id, summary=said)
         if h.task_id and h.task_id not in taken:
             raise WorkError(f"the step in handover {h.id} is finished, or someone else has it now")

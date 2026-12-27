@@ -113,7 +113,7 @@ that fits it.
 
 Anyone may finish a step that someone else has, or hand it to a queue or an agent, so that work goes on while its holder is
 away. The case's history then says who had it. Only a person may finish a person's step: an agent or a service finishes its
-own, and those nobody has.
+own, and those nobody has. An agent can put a person's step back in a queue when they are away, and the history says that too.
 
 ## My work
 

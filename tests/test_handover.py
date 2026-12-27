@@ -132,6 +132,7 @@ async def test_a_shift_moves_only_when_it_is_accepted(svc: DispatchService, helm
     assert svc.work_for("kim") == [] and (await svc.handovers.draft("kim"))["cases"] == []
     moved = next(e for e in svc.case_detail(case.id)["history"] if e["kind"] == "work.task.handed_off")
     assert moved["data"]["summary"] == "kim to lee: MW-04 is loading" and moved["data"]["handover_id"] == h.id
+    assert "assignee" not in moved["data"]  # kim handed off what was theirs
     with pytest.raises(WorkError, match="already accepted by lee"):
         await svc.handovers.accept(h.id, "lee")
 
