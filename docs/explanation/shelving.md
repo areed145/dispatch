@@ -26,9 +26,13 @@ is shelved wherever it goes off, at every site this Dispatch works. Until the ti
 - A case whose alarms are all shelved is quiet: its pages wait, and its steps don't run late. It stays quiet when they clear. An alarm that
   joins it and isn't shelved makes it loud again, and rings.
 - A case's knock-ons are quiet with it, but aren't shelved. One that goes off again is about something else, so it rings.
+- An alarm in the case that [another system sees too](triggers.md) (`same_as`) is still the one that was set aside, so it stays quiet for
+  as long as either is on. It rings when it is more urgent than the first was, or when its own name is under `never`.
+
+When a person declines a shelved case, the same alarm seen another way was judged with it, and doesn't come back when the shelving ends.
 
 When the time is up, or a person returns the alarm sooner, an alarm that is still on opens its case as if it had just come in, or joins the
-case it was shelved from. A case that is still open rings again from its first level, or tells whoever has its step. Its steps get the time
+case it was shelved from. If another open case has the same alarm (`same_as`), it joins that one. A case that is still open rings again from its first level, or tells whoever has its step. Its steps get the time
 it was quiet added.
 
 Shelving again changes the time and the reason. Alarms under `shelving.never` can't be shelved at all, and one that is added there later is

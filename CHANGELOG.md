@@ -33,6 +33,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A case that a person shelved or deferred stays quiet when another system sees an alarm that is on in it too (`same_as`, #130). It got
+  loud and paged. The second way still rings when its own alarm is under `shelving.never`, or when it is more urgent. When a person
+  declines a shelved case, a second way that waits on the shelf is declined with it, and otherwise it comes back to the case that has its
+  alarm, not to the one it was shelved from.
 - A case that affects more than the 500 things Lattice lists says so, as `impact_truncated` on the case and in `work.case.opened`
   (areed145/relay#349). It said 500, as if that were the count.
 - A page about another site, such as one that went quiet or is running out of room, says "At" that site. It said "At" the hub that

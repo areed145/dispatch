@@ -293,6 +293,11 @@ def _task(r: dict[str, Any]) -> Task:
     )
 
 
+def _named(alert: dict[str, Any]) -> str | None:
+    """The alert that one which joined a case names as the same alarm."""
+    return (loads(alert["start"])["group"] or {}).get("same") if alert["start"] else None
+
+
 def _root(group: Group | None) -> tuple[str, str | None] | None:
     return (group.trigger, group.root) if group else None
 
@@ -1666,7 +1671,10 @@ class DispatchService:
         root: Case | None = None
         with self.db.transaction():
             if key and member is not None and not self.open_case_by_key(key) and (
-                root := self._if_open(into) or self.joins(key, group, member)
+                # the case that has the same alarm goes before the one it was shelved from (dispatch#130)
+                root := (self._same_case(group, member) if group else None)
+                or self._if_open(into)
+                or self.joins(key, group, member)
             ):
                 # enough to open a case for it after all, if its root turns out to be a false alarm
                 start = {
@@ -1704,7 +1712,8 @@ class DispatchService:
                     self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(existing.data), existing.id))
                     self._add_alert(existing.id, member, key, title, entities or [], "repeated", alarm=alarm, source=source,
                                     loss=loss)
-                    if new:
+                    known = not on and self.shelf.seen_again(existing, member, group.same if group else None)
+                    if new and not known:
                         start = {"title": title, "to": to, "queue": queue, "source": source, "alarm": alarm}
                         self._no_longer_quiet(existing, was, member, start, entities or [])
                 self.db.execute("UPDATE dispatch_cases SET occurrences = occurrences + 1 WHERE id = ?", (existing.id,))
@@ -1933,11 +1942,12 @@ class DispatchService:
                 raised = not asked or priority.rank < Priority(asked).rank  # a case from before this was kept rings
         if raised:
             self._set_priority(case, priority, actor)
+        known = self.shelf.seen_again(case, member)
         if self.paging:
             self.paging.joined(case)
             if raised:
                 self.paging.raised(case, member, priority, start)
-            else:
+            elif not known:
                 self._no_longer_quiet(case, was, member, start, start["entities"])
         self._take_held(case, key, member)
 
@@ -2807,6 +2817,7 @@ class DispatchService:
             self._triaged(case, Triage.DECLINED, by, reason=reason)
             self._decide(case, None, by, self._triage_decision("Not a real problem", reason or "Declined in triage"))
             self._close(case, "declined", CaseState.CANCELLED, by)
+            self.shelf.declined(self._false(case))
             # the root was a false alarm, so these were not its consequences: they still need someone
             for r in self._left_after(case):
                 s: dict[str, Any] = loads(r["start"])
@@ -2826,16 +2837,37 @@ class DispatchService:
                 )
         return self.case_detail(case_id)
 
-    def _left_after(self, case: Case) -> list[dict[str, Any]]:
-        """The open alerts that declining a case says nothing about: its knock-ons, without those that are the alarm that
-        was declined, seen another way."""
+    def _judged_with(self, case: Case) -> tuple[list[dict[str, Any]], set[str]]:
+        """A case's alerts, and which of them declining it is about: not its knock-ons, but one that is the alarm that was
+        declined, seen another way, is."""
         rows = self.db.query("SELECT * FROM dispatch_alerts WHERE case_id = ? ORDER BY at, member", (case.id,))
-        same = {r["member"]: (loads(r["start"])["group"] or {}).get("same") for r in rows if r["start"]}
+        same = {r["member"]: _named(r) for r in rows if r["start"]}
         judged = {r["member"] for r in rows if r["joined"] not in ("grouped", "same")}
         while more := {m for m, other in same.items() if other in judged} - judged:  # one can name another that names it
             judged |= more
+        return rows, judged
+
+    def _left_after(self, case: Case) -> list[dict[str, Any]]:
+        """The open alerts that declining a case says nothing about."""
+        rows, judged = self._judged_with(case)
         alerts = case.data.get(ALERTS) or {}
         return [r for r in rows if r["start"] and r["member"] not in judged and alerts.get(r["member"]) == "open"]
+
+    def _false(self, case: Case) -> dict[str, set[str]]:
+        """The alerts of each trigger that a person said were no problem, with those they name as the same alarm."""
+        rows, judged = self._judged_with(case)
+        opened, out = case.data.get(GROUP) or {}, dict[str, set[str]]()
+        for r in rows:
+            trigger = next((t.name for t in self.triggers if (r["key"] or "").startswith(f"{t.name}:")), None)
+            if trigger and r["member"] in judged:
+                named = _named(r) or (opened.get("same") if opened.get("member") == r["member"] else None)
+                out.setdefault(trigger, set()).update(m for m in (r["member"], named) if m)
+        return out
+
+    def same_as(self, trigger: str, env: Envelope) -> str | None:
+        """The alert that an event a trigger heard says is the same alarm."""
+        found = next((t for t in self.triggers if t.name == trigger), None)
+        return found.same(env) if isinstance(found, RuleTrigger) else None
 
     async def _areas_after(self, case_id: str) -> dict[tuple[str, str | None] | None, tuple[str | None, dict[str, Any] | None]]:
         """Who has the area of the case that the open knock-ons of each root would get if this one is declined: that of the

@@ -888,3 +888,110 @@ async def test_an_alarm_that_two_systems_raise_is_shelved_once_and_comes_back_as
     await later(svc, HOUR + timedelta(seconds=1))
     assert [c.id for c in svc.cases()] == [case.id]
     assert [(a["id"], a["joined"]) for a in svc.case_detail(case.id)["alerts"]] == [("a-1", "opened"), ("a-2", "same")]
+
+
+@pytest.mark.parametrize("how", ["shelved", "deferred"])
+async def test_a_known_alarm_seen_a_second_way_leaves_its_case_quiet(how: str) -> None:
+    """dispatch#130: the knock-on was on when its case was set aside, so another system that sees it too says nothing new."""
+    svc = await node()
+    first = went_off("k-1", record="hall-cold", root_entity="ent_F")
+    await deliver(svc, went_off("a-1"), first)
+    [case] = svc.cases()
+    if how == "shelved":
+        await svc.shelf.shelve_case(case.id, "adam", until=now() + HOUR, reason="I know")
+    else:
+        await svc.shelf.defer(case.id, "adam", due=now() + 14 * DAY, reason="The part is on order")
+    had = len(await pages(svc))
+    await deliver(svc, went_off("k-2", record="HALL.LO", root_entity="ent_F", same_as="k-1"))
+    assert [c.id for c in svc.cases()] == [case.id] and svc.cases()[0].aside
+    await deliver(svc, went_off("k-1", record="hall-cold", root_entity="ent_F", kind="closed"))  # still on, the other way
+    assert svc.cases()[0].aside and len(await pages(svc)) == had
+    await deliver(svc, went_off("k-2", record="HALL.LO", root_entity="ent_F", kind="closed"))
+    assert svc.cases()[0].aside
+    await deliver(svc, went_off("k-3", record="HALL.LO", root_entity="ent_F"))  # it went off again
+    if how == "shelved":
+        assert svc.cases()[0].aside is None and len(await pages(svc)) == had + 1
+
+
+async def test_the_first_way_seen_last_is_as_quiet() -> None:
+    svc = await node()
+    await deliver(svc, went_off("a-1"), went_off("k-2", record="HALL.LO", root_entity="ent_F", same_as="k-1"))
+    [case] = svc.cases()
+    await svc.shelf.shelve_case(case.id, "adam", until=now() + HOUR, reason="I know")
+    await deliver(svc, went_off("k-1", record="hall-cold", root_entity="ent_F"))
+    assert [c.id for c in svc.cases()] == [case.id] and svc.cases()[0].aside
+
+
+async def test_the_second_way_of_an_alarm_shelved_by_its_name_is_quiet_in_its_case() -> None:
+    svc = await node()
+    await deliver(svc, went_off("a-1"))
+    [case] = svc.cases()
+    await shelve(svc)
+    await deliver(svc, went_off("a-2", record="DOOR.OPEN", same_as="a-1"))
+    assert [c.id for c in svc.cases()] == [case.id] and svc.cases()[0].aside
+    await deliver(svc, went_off("a-3", record="hall-cold", root_entity="ent_F"))
+    assert svc.cases()[0].aside is None
+
+
+async def test_a_second_way_that_is_never_shelved_rings() -> None:
+    svc = await node(shelving={"never": ["GAS.HI"]})
+    await deliver(svc, went_off("a-1"), went_off("k-1", record="gas", root_entity="ent_F"))
+    [case] = svc.cases()
+    await svc.shelf.shelve_case(case.id, "adam", until=now() + HOUR, reason="I know")
+    had = len(await pages(svc))
+    await deliver(svc, went_off("k-2", record="GAS.HI", root_entity="ent_F", same_as="k-1"))
+    assert svc.cases()[0].aside is None and len(await pages(svc)) == had + 1
+
+
+async def test_the_second_way_rings_nobody_where_another_alarm_made_a_deferred_case_loud() -> None:
+    svc = await node(shelving={"never": ["GAS.HI"]})
+    await deliver(svc, went_off("a-1"), went_off("k-1", record="hall-cold", root_entity="ent_F"))
+    [case] = svc.cases()
+    await svc.shelf.defer(case.id, "adam", due=now() + 14 * DAY, reason="The part is on order")
+    await deliver(svc, went_off("a-2", record="GAS.HI", same_as="a-1"))
+    had = len(await pages(svc))
+    assert svc.case_detail(case.id)["aside"] is None
+    await deliver(svc, went_off("k-2", record="HALL.LO", root_entity="ent_F", same_as="k-1"))
+    assert [c.id for c in svc.cases()] == [case.id] and len(await pages(svc)) == had
+    await deliver(svc, went_off("a-2", record="GAS.HI", same_as="a-1", kind="closed"))
+    assert svc.case_detail(case.id)["aside"]
+
+
+@pytest.mark.parametrize("named", ["by the second", "by the first"])
+async def test_declining_a_shelved_case_judges_the_second_way_on_the_shelf_too(named: str) -> None:
+    svc = await node(triggers=[ALARMS])
+    one, two = ({}, {"same_as": "a-1"}) if named == "by the second" else ({"same_as": "a-2"}, {})
+    await deliver(svc, went_off("a-1", **one))
+    [case] = svc.cases()
+    await svc.shelf.shelve_case(case.id, "adam", until=now() + HOUR, reason="Painting the door")
+    await deliver(svc, went_off("a-2", **two), went_off("a-3"))
+    await svc.decline(case.id, "adam")
+    await later(svc, HOUR + timedelta(seconds=1))
+    assert [c.data["alert_id"] for c in svc.cases(state=CaseState.OPEN)] == ["a-3"]  # that one is another alarm
+    await deliver(svc, went_off("a-2", kind="closed", **two), went_off("a-2", **two))
+    assert len(svc.cases(state=CaseState.OPEN)) == 2  # it went off again, which nobody judged
+
+
+async def test_the_second_way_goes_back_to_the_case_that_has_its_alarm() -> None:
+    """The shelf was filled from one case, and the alarm it is the same as is in another."""
+    svc = await node()
+    await deliver(svc, went_off("a-1"), went_off("b-1"))
+    has, other = sorted(svc.cases(), key=lambda c: c.data["alert_id"])
+    await svc.shelf.shelve_case(other.id, "adam", until=now() + HOUR, reason="Painting the door")
+    await deliver(svc, went_off("a-2", same_as="a-1"))
+    await later(svc, HOUR + timedelta(seconds=1))
+    assert [a["id"] for a in svc.case_detail(has.id)["alerts"]] == ["a-1", "a-2"]
+    assert [a["id"] for a in svc.case_detail(other.id)["alerts"]] == ["b-1"]
+
+
+async def test_declining_a_case_says_nothing_about_a_knock_on_on_the_shelf() -> None:
+    """The first way of seeing it has cleared, and the second is still on: it needs someone when it is back."""
+    svc = await node(triggers=[ALARMS])
+    await deliver(svc, went_off("a-1"), went_off("k-1", record="hall-cold", root_entity="ent_F"))
+    [case] = svc.cases()
+    await shelve(svc, "HALL.LO")
+    await deliver(svc, went_off("k-2", record="HALL.LO", root_entity="ent_F", same_as="k-1"))
+    await deliver(svc, went_off("k-1", record="hall-cold", root_entity="ent_F", kind="closed"))
+    await svc.decline(case.id, "adam")
+    await later(svc, HOUR + timedelta(seconds=1))
+    assert [c.data["alert_id"] for c in svc.cases(state=CaseState.OPEN)] == ["k-2"]

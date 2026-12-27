@@ -255,6 +255,11 @@ class RuleTrigger:
         v = lookup(env, path) if path else None
         return key if v is None else str(v)
 
+    def same(self, env: Envelope) -> str | None:
+        """The alert that this one says is the same alarm, seen another way."""
+        named = lookup(env, self.cfg.same_as) if self.cfg.group_by else None
+        return str(named) if named else None
+
     def key(self, env: Envelope, kind: str) -> str:
         parts = []
         for k in self.cfg.key:
@@ -366,10 +371,9 @@ class RuleTrigger:
             if self.cfg.group_by:
                 # an alarm that must never be somebody else's knock-on, whatever is failing upstream (relay#340)
                 root = None if lookup(env, self.cfg.record) in self.cfg.apart else lookup(env, self.cfg.group_by)
-                same = lookup(env, self.cfg.same_as)
                 group = Group(
                     trigger=self.name,
-                    same=str(same) if same else None,
+                    same=self.same(env),
                     root=str(root) if root else None,
                     since=env.time - parse_duration(self.cfg.window),
                 )
