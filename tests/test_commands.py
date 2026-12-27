@@ -266,6 +266,23 @@ async def test_what_already_ran_stays_helms(svc: DispatchService, helm: FakeHelm
     assert helm.only["state"] == "running" and ended.command and ended.command.state == "running"
 
 
+@pytest.mark.parametrize("end", [("succeeded", "confirmed"), ("succeeded", "unconfirmed"), ("failed", None)])
+async def test_what_became_of_a_command_is_kept_when_its_case_closed_first(
+    svc: DispatchService, helm: FakeHelm, end: tuple[str, str | None]
+) -> None:
+    case_id = await asked(svc)
+    await svc.commands.tick()
+    helm.did("succeeded", "waiting")
+    await svc.message(case_id, "cleared")  # what it did cleared the alarm, before Helm saw that it worked
+    await svc.commands.tick()
+    helm.did(*end)
+    await svc.commands.tick()
+    ended = step(svc, case_id)
+    assert ended.command and ended.command.state == (end[1] or end[0]) and ended.state.value == "cancelled"
+    assert svc.case(case_id).state is CaseState.CLOSED
+    assert not svc.db.query("SELECT id FROM dispatch_tasks WHERE asking = 1")
+
+
 async def test_a_step_that_ends_before_its_answer_leaves_nothing_waiting(
     svc: DispatchService, helm: FakeHelm, monkeypatch: pytest.MonkeyPatch
 ) -> None:
