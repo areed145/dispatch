@@ -104,7 +104,7 @@ async def test_a_case_that_ends_says_which_steps_it_cancelled(svc: DispatchServi
     ended = [e for e in svc.bus.published if e.kind == "work.task.cancelled"]
     assert [e.data for e in ended] == [
         {"case_id": case.id, "task_id": t["id"], "step": t["step"], "assignee": t["assignee"], "queue": t["queue"],
-         "reason": detail["outcome"]}
+         "reason": detail["outcome"], "site": "lake"}
         for t in was
     ]
     assert all(e.correlation == "alert-1" and e.entities == ["ent_BOILER"] for e in ended)

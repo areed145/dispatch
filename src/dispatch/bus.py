@@ -272,6 +272,7 @@ class Outbox:
         else:
             with contextlib.suppress(Exception):  # sqlite has no IF NOT EXISTS here; it fails when the column is there
                 db.execute("ALTER TABLE dispatch_events ADD COLUMN causation TEXT")
+        self.site: Callable[[dict[str, Any]], str | None] = lambda data: None  # where what an event is about is
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._step: tuple[int, str | None] = (-1, None)  # (transaction, the first event written in it)
@@ -299,10 +300,13 @@ class Outbox:
         eid: str | None = None,
         causation: str | None = None,
     ) -> str:
-        """Add one event in the caller's transaction. ``event`` is ``<kind>.<event>``, e.g. ``case.opened``."""
+        """Add one event in the caller's transaction. ``event`` is ``<kind>.<event>``, e.g. ``case.opened``. It says the ``site``
+        of what it is about, since its subject names only where this Dispatch runs."""
         kind = f"{self.domain}.{event}"
         Kind.parse(kind)
         eid = eid or str(new_id())
+        if "site" not in data and (site := self.site(data)):
+            data = data | {"site": site}
         self.db.execute(
             "INSERT INTO dispatch_events (id, kind, ref, entities, correlation, causation, actor, data, at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
