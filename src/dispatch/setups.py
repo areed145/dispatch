@@ -38,6 +38,7 @@ from .paging import Level, PageRule
 from .processes import BUILTIN, ProcessConfig, Processes, StepsProcess
 from .settings import Model
 from .triggers import RuleTrigger, Trigger, build
+from .visits import VisitsConfig
 
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_setups (
@@ -78,6 +79,7 @@ class Setup(Model):
     roles: dict[str, list[str]] = Field(default_factory=dict)
     on_call: SetupOnCall = Field(default_factory=SetupOnCall)
     paging: SetupPaging = Field(default_factory=SetupPaging)
+    visits: VisitsConfig | None = Field(None, description="Who works a missed check-in; nobody records where they are without it")
 
     def stored(self) -> dict[str, Any]:
         """As it was sent, without the defaults a later release may change."""
@@ -183,6 +185,11 @@ def merge(file: Config, setups: dict[str, Setup]) -> Config:
                 raise WorkError(f"process {name!r} is built in: give {site}'s another name")
             take("process", name, who)
             processes[name] = process
+        if s.visits:
+            if site == file.site and file.visits:
+                raise WorkError(f"visits at {site!r} are already in {own}")
+            if s.visits.process not in {*processes, *BUILTIN}:
+                raise WorkError(f"{who} starts process {s.visits.process!r} for a missed check-in, which isn't here")
         for raw in s.triggers:
             take("trigger", str(raw.get("name")), who)
             triggers.append(raw)

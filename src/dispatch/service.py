@@ -72,6 +72,7 @@ from .sites import ADDED_COLUMNS as COPY_COLUMNS
 from .sites import Hub, Sites
 from .still_on import StillOnAlarms
 from .triggers import AreaRule, Group, RuleTrigger, Trigger, covering, fits, lookup, site_about
+from .visits import Visits, VisitsConfig
 
 log = logging.getLogger("dispatch.service")
 
@@ -340,6 +341,7 @@ class DispatchService:
         self.settling = Settling(self)
         self.still_on = StillOnAlarms(self)
         self.retired = RetiredThings(self)
+        self.visits = Visits(self)
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
         self.decisions = DecisionStore(db)
@@ -555,6 +557,9 @@ class DispatchService:
         for r in rows:
             if r["body"].get("exercise"):
                 self._exercises.setdefault(self.project(r["site"]), set()).update(r["body"].get("taking_part") or [])
+        kept = {str(r["site"]): r["body"].get("visits") for r in rows if r["site"] not in self.left_out}
+        rules = {s: VisitsConfig.model_validate(v) for s, v in kept.items() if v}
+        self.visits.use(({self.file.site: self.file.visits} if self.file.visits else {}) | rules)
         if self.paging and run.cfg.paging:
             self.paging.use(run.cfg.paging)
 
@@ -651,6 +656,8 @@ class DispatchService:
             run = self._running({s: wanted[s] for s in dict.fromkeys(order) if s in wanted})
             check(run, self.file)
             self._spare(run)
+            if setup.visits is None:
+                self.visits.spare(site)
             body = loads(dumps(setup.stored()))
             changed = body != next((r["body"] for r in rows if r["site"] == site), None)
             plan = Plan(site=site, changed=changed, names=setup.names())
@@ -695,6 +702,7 @@ class DispatchService:
             run = self._running(sound)
             check(run, self.file)
             self._spare(run)
+            self.visits.spare(site)
             with self.db.transaction():
                 self._keep_steps()
                 self._forget_changes(gone.setup.stored(), run)
@@ -1339,6 +1347,10 @@ class DispatchService:
                 self.sweep()
             except Exception:
                 log.exception("SLA sweep failed")
+            try:
+                await self.visits.sweep()
+            except Exception:
+                log.exception("looking for missed check-ins failed")
             try:
                 if await self.shelf.give_back():
                     self.page()
