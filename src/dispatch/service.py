@@ -562,6 +562,19 @@ class DispatchService:
         sites = [r["site"] for r in self.setups.rows() if person in _everyone(*_people(r["body"]))]
         return sites[0] if sites and all(self.exercise(s) is not None for s in sites) else None
 
+    def keep_apart(self, by: str, site: str | None, what: str) -> None:
+        """Refuse somebody who is made up for an exercise anything about a site that is real (areed145/relay#493). Whoever
+        nothing here names is real, as when their roles come from their sign-in."""
+        if self.exercise(site) is not None or ActorKind.of(by) is not ActorKind.PERSON:
+            return
+        if (made_up := self.exercise_of(by)) is not None:
+            raise WorkError(f"{by} is made up for the exercise at {made_up}, and {what} is real")
+
+    def theirs_too(self, by: str, *cases: Case) -> None:
+        """Refuse somebody who is made up for an exercise what a person does to a real case."""
+        for case in cases:
+            self.keep_apart(by, site_of(case), f"{case.title!r}")
+
     def has_role(self, site: str, role: str) -> bool:
         """Whether a site's project has a role of its own."""
         for r in self.setups.rows():
@@ -609,6 +622,8 @@ class DispatchService:
         """Put a site's setup to work, in place of the one it had. The same one again changes nothing. ``dry_run``
         checks it against everything else here and says what it would do."""
         self._not_an_agent(by)
+        if not setup.exercise:
+            self.keep_apart(by, None, f"the setup of {site}")
         if not TOKEN.match(site):
             raise ValueError(f"site {site!r} must be lowercase letters, digits, '-' or '_'")
         async with self._setting_up:
@@ -657,6 +672,7 @@ class DispatchService:
     async def take_down(self, site: str, by: str) -> Stored:
         """Take away everything a site added. Refused while open cases run its processes, or another site needs them."""
         self._not_an_agent(by)
+        self.keep_apart(by, site, f"the setup of {site}")
         async with self._setting_up:
             gone = self.setup(site)
             sound, left = self._sound([r for r in self.setups.rows() if r["site"] != site])
@@ -800,10 +816,13 @@ class DispatchService:
         """Say who hears about an alarm: a new rule, or a change to ``version`` of it. The same one again changes nothing.
         ``dry_run`` only checks it."""
         self._not_an_agent(by)
+        self.keep_apart(by, self._sites.get(rule_id("trigger", rule.trigger)), f"the trigger {rule.trigger!r}")
         if not TOKEN.match(alarm):
             raise ValueError(f"alarm {alarm!r} must be lowercase letters, digits, '-' or '_'")
         async with self._setting_up:
             old = next((r for r in self.recipients.all() if r.alarm == alarm), None)
+            if old is not None:
+                self.keep_apart(by, self._sites.get(rule_id("trigger", old.rule.trigger)), f"the trigger {old.rule.trigger!r}")
             changed = old is None or old.rule != rule
             if changed:
                 self._current(alarm, old, version)
@@ -831,6 +850,7 @@ class DispatchService:
         self._not_an_agent(by)
         async with self._setting_up:
             old = self.recipient(alarm)
+            self.keep_apart(by, self._sites.get(rule_id("trigger", old.rule.trigger)), f"the trigger {old.rule.trigger!r}")
             self._current(alarm, old, version)
             with self.db.transaction():
                 self.recipients.put(alarm, None, by)
@@ -933,6 +953,7 @@ class DispatchService:
         self._not_an_agent(by, "what people are told about")
         async with self._setting_up:
             old = self.standing_rule(rule)
+            self.keep_apart(by, self._sites.get(rule), f"the rule {old.name!r}")
             if not old.can:
                 raise ValueError(f"{old.id} can't be changed: a plug-in decides what it hears")
             alone = len(old.match) == 1  # rules that share a name may not say the same, so there nothing is left out
@@ -1108,6 +1129,7 @@ class DispatchService:
         if change.stage is not ChangeStage.DRAFT:
             self._not_an_agent(by, "how a case is worked")
         async with self._setting_up:
+            self.keep_apart(by, self._site_of_process(name), f"the process {name!r}")
             site, old = self._to_change(name, version)
             if old.draft and ActorKind.of(old.draft.by) is not ActorKind.AGENT:
                 self._not_an_agent(by, f"what becomes of the draft {old.draft.by} made")
@@ -1141,12 +1163,17 @@ class DispatchService:
         """Put a process back to how its site has it, for the next case, and drop any draft. ``draft`` drops only that."""
         self._not_an_agent(by, "how a case is worked")
         async with self._setting_up:
+            self.keep_apart(by, self._site_of_process(name), f"the process {name!r}")
             _, old = self._to_change(name, version)
             new = old.model_copy(update={"draft": None} if draft else {"draft": None, "live": None})
             plan = ChangePlan(process=name, changed=new != old, version=old.version)
             if plan.changed:
                 plan.version = self._change(old, new, by)
             return plan
+
+    def _site_of_process(self, name: str) -> str | None:
+        """The site whose setup brings a process. None for the node's own."""
+        return next((str(r["site"]) for r in self.setups.rows() if name in (r["body"].get("processes") or {})), None)
 
     def _change(self, old: StoredChange, new: StoredChange, by: str) -> int:
         """Keep it and put it to work; its new version. The next case follows it, so its triggers and pages stay as they are."""
@@ -1623,6 +1650,14 @@ class DispatchService:
         """Everyone the roles or a rota name: who a page can be sent to."""
         return {*self.cfg.roles, *(p for shifts in self.cfg.on_call.rotas.values() for s in shifts for p in s.people)}
 
+    def _on_call_apart(self, person: str, role: str) -> None:
+        """Refuse somebody who is made up for an exercise the on-call of a role that anything real has."""
+        only = [str(r["site"]) for r in self.setups.rows() if self.has_role(r["site"], role)]
+        file = self.file.roles, self.file.on_call.rotas
+        real = role in file[1] or any(role in held for held in file[0].values())
+        for site in [None] if real or not only else only:
+            self.keep_apart(person, site, f"the role {role!r}")
+
     async def override(self, role: str, person: str, by: str, *, ends: datetime, starts: datetime | None = None) -> Override:
         """Put someone on call for a role until ``ends``, in place of whoever its rota says. Pages and the role's
         queue go to them from ``starts`` (now, unless given)."""
@@ -1630,6 +1665,8 @@ class DispatchService:
             raise LookupError(f"no role {role!r} (have: {', '.join(known)})")
         if ActorKind.of(person) is not ActorKind.PERSON or ActorKind.of(by) is not ActorKind.PERSON:
             raise WorkError("who is on call is a person's to decide, and a person is who is on call")
+        self._on_call_apart(by, role)
+        self._on_call_apart(person, role)
         people = self.people()
         if person not in people:  # a misspelled name would send every page to nobody
             raise LookupError(f"no person {person!r} in roles or a rota (have: {', '.join(sorted(people))})")
@@ -1659,6 +1696,7 @@ class DispatchService:
             o = Override.model_validate(r)
             if o.origin:
                 raise WorkError(f"this override was made at {o.origin}: take it away there, or put someone else on call here too")
+            self._on_call_apart(by, o.role)
             self.db.execute("DELETE FROM dispatch_overrides WHERE id = ?", (override_id,))
             self.outbox.record(
                 "rota.restored", o.role, {"override_id": o.id, "role": o.role, "person": o.person, "by": by}, actor=by
@@ -1742,6 +1780,8 @@ class DispatchService:
         about, which a person can shelve it by (:mod:`dispatch.shelf`), and ``into`` a case it joins if that is open.
         ``loss`` is what is lost while the alert is open (:meth:`_add_up`)."""
         proc = self.processes.get(process)
+        if source is None:  # a person asks for it, and it is the node's own
+            self.keep_apart(actor, None, "a case started by hand")
         root: Case | None = None
         with self.db.transaction():
             if key and member is not None and not self.open_case_by_key(key) and (
@@ -2271,6 +2311,7 @@ class DispatchService:
         """Say what was decided on a case, open or ended. On an open one it counts for the step it is at."""
         with self.db.transaction():
             case = self.case(case_id)
+            self.theirs_too(by, case)
             self._decide(case, self.open_step(case) if case.state is CaseState.OPEN else None, by, made)
         return self.case_detail(case_id)
 
@@ -2337,6 +2378,7 @@ class DispatchService:
         """Say which cases are big from now on, or None to go by the config file again. Cases that ended before keep what they
         ask. ``dry_run`` only checks it."""
         self._not_an_agent(by, "which cases are looked back on")
+        self.keep_apart(by, None, "the rule for looking back")
         async with self._setting_up:
             old = self.retrospective_rule()
             if (rule is None and not old.changed) or (old.changed and rule == old.rule):
@@ -2425,6 +2467,7 @@ class DispatchService:
         case = self.case(case_id)
         if case.state is CaseState.OPEN:
             raise WorkError("the case is still open: look back on it once it is over")
+        self.theirs_too(by, case)
         return case
 
     async def look_back(self, case_id: str, by: str, said: RetrospectiveWritten) -> dict[str, Any]:
@@ -2437,7 +2480,11 @@ class DispatchService:
             for title in said.follow_ups:
                 if title not in {f.title for f in follow_ups}:
                     about = {"follow_up_of": case.id}
-                    new = await self.start_case("task", title, entities=case.entities, data=about, assignee=by, actor=by)
+                    site = site_of(case)  # one about an exercise is part of it too
+                    made_up = {"about_site": site} if self.exercise(site) is not None else None
+                    new = await self.start_case(
+                        "task", title, entities=case.entities, data=about, assignee=by, actor=by, source=made_up
+                    )
                     follow_ups.append(FollowUp(title=title, case_id=new.id))
             r = Retrospective(
                 id=f"retrospective_{new_id()}",
@@ -2511,6 +2558,7 @@ class DispatchService:
         them on its own, or back in a queue. What comes with a whole handover is taken by accepting that."""
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
+            self.theirs_too(person, case)
             if ActorKind.of(person) is not ActorKind.PERSON and task.command:
                 raise WorkError(f"{task.title!r} waits for Helm, and only a person can do it instead")
             if ActorKind.of(person) is not ActorKind.PERSON and self._undecided(case, task) is not None:
@@ -2536,6 +2584,7 @@ class DispatchService:
     async def release(self, task_id: str, person: str) -> Task:
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
+            self.theirs_too(person, case)
             if task.assignee not in (person, None):
                 raise WorkError(f"task {task_id} is {task.assignee}'s to release")
             self.db.execute(
@@ -2576,6 +2625,7 @@ class DispatchService:
             raise WorkError("hand off to exactly one of person, queue or agent")
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
+            self.theirs_too(by, case)
             if person is not None:
                 self.handovers.offer_step(task, by, person, note)
             else:
@@ -2604,6 +2654,7 @@ class DispatchService:
         result = result or {}
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
+            self.theirs_too(by, case)
             if task.command and ActorKind.of(by) is not ActorKind.PERSON:
                 raise WorkError(f"{task.title!r} waits for Helm, and only a person can do it instead")
             a_persons = task.assignee is not None and ActorKind.of(task.assignee) is ActorKind.PERSON
@@ -2646,6 +2697,7 @@ class DispatchService:
             case = self.case(case_id)
             if case.state is not CaseState.OPEN:
                 raise WorkError(f"case {case_id} is {case.state.value}")
+            self.theirs_too(actor, case)
             if self.process_of(case).message(case, name, data).close is not None:
                 self._ready_to_close(case)
             self._message(case, name, data, actor)
@@ -2783,6 +2835,7 @@ class DispatchService:
             case = self.case(case_id)
             if case.state is not CaseState.OPEN:
                 raise WorkError(f"case {case_id} is {case.state.value}")
+            self.theirs_too(actor, case)
             if priority is not None:
                 self._set_priority(case, priority, actor)
             if decision is not None:
@@ -2801,6 +2854,7 @@ class DispatchService:
         if ActorKind.of(by) is not ActorKind.PERSON:
             raise WorkError("triage is a person's decision: an agent or a service can suggest it, not make it")
         case = self.case(case_id)
+        self.theirs_too(by, case)
         if case.state is not CaseState.OPEN:
             raise WorkError(f"case {case_id} is {case.state.value}")
         if case.triage is not Triage.PENDING:
@@ -2975,6 +3029,7 @@ class DispatchService:
         with self.db.transaction():
             case = self._in_triage(case_id, by)
             target = self.case(into)
+            self.theirs_too(by, target)
             if target.state is not CaseState.OPEN:
                 raise WorkError(f"case {into} is {target.state.value}")
             had = self.alerts_of(case)  # they move to the target, and the decision is about this case
