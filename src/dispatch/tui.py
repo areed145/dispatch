@@ -45,7 +45,7 @@ from .console import (
     Server,
     Unreachable,
 )
-from .switcher import Switching
+from .projects import Picking
 
 THEME = Theme(
     name="areed145-dark",
@@ -331,6 +331,8 @@ HELP = f"""[b {ACCENT}]Keys[/]
          and all again
 [b]esc[/]    clear the filter
 [b]r[/]      refresh now
+[b]N[/]      another project, or all of them,
+         when there are several
 [b]0[/]      go to another piece, when it is set up
 [b]q[/]      quit
 """
@@ -481,11 +483,14 @@ def pane_for(title: str, tid: str, read_only: bool) -> TabPane:
     keys += [Binding("slash", "app.filter", "filter"), Binding("escape", "app.unfilter", "clear", show=False)]
     kind: type[TabPane] = type("ListPane", (TabPane,), {"BINDINGS": keys})
     table = Rows(id=f"{tid}-rows", cursor_type="row", cursor_foreground_priority="renderable")
-    return kind(title, Vertical(table, VerticalScroll(Static(id=f"{tid}-detail"), classes="page")), id=tid)
+    return kind(
+        title, Static(classes="choices"), Vertical(table, VerticalScroll(Static(id=f"{tid}-detail"), classes="page")), id=tid
+    )
 
 
-class DispatchConsole(Switching[None]):
+class DispatchConsole(Picking[None]):
     TITLE = "dispatch"
+    OPEN_SAYS = ("case is open", "cases are open")
     ENABLE_COMMAND_PALETTE = False
     CSS = f"""
     Screen {{ background: {CANVAS}; }}
@@ -542,6 +547,7 @@ class DispatchConsole(Switching[None]):
         yield Header(icon="")
         with TabbedContent(initial=self.first_tab, id="tabs"):
             with TabPane("1 Home", id=HOME):
+                yield Static(classes="choices")
                 with VerticalScroll(classes="page", id="home-page"):
                     yield Static(C.dim("asking Dispatch"), id="home-view")
             for i, (tid, spec) in enumerate(LISTS.items(), 2):
@@ -582,7 +588,13 @@ class DispatchConsole(Switching[None]):
     def on_resize(self) -> None:
         self.call_after_refresh(self._redraw)
 
+    def project_changed(self) -> None:
+        self.rows = {t: [] for t in LISTS}  # the other project's
+        self.home = {}
+        self.poll()
+
     def _redraw(self) -> None:
+        self.draw_choices()
         if self.tab == HOME:
             self._draw_home()
         else:
@@ -600,6 +612,7 @@ class DispatchConsole(Switching[None]):
         try:
             if not self.info:
                 await self._read_who()
+            self.projects_read(await self.server.get("/api/projects"))
             if tid == HOME:
                 info, owed, big, *lists = await asyncio.gather(
                     self.server.get("/api/info"), self._owed(), self._owed("retrospective"), *map(self._ask, AT_HOME.values())
@@ -636,7 +649,7 @@ class DispatchConsole(Switching[None]):
         back on (``retrospective``)."""
         if not self.person:
             return []
-        rows = await self.server.get("/cases", **{f"{what}_owed_by": self.person, "limit": 200})
+        rows = await self.server.get("/cases", **{f"{what}_owed_by": self.person, "limit": 200}, **self.of_project)
         return [c for c in rows if c.get(f"{what}_owed_by") == self.person]  # an older Dispatch gives them all
 
     async def _ask(self, spec: List) -> list[Row]:
@@ -644,11 +657,12 @@ class DispatchConsole(Switching[None]):
             if not self.person:
                 return []
             tasks, cases = await asyncio.gather(
-                self.server.get(spec.path, **{"for": self.person}), self.server.get("/cases", state="open", limit=1000)
+                self.server.get(spec.path, **{"for": self.person}, **self.of_project),
+                self.server.get("/cases", state="open", limit=1000, **self.of_project),
             )
             about = {c["id"]: c["title"] for c in cases}  # a task's own title is its step's, the same in every case
             return [t | {"case": about.get(t["case_id"], ""), "step": t["title"]} for t in tasks]
-        return list(await self.server.get(spec.path, **dict(spec.params)))
+        return list(await self.server.get(spec.path, **dict(spec.params), **self.of_project))
 
     # -- drawing --
     def _draw_home(self) -> None:

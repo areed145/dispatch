@@ -14,7 +14,7 @@ import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any, TypeVar
+from typing import Annotated, Any, TypeVar
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .by_project import MOST, ByProject
 from .changes import ChangeStage, ProcessChange
 from .config import Config
 from .db import Database
@@ -45,6 +46,9 @@ log = logging.getLogger("dispatch")
 
 # Whoever the token says is asking. A name here has to be the same one.
 Named = Field(None, description="Who is asking. Needed only when the token doesn't say")
+
+
+Project = Annotated[str | None, Query(min_length=1, description="Only of this project, as GET /api/projects names it")]
 
 
 class CaseIn(BaseModel):
@@ -281,9 +285,16 @@ def create_app(
     async def info(who: Reader) -> dict[str, Any]:
         return svc.info() | {"version": __version__}
 
+    @app.get("/api/projects", summary="The projects this Dispatch has work of")
+    async def projects(who: Reader) -> list[dict[str, Any]]:
+        """Each is a namespace in Lattice (``name``) and its ``sites``; ``own`` is this node's. ``open`` counts its open cases,
+        but not those put off or shelved, and ``urgent`` those of the highest priority or still in triage."""
+        return ByProject(svc).listed()
+
     @app.get("/api/processes")
-    async def processes(who: Reader) -> list[dict[str, Any]]:
-        return [svc.process(p.name) for p in svc.processes.all()]
+    async def processes(who: Reader, project: Project = None) -> list[dict[str, Any]]:
+        names = [p.name for p in svc.processes.all()]
+        return [svc.process(n) for n in names if not project or ByProject(svc).has_process(project, n)]
 
     @app.get("/api/processes/{name:path}", summary="One process, with the version to send back when changing it")
     async def process(who: Reader, name: str) -> dict[str, Any]:
@@ -438,21 +449,22 @@ def create_app(
         decision_owed_by: str | None = None,
         retrospective_owed_by: str | None = None,
         site: str | None = None,
+        project: Project = None,
         limit: int = Query(100, ge=1, le=1000),
     ) -> list[dict[str, Any]]:
         """Newest first. ``decision_owed_by`` keeps those that closed by themselves before that person said what they decided,
         and ``retrospective_owed_by`` the big ones that person hasn't looked back on. ``copied`` is set on a case that another
         site's Dispatch works: which site, whether it answers, and when it last did."""
-        rows = svc.cases(
-            state=state,
-            process=process,
-            entity=entity,
-            limit=limit,
-            triage=triage,
-            decision_owed_by=decision_owed_by,
-            retrospective_owed_by=retrospective_owed_by,
-            site=site,
-        )
+        which: dict[str, Any] = {
+            "state": state,
+            "process": process,
+            "entity": entity,
+            "triage": triage,
+            "decision_owed_by": decision_owed_by,
+            "retrospective_owed_by": retrospective_owed_by,
+            "site": site,
+        }
+        rows = ByProject(svc).cases(project, limit, **which) if project else svc.cases(limit=limit, **which)
         return [c.model_dump(mode="json") for c in rows]
 
     @app.get("/cases/{case_id}")
@@ -600,11 +612,15 @@ def create_app(
         return await call(lambda: svc.message(case_id, body.name, body.data, actor=who.named(body.actor, "actor", "api")))
 
     @app.get("/api/on-call", summary="Who is on call")
-    async def who_is_on(who: Reader, role: str | None = None, at: datetime | None = None) -> list[dict[str, Any]]:
+    async def who_is_on(
+        who: Reader, role: str | None = None, at: datetime | None = None, project: Project = None
+    ) -> list[dict[str, Any]]:
         """Who holds each role now (or ``at``), why (``override``, ``rota`` or ``role``), until when, and who is next."""
         if at is not None and at.tzinfo is None:
             raise HTTPException(400, "at needs its offset, such as 2026-12-24T18:00:00-06:00")
         rota = [svc.on_call(role, at)] if role else svc.rota(at)
+        if project:
+            rota = [o for o in rota if ByProject(svc).has_role(project, o.role)]
         return [o.model_dump(mode="json") for o in rota]
 
     @app.get("/api/on-call/overrides", summary="Overrides that haven't ended")
@@ -621,7 +637,9 @@ def create_app(
         return (await call(lambda: svc.restore(override_id, who.named(by, "by")))).model_dump(mode="json")
 
     @app.get("/work")
-    async def work(who: Reader, for_: str | None = Query(None, alias="for"), roles: str | None = None) -> list[dict[str, Any]]:
+    async def work(
+        who: Reader, for_: str | None = Query(None, alias="for"), roles: str | None = None, project: Project = None
+    ) -> list[dict[str, Any]]:
         """What's waiting on someone, the caller unless ``for`` says otherwise. ``roles`` (comma-separated) overrides
         the roles they hold: a signed-in caller's come from their groups, anyone else's from the config."""
         person = for_ or who.name
@@ -631,7 +649,8 @@ def create_app(
             held = [r for r in roles.split(",") if r]
         else:
             held = svc.roles_of(person, who.roles if person == who.name else None)
-        return [t.model_dump(mode="json") for t in svc.work_for(person, held)]
+        tasks = svc.work_for(person, held)
+        return [t.model_dump(mode="json") for t in (ByProject(svc).work(project, tasks) if project else tasks)]
 
     @app.get("/api/me", summary="Who this request is from")
     async def me(who: Reader) -> dict[str, Any]:
@@ -645,8 +664,8 @@ def create_app(
         return svc.sites.status()
 
     @app.get("/queues")
-    async def queues(who: Reader) -> list[dict[str, Any]]:
-        return svc.queues()
+    async def queues(who: Reader, project: Project = None) -> list[dict[str, Any]]:
+        return ByProject(svc).queues(project) if project else svc.queues()
 
     @app.post("/tasks/{task_id}/claim")
     async def claim(who: Worker, task_id: str, body: Who) -> dict[str, Any]:
@@ -673,11 +692,15 @@ def create_app(
         who: Reader,
         for_: str | None = Query(None, alias="for"),
         state: HandoverState | None = None,
+        project: Project = None,
         limit: int = Query(100, ge=1, le=1000),
     ) -> list[dict[str, Any]]:
         """Newest first. ``for`` keeps those someone offered, was offered (by name or as a role's holder) or accepted."""
         roles = svc.roles_of(for_, who.roles if for_ == who.name else None) if for_ else None
-        return [h.model_dump(mode="json") for h in svc.handovers.find(for_, state, limit, roles)]
+        found = svc.handovers.find(for_, state, MOST if project else limit, roles)
+        if project:
+            found = ByProject(svc).handovers(project, found)[:limit]
+        return [h.model_dump(mode="json") for h in found]
 
     @app.get("/handovers/draft", summary="What someone would hand over now")
     async def draft(who: Reader, for_: str | None = Query(None, alias="for")) -> dict[str, Any]:

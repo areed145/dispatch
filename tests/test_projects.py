@@ -7,14 +7,20 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from relay import Envelope, Source
+from textual.widgets import Static
 
+from dispatch.app import create_app
 from dispatch.bus import MemoryBus, own_registry
 from dispatch.config import Config, LatticeLink
+from dispatch.console import Server
 from dispatch.db import Database, loads
 from dispatch.lattice import Lattice
+from dispatch.models import Priority
 from dispatch.service import DispatchService, WorkError
 from dispatch.setups import Setup
+from dispatch.tui import DispatchConsole
 
 
 def rules(name: str, who: str, role: str) -> dict[str, Any]:
@@ -279,3 +285,73 @@ async def test_an_exercise_is_a_project_of_its_own() -> None:
     await svc.set_up("field", Setup.model_validate(FIELD), "adam")
     with pytest.raises(WorkError, match="field in the same namespace"):
         await svc.set_up("pad", Setup.model_validate({"namespace": "field", "exercise": True}), "adam")
+
+
+async def two() -> DispatchService:
+    svc = await node()
+    await svc.set_up("hewie", Setup.model_validate({"namespace": "home", "roles": {"beth": ["on-call"]}}), "adam")
+    await svc.set_up("northfield", Setup.model_validate(FIELD | {"exercise": True, "taking_part": ["nora"]}), "adam")
+    await svc.start_case("home", "Freezer is warm", priority=Priority.URGENT)
+    for n in range(4):
+        await svc.start_case("field", f"Well {n} is down", data={"_source": {"site": "northfield"}})
+    return svc
+
+
+async def test_each_list_can_be_of_one_project() -> None:
+    svc = await two()
+    http = TestClient(create_app(svc.cfg, svc, start=False))
+
+    def got(path: str, field: str, **ask: Any) -> list[Any]:
+        r = http.get(path, params=ask)
+        assert r.status_code == 200, r.text
+        return [x[field] for x in r.json()]
+
+    home, field = http.get("/api/projects").json()
+    assert home == {"name": "home", "sites": ["hewie", "lake"], "exercise": False, "own": True, "open": 1, "urgent": 1}
+    assert field == {"name": "field", "sites": ["northfield"], "exercise": True, "own": False, "open": 4, "urgent": 0}
+    assert got("/cases", "title", project="home", limit=1) == ["Freezer is warm"]  # however many newer ones the field has
+    assert len(got("/cases", "title", project="field", limit=2)) == 2
+    assert len(got("/cases", "title")) == 5 and got("/cases", "title", project="no-such") == []
+    assert len(got("/work", "id", **{"for": "adam"}, project="home")) == 1
+    assert got("/work", "id", **{"for": "adam"}, project="field") == []
+    assert got("/queues", "queue", project="home") == ["on-call"] and got("/queues", "waiting", project="field") == [4]
+    assert got("/api/on-call", "role", project="home") == ["on-call"]
+    assert got("/api/on-call", "role", project="field") == ["pumper"]
+    assert "field" not in got("/api/processes", "name", project="home")
+    assert got("/api/processes", "name", project="field") == ["field"]
+
+
+async def test_a_handover_is_in_the_project_of_its_work() -> None:
+    svc = await two()
+    [task] = svc.work_for("adam")
+    await svc.claim(task.id, "adam")
+    http = TestClient(create_app(svc.cfg, svc, start=False))
+    r = http.post("/handovers", json={"by": "adam", "person": "beth"})
+    assert r.status_code < 300, r.text
+    assert len(http.get("/handovers?project=home").json()) == 1 and http.get("/handovers?project=field").json() == []
+
+
+async def test_the_console_opens_on_the_nodes_own_and_n_picks_another() -> None:
+    svc = await two()
+    server = Server("http://dispatch", None, httpx.ASGITransport(app=create_app(svc.cfg, svc, start=False)))
+    app = DispatchConsole(server, person="adam", splash=False, tab="cases")
+    async with app.run_test(size=(120, 40)) as pilot:
+
+        def line() -> str:
+            return str(app.query_one("#cases .choices", Static).render())
+
+        async def until(n: int) -> None:
+            for _ in range(100):
+                await pilot.pause(0.02)
+                if len(app.rows["cases"]) == n:
+                    return
+            raise AssertionError(f"{len(app.rows['cases'])} cases, not {n}: {line()}")
+
+        await until(1)
+        assert "home ▾" in line() and "●" not in line()
+        await pilot.press("N", "down", "enter")
+        await until(4)
+        assert "field ▾" in line() and "● home: 1 case is open" in line()
+        await pilot.press("N", "end", "enter")
+        await until(5)
+        assert "all ▾" in line() and "●" not in line()

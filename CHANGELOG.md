@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- One project at a time (areed145/relay#552). Where one Dispatch has several, `N` in the console picks one, or all of them, from a line at the top of each
+  tab. It opens on the node's own, and says when another that is real has an open case. `GET /api/projects` and the MCP tool `list_projects`
+  list them, and cases, work, queues, handovers, on-call roles and processes take `project=`.
 - A late knock-on of a failure that is just over needn't open a second case (areed145/relay#542). With `settle: 15m` on a trigger that has
   `group_by`, it waits until that long after its root's case closed, and opens a case only if it is still on. Off unless a trigger asks.
 - Somebody made up for an exercise can't act on what is real (areed145/relay#493). Dispatch refuses them a real project's cases, steps,

@@ -12,7 +12,8 @@ claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
 | `start_case` | Start a case |
 | `my_work` | What's waiting on a person or `agent:<name>` |
 | `get_case` | A case with its tasks and history |
-| `open_cases` | Open cases, optionally about one entity |
+| `list_projects` | The projects this Dispatch has work of, whether each is an exercise, and how many cases are open there |
+| `open_cases` | Open cases, optionally about one entity or of one project |
 | `claim_task` | Take a task |
 | `complete_task` | Finish a task with a result, and what a person `decided` and `why` when the task asks for it |
 | `list_decisions` | What people decided on past cases, optionally about one entity: what, why, on what evidence |
