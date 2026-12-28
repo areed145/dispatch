@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A late knock-on of a failure that is just over needn't open a second case (areed145/relay#542). With `settle: 15m` on a trigger that has
+  `group_by`, it waits until that long after its root's case closed, and opens a case only if it is still on. Off unless a trigger asks.
 - Somebody made up for an exercise can't act on what is real (areed145/relay#493). Dispatch refuses them a real project's cases, steps,
   handovers, shelving, on-call overrides, rules and processes, and says why. Those whom the config file or a real site names may do both,
   and `taking_part` makes nobody real. Follow-ups of an exercise's case are part of the exercise.

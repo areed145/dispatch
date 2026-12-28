@@ -40,6 +40,7 @@ triggers:
       scale: 1.0                         # optional: for drills that compress time
     group_by: data.root_entity           # optional: a knock-on alert joins the open case about its root
     window: 4h                           # optional: if that case opened at most this long before the alert
+    settle: 15m                          # optional: a knock-on waits until this long after the root's case closed
     apart: [gas-high]                    # optional: alarms that always open a case of their own
     same_as: data.same_as                # the default: where an alert names another one that is the same alarm
     loss: data.loss                      # the default: where an alert says what is lost while it stands
@@ -89,6 +90,12 @@ one page, and the case stays open until the last alert clears.
 
 - If its root has no open case (it cleared, or never needed one), or that case is older than `window`, the alert opens
   its own, and the next knock-on of the same root joins that one.
+- Some knock-ons come late: a well goes low twenty minutes after the unit tripped, when the unit runs again and its case has closed.
+  By default that opens a case of its own. With `settle: 15m`, it waits until 15 minutes after the root's case closed. If it clears in
+  that time, nothing opens. If the root fails again, it joins the new case. If it is still on at the end, it opens a case as if it had
+  just come in, and its time to respond counts from then. A page can so come up to that much later. An alarm that `apart` names, one more
+  urgent than the case was, one whose root had no case in the `window`, and one whose root's case a person declined, cancelled, or closed
+  while an alarm was still on, never wait.
 - A more urgent knock-on raises the case and its open tasks to its priority, and [rings](paging.md#one-page-per-case).
   One only as urgent as the case doesn't.
 - An alarm that `apart` names, as `record` finds it, never joins another's case, whatever is failing upstream. Use it where a

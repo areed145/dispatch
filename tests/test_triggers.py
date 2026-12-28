@@ -307,6 +307,123 @@ async def test_a_close_that_beats_a_knock_on_is_held() -> None:
     assert [a["state"] for a in s.case_detail(trip.id)["alerts"]] == ["open", "cleared"] and trip.state is CaseState.OPEN
 
 
+# -- a knock-on of what is just over (areed145/relay#542) ----------------------------------------------------------
+def left(s: DispatchService) -> list[str]:
+    return sorted(c.title for c in s.cases(state=CaseState.OPEN))
+
+
+async def _tripped_and_over(**trigger: Any) -> DispatchService:
+    s = await _svc(**{**GROUPED, **trigger})
+    await _deliver(s, opened("a-trip", "lt-unit"), alert("closed", "a-trip"))
+    assert left(s) == []
+    return s
+
+
+async def test_a_knock_on_of_what_is_just_over_opens_a_case_unless_the_trigger_says_wait() -> None:
+    s = await _tripped_and_over()
+    await _deliver(s, opened("a-w1", "lt-w1", "lt-unit"))
+    assert left(s) == ["lt-w1 is low"]
+
+
+async def test_a_knock_on_that_clears_while_it_waits_opens_nothing() -> None:
+    s = await _tripped_and_over(settle="15m")
+    await _deliver(s, opened("a-w1", "lt-w1", "lt-unit"), opened("a-w1", "lt-w1", "lt-unit"))  # delivered twice
+    assert left(s) == [] and await s.settling.give_back() == 0
+    await _deliver(s, alert("closed", "a-w1"))
+    assert await s.settling.give_back(at=s_now() + timedelta(hours=1)) == 0 and len(s.cases()) == 1
+    await _deliver(s, opened("a-w1", "lt-w1"))  # its close was used: when it goes off by itself, that is news
+    assert left(s) == ["lt-w1 is low"]
+
+
+async def test_a_knock_on_still_on_after_the_wait_opens_a_case_also_after_a_restart() -> None:
+    s = await _tripped_and_over(settle="15m")
+    await _deliver(s, opened("a-w1", "lt-w1", "lt-unit"), opened("a-w2", "lt-w2", "lt-unit"))
+    s = DispatchService(s.cfg, s.db, MemoryBus("dispatch", "lake"))
+    await s.connect()
+    assert await s.settling.give_back(at=s_now() + timedelta(minutes=14)) == 0
+    assert await s.settling.give_back(at=s_now() + timedelta(minutes=16)) == 2
+    [case] = s.cases(state=CaseState.OPEN)  # the second joins the first, as before
+    assert case.title == "lt-w1 is low" and case.triage is Triage.PENDING and case.occurrences == 2
+    assert await s.settling.give_back(at=s_now() + timedelta(minutes=17)) == 0
+    await _deliver(s, alert("closed", "a-w1"), alert("closed", "a-w2"))
+    assert left(s) == []
+
+
+async def test_a_waiting_knock_on_joins_its_root_when_that_fails_again() -> None:
+    s = await _tripped_and_over(settle="15m")
+    await _deliver(s, opened("a-w1", "lt-w1", "lt-unit"), opened("a-trip2", "lt-unit"))
+    assert await s.settling.give_back() == 1
+    [trip] = s.cases(state=CaseState.OPEN)
+    assert [a["id"] for a in s.case_detail(trip.id)["alerts"]] == ["a-trip2", "a-w1"]
+
+
+async def test_the_wait_counts_from_when_the_roots_case_closed() -> None:
+    s = await _tripped_and_over(settle="15m")
+    s.db.execute("UPDATE dispatch_cases SET closed = ?", ((s_now() - timedelta(minutes=16)).isoformat(),))
+    await _deliver(s, opened("a-w1", "lt-w1", "lt-unit"))
+    assert left(s) == ["lt-w1 is low"]
+
+
+async def test_a_wait_follows_the_case_that_the_roots_was_merged_into() -> None:
+    s = await _svc(**GROUPED, settle="15m")
+    await _deliver(s, opened("a-power", "lt-power"), opened("a-trip", "lt-unit"))
+    [power], [trip] = s.cases(entity="lt-power"), s.cases(entity="lt-unit")
+    await s.merge(trip.id, power.id, "jo")
+    await _deliver(s, alert("closed", "a-trip"), alert("closed", "a-power"), opened("a-w1", "lt-w1", "lt-unit"))
+    assert left(s) == []
+
+
+async def test_what_never_waits() -> None:
+    s = await _tripped_and_over(settle="15m", apart=["gas-high"])
+    await _deliver(
+        s,
+        opened("a-gas", "lt-gas", "lt-unit", record="gas-high"),  # never somebody else's knock-on
+        opened("a-own", "lt-own"),  # nobody's knock-on
+        opened("a-w9", "lt-w9", "lt-other"),  # its root never had a case
+        opened("a-w1", "lt-w1", "lt-unit", priority="urgent"),  # more urgent than what is over
+    )
+    assert left(s) == ["lt-gas is low", "lt-own is low", "lt-w1 is low", "lt-w9 is low"]
+
+
+@pytest.mark.parametrize("how", ["declined", "closed by hand"])
+async def test_a_knock_on_doesnt_wait_when_a_person_ended_the_case_with_its_alarm_on(how: str) -> None:
+    s = await _svc(**GROUPED, settle="15m")
+    await _deliver(s, opened("a-trip", "lt-unit"))
+    [trip] = s.cases()
+    if how == "declined":
+        await s.decline(trip.id, "jo", "the speed sensor failed")
+    else:
+        await s.update_case(trip.id, "jo", close="looked at")
+    await _deliver(s, opened("a-w1", "lt-w1", "lt-unit"))
+    assert left(s) == ["lt-w1 is low"]
+
+
+async def test_a_close_that_comes_while_a_waiting_knock_on_opens_its_case_clears_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = await _tripped_and_over(settle="15m")
+    await _deliver(s, opened("a-w1", "lt-w1", "lt-unit"))
+    hear, failed = s.hear_again, []
+
+    async def meanwhile(*args: Any, **kw: Any) -> None:
+        if not failed:
+            failed.append(1)
+            raise OSError("not now")
+        await _deliver(s, alert("closed", "a-w1"))
+        await hear(*args, **kw)
+
+    monkeypatch.setattr(s, "hear_again", meanwhile)
+    later = s_now() + timedelta(minutes=16)
+    assert await s.settling.give_back(later) == 0  # tried again with the next sweep
+    assert await s.settling.give_back(later) == 1
+    assert left(s) == [] and len(s.cases()) == 2
+
+
+async def test_a_wait_needs_a_group_and_a_duration() -> None:
+    with pytest.raises(ValueError, match="without `group_by`"):
+        await _svc(settle="15m")
+    with pytest.raises(ValueError, match="must look like"):
+        await _svc(**GROUPED, settle="a while")
+
+
 PUMP = {"id": "lt-water", "name": "lake/Water", "kind": "service", "depth": 1}
 
 
