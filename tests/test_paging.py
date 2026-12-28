@@ -14,7 +14,7 @@ from dispatch.bus import MemoryBus, own_registry
 from dispatch.db import Database, now
 from dispatch.lattice import Lattice, LatticeLink
 from dispatch.models import CaseState
-from dispatch.paging import PagingConfig
+from dispatch.paging import PageRule, PagingConfig
 from dispatch.rules import RuleChange
 from dispatch.service import DispatchService
 from dispatch.triggers import RuleConfig
@@ -1161,3 +1161,46 @@ async def test_a_person_can_have_a_rule_say_the_name() -> None:
     await s.change_rule("page:approvals", RuleChange(message="It is for {thing}"), "sue", version=0)
     await deliver(s, command("requested", None))
     assert [p["message"] for p in pages(s)] == ["It is for Boiler 2"]
+
+
+LEAVES_OUT = PAGING["events"][0] | {"not_to": {"person": "data.requested_by", "unless": {"data.own_approval": True}}}
+SHIFT: dict[str, Any] = {"rotas": {"owner": [{"people": ["sue"]}], "on-call": [{"people": ["adam"]}]}}
+TWO_OWNERS = {"adam": ["on-call"], "sue": ["owner"], "max": ["owner"]}
+
+
+@pytest.mark.parametrize(
+    ("asked", "roles", "levels", "to"),
+    [
+        ({"requested_by": "adam"}, TWO_OWNERS, [{"to": "owner"}], ["sue"]),
+        ({"requested_by": "sue"}, TWO_OWNERS, [{"to": "owner"}, {"to": "on-call", "after": "5m"}], ["adam"]),  # at once
+        ({"requested_by": "sue"}, TWO_OWNERS, [{"to": "owner"}], ["max"]),  # who is off
+        ({"requested_by": "sue", "own_approval": True}, TWO_OWNERS, [{"to": "owner"}], ["sue"]),
+        ({}, TWO_OWNERS, [{"to": "owner"}], ["sue"]),  # a Helm that doesn't say
+    ],
+)
+async def test_a_page_goes_to_somebody_who_can_answer_it(
+    asked: dict[str, Any], roles: dict[str, list[str]], levels: list[dict[str, str]], to: list[str]
+) -> None:
+    s = await _svc({"events": [LEAVES_OUT], "escalation": {"owner": levels}}, roles=roles, on_call=SHIFT)
+    await deliver(s, command("requested", None, **asked))
+    [p] = pages(s)
+    assert (p["to"], p["title"]) == (to, "Approve boiler.reset")
+    s.page(after(hours=1))
+    assert all(p["to"] != ["sue"] for p in pages(s)[1:])
+
+
+async def test_who_cant_answer_hears_that_nobody_else_can() -> None:
+    s = await _svc({"events": [LEAVES_OUT]}, on_call=SHIFT)  # sue is the only owner
+    await deliver(s, command("requested", None, requested_by="sue"))
+    s.page(after(hours=1))
+    [p] = pages(s)
+    assert (p["to"], p["title"]) == (["sue"], "Nobody else to answer: Approve boiler.reset")
+    await deliver(s, command("expired", None, state="expired"))
+    [row] = s.db.query("SELECT state FROM dispatch_pages")
+    assert row["state"] == "answered"
+
+
+@pytest.mark.parametrize("bad", [{"to": None}, {"person": "data.by"}])
+def test_leaving_somebody_out_needs_a_role_to_page_instead(bad: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="not_to"):
+        PageRule(**LEAVES_OUT | bad)
