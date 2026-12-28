@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Somebody made up for an exercise can't act on what is real (areed145/relay#493). Dispatch refuses them a real project's cases, steps,
+  handovers, shelving, on-call overrides, rules and processes, and says why. People in `taking_part`, and those whom the config file or a
+  real site names, may do both. Follow-ups of an exercise's case are part of the exercise.
 - A setup can say that its project isn't real (areed145/relay#455): `exercise: true`. Its cases and pages say so, and its pages make no sound
   except for the people in `taking_part`. It needs a namespace that nothing real is in. Load Dispatch's kinds at the hub first.
 - A site's setup says which project the site is part of (areed145/relay#451): `namespace`, the Lattice namespace with its things, the

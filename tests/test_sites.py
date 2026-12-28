@@ -23,6 +23,7 @@ from dispatch.errors import Unreachable, WorkError
 from dispatch.models import CaseState
 from dispatch.retrospectives import RetrospectiveWritten
 from dispatch.service import DispatchService
+from dispatch.setups import Setup
 from dispatch.sites import COPIES, PASS
 
 from .conftest import ALERTS, config
@@ -152,6 +153,20 @@ async def test_an_answer_at_the_hub_is_the_sites_to_take() -> None:
         done = await p.api.post(f"/tasks/{task.id}/complete", json={"by": "kim", "result": {"note": "new filter"}})
         assert done.json()["state"] == "closed" and p.hub.cases()[0].state is CaseState.CLOSED
         assert p.hub.work_for("kim") == []
+
+
+async def test_a_made_up_person_answers_nothing_a_real_site_works() -> None:
+    """The site doesn't know the hub's exercises, so the hub refuses it (areed145/relay#493)."""
+    async with pair() as p:
+        field = {"namespace": "field", "exercise": True, "roles": {"nora": ["pumper"]}}
+        await p.hub.set_up("field", Setup.model_validate(field), "adam")
+        await p.alert()
+        [case] = await p.copied()
+        r = await p.api.post(f"/cases/{case['id']}/accept", json={"person": "nora"})
+        assert r.status_code == 409 and "made up for the exercise at field" in r.json()["detail"]
+        assert p.site.case(case["id"]).triage == "pending"
+        r = await p.api.post(f"/cases/{case['id']}/accept", json={"person": "adam"})
+        assert r.status_code == 200
 
 
 async def test_cut_off_the_site_goes_on_and_the_hub_refuses() -> None:

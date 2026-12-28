@@ -483,6 +483,8 @@ class Shelf:
         why = _said("a reason", reason, "say why it is shelved")
         name = _said("an alarm's name", alarm, "say which alarm")
         end = self._shelf_end(until)
+        where = f"{name} at {site}" if site else f"{name} at every site, with no site named,"
+        self.svc.keep_apart(by, site or None, where)
         for s in self._active():
             if s["deferral_id"] and (s["alarm"], s["entity"]) == (name, entity) and site in (None, s["site"]):
                 raise WorkError(f"{s['title']} is out of service already, until its deferred repair is due: resume that instead")
@@ -502,6 +504,7 @@ class Shelf:
         why, end = _said("a reason", reason, "say why it is shelved"), self._shelf_end(until)
         with self.db.transaction():
             case = self.svc.case(case_id)
+            self.svc.theirs_too(by, case)
             if self.deferral_of(case.id):
                 raise WorkError("this case is deferred, so its alarms are out of service already")
             if not (alarms := self._alarms(case)):
@@ -522,6 +525,7 @@ class Shelf:
         self._a_person(by, "returning an alarm")
         with self.db.transaction():
             s = self._one(shelved_id)
+            self.svc.keep_apart(by, s.site, s.title)
             if s.ended:
                 raise WorkError(f"{s.title} is back already")
             if s.deferral_id:
@@ -561,6 +565,7 @@ class Shelf:
         end = _until(due, cfg.longest, "a deferral", "")
         with self.db.transaction():
             case = self.svc.case(case_id)
+            self.svc.theirs_too(by, case)
             if case.state is not CaseState.OPEN:
                 raise WorkError(f"case {case_id} is {case.state.value}")
             if case.triage is Triage.PENDING:
@@ -618,6 +623,7 @@ class Shelf:
         self._a_person(by, "taking a case up again")
         with self.db.transaction():
             case, t = self.svc.case(case_id), now()
+            self.svc.theirs_too(by, case)
             if d := self.deferral_of(case.id):
                 self._end_deferral(d, case, "resumed", by, t)
             alarms = {(alarm, entity, site) for alarm, entity, site, _ in self._alarms(case)}

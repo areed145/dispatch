@@ -429,6 +429,8 @@ class Handovers:
             if not h.note.summary.strip():
                 h.note.summary = drafted(h)
             first = {*drafted(h).splitlines(), *drafted(self._scoped(by, None, commands, problems)).splitlines()}
+            if person is not None:
+                self._apart(h, person)
             h.written = any(x.strip() and x not in first for x in (*h.note.summary.splitlines(), h.note.watch, h.note.unusual))
             self._offer(h)
         self.svc.page()
@@ -457,6 +459,7 @@ class Handovers:
             offered=t,
             due=t + parse_duration(self.cfg.accept_within),
         )
+        self._apart(h, person)
         self._offer(h)
         return h
 
@@ -483,6 +486,11 @@ class Handovers:
             )
         return h
 
+    def _apart(self, h: Handover, person: str) -> None:
+        """Refuse a handover of anything real to somebody who is made up for an exercise."""
+        ids = dict.fromkeys([*(c.id for c in h.cases), *(t.case_id for t in h.tasks)])
+        self.svc.theirs_too(person, *(self.svc.case(i) for i in ids))
+
     def _for(self, h: Handover, by: str, what: str, roles: Iterable[str] | None) -> None:
         _a_person(by, what)
         if h.person is not None and by != h.person:
@@ -498,6 +506,7 @@ class Handovers:
         with self.db.transaction():
             h = self._open(handover_id)
             self._for(h, by, "accept", roles)
+            self._apart(h, by)
             self.take(h, by)
         self.svc.page()
         await self.move_commands(h.id, within=self.svc.cfg.helm.timeout)  # whoever accepts is waiting for the answer

@@ -7,6 +7,7 @@ Every route except those and ``/healthz`` needs ``Authorization: Bearer <token>`
 
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 import sys
@@ -188,6 +189,16 @@ def _serve_terminal(app: FastAPI, cfg: Config) -> bool:
     return True
 
 
+def _named_in(body: str) -> str | None:
+    """Who a request to change something says it is from."""
+    try:
+        said = json.loads(body or "{}")
+    except ValueError:
+        return None
+    named = (said.get(k) for k in ("by", "actor", "person")) if isinstance(said, dict) else ()
+    return next((n.strip() for n in named if isinstance(n, str) and n.strip()), None)
+
+
 def _with_sites(app: FastAPI, svc: DispatchService) -> None:
     """At a hub, send what changes another site's case to the Dispatch there. At a site, do what the hub sends."""
     door: Door = app.state.door
@@ -204,11 +215,15 @@ def _with_sites(app: FastAPI, svc: DispatchService) -> None:
             if May.WORK not in who.may:
                 raise HTTPException(403, f"{who.name or 'this token'} may only read")
             asked = {"method": request.method, "path": request.url.path, "body": (await request.body()).decode()}
+            if name := who.name or _named_in(asked["body"]):  # only here is it known who is made up
+                svc.keep_apart(name, site, f"what {site} works")
             status, body = await svc.sites.pass_on(site, asked | {"who": sent_on(door, who, authorization)})
         except HTTPException as e:
             return JSONResponse({"detail": e.detail}, e.status_code)
         except Unreachable as e:
             return JSONResponse({"detail": str(e)}, 504 if e.unsure else 503)
+        except WorkError as e:
+            return JSONResponse({"detail": str(e)}, 409)
         return JSONResponse(body, status)
 
     async def do(asked: dict[str, Any]) -> dict[str, Any]:

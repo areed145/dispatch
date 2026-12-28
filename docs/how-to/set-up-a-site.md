@@ -81,6 +81,17 @@ node nor a real site's setup has. Then
 
 A page to several people makes a sound only when all of them are taking part.
 
+The people it names are made up too, so they do nothing to what is real: Dispatch refuses them (`409`, with why) any case, step,
+handover, shelving, on-call override, rule or process of a real project, and nobody can hand them a real step. A case they start by
+hand would be the node's own, so that is refused as well. Somebody is real, and may do both, when
+
+- the config file or a real site's setup names them,
+- they are in the exercise's `taking_part`, or
+- nothing here names them, as when their roles come only from their sign-in.
+
+So list a real person whom only the exercise gives a role under `taking_part`. What follows from an exercise's case, such as a
+follow-up in its retrospective, is part of the exercise.
+
 ## What it refuses
 
 - **A name that is taken.** A process, a trigger, a role's rota or escalation, and a page rule each belong to the config
