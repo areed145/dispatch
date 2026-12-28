@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -920,3 +921,10 @@ async def test_the_first_one_follows_the_second_into_a_merged_case() -> None:
     assert (await _joined(s, power.id))[-1] == ("a-trip", "same")
     await s.decline(power.id, "jo", "a test")
     assert s.cases(state=CaseState.OPEN) == []
+
+
+def test_no_step_at_the_lake_writes_out_an_alarms_limit() -> None:
+    """Sigint has the limit. A step that says it too is wrong as soon as somebody changes it (#160)."""
+    lake = yaml.safe_load((Path(__file__).parents[1] / "deploy" / "dispatch.lake.yaml").read_text())
+    titles = [str(s["title"]) for p in lake["processes"].values() for s in p["steps"]]
+    assert titles and [t for t in titles if re.search(r"\b(below|above|under|over|past)\s+-?\d", t)] == []
