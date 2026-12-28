@@ -65,6 +65,7 @@ from .retrospectives import (
 )
 from .rules import WORDS, KeptChange, RuleChange, RuleChanges, RulePlan, StandingRule, rule_id
 from .settings import TOKEN, parse_duration
+from .settling import Settling
 from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warnings
 from .shelf import Shelf
 from .sites import ADDED_COLUMNS as COPY_COLUMNS
@@ -327,6 +328,7 @@ class DispatchService:
         self.commands = Commands(self)
         self.handovers = Handovers(self, cfg.handover)
         self.shelf = Shelf(self)
+        self.settling = Settling(self)
         self.retired = RetiredThings(self)
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
@@ -1260,9 +1262,10 @@ class DispatchService:
         self.shelf.cleared(source, ref)
         return False
 
-    async def hear_again(self, source: str, env: Envelope, into: str | None = None) -> None:
+    async def hear_again(self, source: str, env: Envelope, into: str | None = None, *, settled: bool = False) -> None:
         """An alarm that is back from the shelf and still on, for the trigger or the page rule that heard it. It joins the case it
-        was shelved from (``into``) while that is open, as it is the same fault."""
+        was shelved from (``into``) while that is open, as it is the same fault. A knock-on that waited (``settled``) doesn't
+        wait again."""
         if source.startswith("page:"):
             for rule in self._page_rules(source.removeprefix("page:").partition("#")[0]):
                 if matches(rule.match, str(env.subject)) and fits(env, rule.when):
@@ -1271,11 +1274,11 @@ class DispatchService:
         elif trigger := next((t for t in self.triggers if t.name == source), None):
             if isinstance(trigger, RuleTrigger):
                 with caused_by(env.id):
-                    await trigger.handle(env, self, into=into)
+                    await trigger.handle(env, self, into=into, settled=settled)
             else:
                 await self._handler(source)(env)
             return
-        log.warning("%s isn't here any more, so nothing opens for %s, which was shelved", source, env.id)
+        log.warning("%s isn't here any more, so nothing opens for %s, which waited", source, env.id)
 
     def page(self, at: datetime | None = None) -> int:
         """Send every page that is due now; the number sent. Nothing without a ``paging`` section."""
@@ -1320,6 +1323,11 @@ class DispatchService:
                     self.page()
             except Exception:
                 log.exception("giving back shelved alarms failed")
+            try:  # not before Relay is read: the close of one may have come while Dispatch was down
+                if self._reading.is_set() and await self.settling.give_back():
+                    self.page()
+            except Exception:
+                log.exception("opening cases for knock-ons that waited failed")
             if self.hub:
                 if self.hub.waiting and self._reading.is_set():
                     await self.hub.answer()
@@ -1978,6 +1986,34 @@ class DispatchService:
             if root and self.shelf.due_in(root.id) is None:  # a repair that is put off mustn't take in what goes wrong next
                 return root
         return None
+
+    def settles(self, group: Group, settle: timedelta, priority: Priority) -> datetime | None:
+        """Until when a knock-on that has no case to join waits: ``settle`` after its root's case closed. None when it opens its
+        case now: the root never had one in the window, it isn't over (a person closed or cancelled it with an alarm still on),
+        a person declined it as a false alarm, or this one is more urgent than it was, which would have rung in it too."""
+        if group.root is None:
+            return None
+        rows = self.db.query("SELECT * FROM dispatch_cases WHERE data LIKE ? ORDER BY opened DESC", (f'%"{group.root}"%',))
+        for case in map(_case, rows):
+            on = case.data.get(GROUP) or {}
+            if on.get("trigger") != group.trigger or group.root not in on.get("about", []) or case.opened < group.since:
+                continue
+            while into := case.data.get(MERGED_INTO):
+                case = self.case(into)
+            alerts = case.data.get(ALERTS) or {}
+            if case.state is not CaseState.CLOSED or case.closed is None or case.triage is Triage.DECLINED:
+                return None
+            until = case.closed + settle
+            return None if "open" in alerts.values() or priority.rank < case.priority.rank or until <= now() else until
+        return None
+
+    def has_a_case(self, trigger: str, env: Envelope) -> bool:
+        """Whether an alert that a trigger heard would join an open case now."""
+        found = next((t for t in self.triggers if t.name == trigger), None)
+        if not isinstance(found, RuleTrigger):
+            return False
+        key = found.key(env, env.kind)
+        return self.joins(key, found.group(env), found.member(env, key)) is not None
 
     def _same_case(self, group: Group, member: str) -> Case | None:
         """The open case that holds the alert this one names as the same alarm, or that an alert which names this one opened:

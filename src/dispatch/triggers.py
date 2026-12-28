@@ -24,6 +24,7 @@ Every rule lives in configuration; nothing about Sigint, Lattice or Home Assista
           scale: 1.0                          # for drills that compress time: a night in minutes
         group_by: data.root_entity            # an alert that names its root joins the root's open case
         window: 4h                            # when that case opened at most this long before the alert
+        settle: 15m                           # a knock-on waits until this long after the root's case closed (default: not)
         apart: [gas-high]                     # alarms, by that name, that always open a case of their own
         same_as: data.same_as                 # an alert that is another one again, seen another way, joins that one's case
         areas:                                # who hears by where it is, asked of Lattice (needs ``lattice.url``)
@@ -43,7 +44,9 @@ which then opens already cleared.
 With ``group_by``, one failure is one case. An alert that carries the field (Sigint's ``root_entity``, on an alert that
 is a knock-on of another) joins the open case of the same trigger about that entity: it becomes one of the case's alerts,
 with no triage, task or page of its own. With no such case, it opens its own, and the next knock-on of the same root
-joins that one. An alarm listed under ``apart`` never joins another's case. One that names another alert as the same alarm
+joins that one. With ``settle``, one whose root's case closed a moment ago waits first, and opens a case only if it is still
+on by then (:mod:`dispatch.settling`). An alarm listed under ``apart`` never joins another's case.
+One that names another alert as the same alarm
 (``same_as``: a limit and the control system's own alarm, say) joins the case that one is in, however old that is, also when it
 is listed under ``apart``. If the root's case is declined as a false
 alarm, the alerts grouped under it that are still open get a case again.
@@ -170,6 +173,7 @@ class RuleConfig(BaseModel):
     sla_from: SlaFrom | None = None
     group_by: str | None = None
     window: str = "4h"
+    settle: str | None = None
     apart: list[str] = Field(default_factory=list)
     same_as: str = "data.same_as"
     loss: str = "data.loss"
@@ -180,6 +184,8 @@ class RuleConfig(BaseModel):
     def _apart_from_what(self) -> RuleConfig:
         if self.apart and not self.group_by:
             raise ValueError(f"trigger {self.name!r} has `apart` without `group_by`: every alarm already has its own case")
+        if self.settle and not self.group_by:
+            raise ValueError(f"trigger {self.name!r} has `settle` without `group_by`: without it no alarm is a knock-on")
         return self
 
 
@@ -228,6 +234,8 @@ class RuleTrigger:
         if cfg.close:
             check_pattern(cfg.close)
         parse_duration(cfg.window)
+        if cfg.settle:
+            parse_duration(cfg.settle)
         self.cfg = cfg
         self.name = cfg.name
 
@@ -267,6 +275,19 @@ class RuleTrigger:
         """The alert that this one says is the same alarm, seen another way."""
         named = lookup(env, self.cfg.same_as) if self.cfg.group_by else None
         return str(named) if named else None
+
+    def group(self, env: Envelope) -> Group | None:
+        """What the alert may share a case with, or None when the trigger groups nothing."""
+        if not self.cfg.group_by:
+            return None
+        # an alarm that must never be somebody else's knock-on, whatever is failing upstream (relay#340)
+        root = None if lookup(env, self.cfg.record) in self.cfg.apart else lookup(env, self.cfg.group_by)
+        return Group(
+            trigger=self.name,
+            same=self.same(env),
+            root=str(root) if root else None,
+            since=env.time - parse_duration(self.cfg.window),
+        )
 
     def key(self, env: Envelope, kind: str) -> str:
         parts = []
@@ -351,8 +372,9 @@ class RuleTrigger:
             svc.shelf.cleared(self.name, member)
         return True
 
-    async def handle(self, env: Envelope, svc: DispatchService, into: str | None = None) -> None:
-        """Open, join or clear a case for an event. ``into`` is the case that an alarm back from the shelf was shelved from."""
+    async def handle(self, env: Envelope, svc: DispatchService, into: str | None = None, *, settled: bool = False) -> None:
+        """Open, join or clear a case for an event. ``into`` is the case that an alarm back from the shelf was shelved from, and
+        ``settled`` says that a knock-on waited already."""
         from relay import matches
 
         subject = str(env.subject)
@@ -380,19 +402,16 @@ class RuleTrigger:
             key = self.key(env, env.kind)
             if self._shelved(env, key, svc, into):
                 return
-            group = None
-            if self.cfg.group_by:
-                # an alarm that must never be somebody else's knock-on, whatever is failing upstream (relay#340)
-                root = None if lookup(env, self.cfg.record) in self.cfg.apart else lookup(env, self.cfg.group_by)
-                group = Group(
-                    trigger=self.name,
-                    same=self.same(env),
-                    root=str(root) if root else None,
-                    since=env.time - parse_duration(self.cfg.window),
-                )
+            group = self.group(env)
             to, area = told.rule.to if told else None, None
             priority, impact = self.priority(env), None
             opens = svc.joins(key, group, self.member(env, key)) is None  # only a case about to open is worth asking Lattice for
+            if opens and group and self.cfg.settle and not settled:
+                if until := svc.settles(group, parse_duration(self.cfg.settle), priority):
+                    if svc.drop_held(key, self.member(env, key)):  # its close came first
+                        return
+                    svc.settling.keep(self.name, self.member(env, key), until, env)
+                    return
             if opens and told is None:
                 to, area = await self.area(env.entities, svc, svc.project_about(env))
             if opens and self.cfg.impact:
@@ -427,6 +446,8 @@ class RuleTrigger:
             member = self.member(env, key)
             if svc.shelf.cleared(self.name, member):
                 untaken = True  # its open came, and is on the shelf: this close is not waiting for one
+            if svc.settling.cleared(self.name, member):
+                untaken = True  # it cleared while it waited to see whether it would
             await svc.clear(
                 key,
                 member,
