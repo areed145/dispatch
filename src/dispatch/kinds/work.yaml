@@ -3,67 +3,67 @@ kinds:
   - kind: work.case.opened
     description: A case was started
     versions:
-      1: {type: object, required: [case_id, process, title, priority], properties: {case_id: {type: string}, process: {type: string}, title: {type: string}, priority: {enum: [low, normal, high, urgent]}, impact: {type: array, description: "What Lattice says is downstream of the case's entities, nearest first", items: {type: object, required: [id], properties: {id: {type: string}, name: {type: [string, "null"]}, kind: {type: [string, "null"]}, depth: {type: integer}}}}, impact_truncated: {type: boolean, description: "Whether it affects more than impact lists: Lattice stops at 500 for each entity"}}}
+      1: {type: object, required: [case_id, process, title, priority], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, case_id: {type: string}, process: {type: string}, title: {type: string}, priority: {enum: [low, normal, high, urgent]}, impact: {type: array, description: "What Lattice says is downstream of the case's entities, nearest first", items: {type: object, required: [id], properties: {id: {type: string}, name: {type: [string, "null"]}, kind: {type: [string, "null"]}, depth: {type: integer}}}}, impact_truncated: {type: boolean, description: "Whether it affects more than impact lists: Lattice stops at 500 for each entity"}}}
   - kind: work.case.repeated
     description: An event matched an open case and was counted against it instead of opening another
     versions:
-      1: {type: object, required: [case_id, occurrences], properties: {case_id: {type: string}, occurrences: {type: integer}, alert: {type: string, description: "The alert that joined, when it was grouped under its root or with one that is the same alarm"}, title: {type: string}, joined: {enum: [grouped]}}}
+      1: {type: object, required: [case_id, occurrences], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, case_id: {type: string}, occurrences: {type: integer}, alert: {type: string, description: "The alert that joined, when it was grouped under its root or with one that is the same alarm"}, title: {type: string}, joined: {enum: [grouped]}}}
   - kind: work.case.updated
     description: A case's priority changed, or it is someone else's since a handover (assignee, handover_id)
     versions:
-      1: {type: object, required: [case_id]}
+      1: {type: object, required: [case_id], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}}}
   - kind: work.case.message
     description: A named message reached a running case
     versions:
-      1: {type: object, required: [case_id, message], properties: {case_id: {type: string}, message: {type: string}, data: {type: object}, alerts: {type: object, additionalProperties: {enum: [open, cleared]}}}}
+      1: {type: object, required: [case_id, message], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, case_id: {type: string}, message: {type: string}, data: {type: object}, alerts: {type: object, additionalProperties: {enum: [open, cleared]}}}}
   - kind: work.case.triaged
     description: A person accepted, declined or merged a case in triage; label is what its source should learn
     versions:
-      1: {type: object, required: [case_id, decision, by, label], properties: {case_id: {type: string}, decision: {enum: [accepted, declined, merged]}, by: {type: string}, label: {enum: ["true", "false", consequential]}, reason: {type: string}, into: {type: string}, accepted: {type: string}, source: {type: object, properties: {trigger: {type: string}, kind: {type: string}, id: {type: string}, service: {type: string}, site: {type: string}, ref: {}}}}}
+      1: {type: object, required: [case_id, decision, by, label], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, case_id: {type: string}, decision: {enum: [accepted, declined, merged]}, by: {type: string}, label: {enum: ["true", "false", consequential]}, reason: {type: string}, into: {type: string}, accepted: {type: string}, source: {type: object, properties: {trigger: {type: string}, kind: {type: string}, id: {type: string}, service: {type: string}, site: {type: string}, ref: {}}}}}
   - kind: work.case.closed
     description: A case closed, with its outcome and, for a trigger's case, the state of each of its alerts
     versions:
-      1: {type: object, required: [case_id, outcome], properties: {case_id: {type: string}, outcome: {type: string}, alerts: {type: object, additionalProperties: {enum: [open, cleared]}}}}
+      1: {type: object, required: [case_id, outcome], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, case_id: {type: string}, outcome: {type: string}, alerts: {type: object, additionalProperties: {enum: [open, cleared]}}}}
   - kind: work.case.cancelled
     description: A case was cancelled
     versions:
-      1: {type: object, required: [case_id, outcome]}
+      1: {type: object, required: [case_id, outcome], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}}}
   - kind: work.task.created
     description: A step opened as a task in a queue or for a person
     versions:
-      1: {type: object, required: [case_id, task_id, step], properties: {case_id: {type: string}, task_id: {type: string}, step: {type: string}, queue: {type: [string, "null"]}, assignee: {type: [string, "null"]}, due: {type: [string, "null"]}}}
+      1: {type: object, required: [case_id, task_id, step], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, case_id: {type: string}, task_id: {type: string}, step: {type: string}, queue: {type: [string, "null"]}, assignee: {type: [string, "null"]}, due: {type: [string, "null"]}}}
   - kind: work.task.claimed
     description: Someone took a task
     versions:
-      1: {type: object, required: [case_id, task_id, assignee]}
+      1: {type: object, required: [case_id, task_id, assignee], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}}}
   - kind: work.task.released
     description: A task went back to its queue
     versions:
-      1: {type: object, required: [case_id, task_id]}
+      1: {type: object, required: [case_id, task_id], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}}}
   - kind: work.task.handed_off
     description: A task moved to another person, queue or agent; assignee says who had it when someone else moved it
     versions:
-      1: {type: object, required: [case_id, task_id]}
+      1: {type: object, required: [case_id, task_id], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}}}
   - kind: work.task.completed
     description: A task was finished with a result; assignee says who had it when someone else finished it
     versions:
-      1: {type: object, required: [case_id, task_id, step, result]}
+      1: {type: object, required: [case_id, task_id, step, result], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}}}
   - kind: work.task.cancelled
     description: A task ended unfinished, because its case did or because its command wasn't done; assignee and queue say who had it, and reason is the case's outcome, or why the command wasn't done
     versions:
-      1: {type: object, required: [case_id, task_id, step, assignee, queue, reason], properties: {case_id: {type: string}, task_id: {type: string}, step: {type: string}, assignee: {type: [string, "null"]}, queue: {type: [string, "null"]}, reason: {type: string}}}
+      1: {type: object, required: [case_id, task_id, step, assignee, queue, reason], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, case_id: {type: string}, task_id: {type: string}, step: {type: string}, assignee: {type: [string, "null"]}, queue: {type: [string, "null"]}, reason: {type: string}}}
   - kind: work.task.escalated
     description: A task ran past its SLA
     versions:
-      1: {type: object, required: [case_id, task_id]}
+      1: {type: object, required: [case_id, task_id], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}}}
   - kind: work.task.marked
     description: Something the task's holder should know was put on it, such as a command that wasn't approved in time
     versions:
-      1: {type: object, required: [case_id, task_id, step, mark], properties: {case_id: {type: string}, task_id: {type: string}, step: {type: string}, mark: {type: string}}}
+      1: {type: object, required: [case_id, task_id, step, mark], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, case_id: {type: string}, task_id: {type: string}, step: {type: string}, mark: {type: string}}}
   - kind: work.page.requested
     description: Someone has to be told; to is already resolved to people, and the title and message are written
     versions:
-      1: &page {type: object, required: [page_id, tag, to, title, message, reason, about, at, quiet, withdraw, final], properties: {page_id: {type: string}, tag: {type: string, description: "The same tag replaces the page already on the phone"}, to: {type: array, minItems: 1, items: {type: string}}, title: {type: string}, message: {type: string}, reason: {enum: [new, unanswered, overdue, cleared, event]}, about: {enum: [case, command, triage, handover], description: "What a tap on it opens"}, at: {type: string, description: "When Dispatch decided it"}, quiet: {type: boolean}, withdraw: {type: boolean, description: "Take the page away instead of replacing it"}, final: {type: boolean, description: "The page is over: an earlier one not delivered yet needn't be"}, exercise: {type: boolean, description: "It is about a project that isn't real: never send it to anyone it doesn't name"}, role: {type: string}, level: {type: integer}, count: {type: integer}, priority: {enum: [low, normal, high, urgent]}, case_id: {type: string}, task_id: {type: string}, command_id: {type: string}, handover_id: {type: string}, cases: {type: array, items: {type: string}}}}
+      1: &page {type: object, required: [page_id, tag, to, title, message, reason, about, at, quiet, withdraw, final], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, page_id: {type: string}, tag: {type: string, description: "The same tag replaces the page already on the phone"}, to: {type: array, minItems: 1, items: {type: string}}, title: {type: string}, message: {type: string}, reason: {enum: [new, unanswered, overdue, cleared, event]}, about: {enum: [case, command, triage, handover], description: "What a tap on it opens"}, at: {type: string, description: "When Dispatch decided it"}, quiet: {type: boolean}, withdraw: {type: boolean, description: "Take the page away instead of replacing it"}, final: {type: boolean, description: "The page is over: an earlier one not delivered yet needn't be"}, exercise: {type: boolean, description: "It is about a project that isn't real: never send it to anyone it doesn't name"}, role: {type: string}, level: {type: integer}, count: {type: integer}, priority: {enum: [low, normal, high, urgent]}, case_id: {type: string}, task_id: {type: string}, command_id: {type: string}, handover_id: {type: string}, cases: {type: array, items: {type: string}}}}
   - kind: work.page.updated
     description: An unanswered page says something new, such as more knock-ons; it replaces the first without a sound
     versions: {1: *page}
@@ -73,7 +73,7 @@ kinds:
   - kind: work.page.unrouted
     description: Nobody holds any role this page could go to
     versions:
-      1: {type: object, required: [page_id, reason], properties: {page_id: {type: string}, queue: {type: string}, reason: {type: string}}}
+      1: {type: object, required: [page_id, reason], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, page_id: {type: string}, queue: {type: string}, reason: {type: string}}}
   - kind: work.rota.overridden
     description: Someone was put on call for a role for a while, in place of its rota
     versions:
@@ -117,7 +117,7 @@ kinds:
   - kind: work.case.deferred
     description: A person put a case's repair off until a date, with the limits that hold meanwhile; or changed that
     versions:
-      1: &deferral {type: object, required: [deferral_id, case_id, title, reason, limits, by, due], properties: {deferral_id: {type: string}, case_id: {type: string}, title: {type: string}, reason: {type: string}, limits: {type: array, items: {type: string}, description: "What must or must not be done meanwhile"}, by: {type: string}, due: {type: string}, alarms: {type: array, items: {type: string}, description: "The alarms out of service for it"}, still_ring: {type: array, items: {type: string}, description: "The case's alarms that are never shelved"}, why: {enum: [due, resumed, closed]}}}
+      1: &deferral {type: object, required: [deferral_id, case_id, title, reason, limits, by, due], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, deferral_id: {type: string}, case_id: {type: string}, title: {type: string}, reason: {type: string}, limits: {type: array, items: {type: string}, description: "What must or must not be done meanwhile"}, by: {type: string}, due: {type: string}, alarms: {type: array, items: {type: string}, description: "The alarms out of service for it"}, still_ring: {type: array, items: {type: string}, description: "The case's alarms that are never shelved"}, why: {enum: [due, resumed, closed]}}}
   - kind: work.case.resumed
     description: A deferral ended, because it was due, a person took the case up again, or the case closed
     versions: {1: *deferral}
@@ -145,19 +145,19 @@ kinds:
   - kind: work.decision.made
     description: A person said what was decided on a case, why, and on what evidence
     versions:
-      1: {type: object, required: [decision_id, case_id, title, process, decided, why, options, evidence, by], properties: {decision_id: {type: string}, case_id: {type: string}, title: {type: string, description: "The case's title"}, process: {type: string}, task_id: {type: string}, decided: {type: string}, why: {type: string}, options: {type: array, items: {type: string}, description: "What there was to choose from"}, evidence: {type: array, items: {type: object, required: [kind, source, text], properties: {kind: {type: string}, source: {type: string, description: "The piece that has the record"}, ref: {type: string, description: "The record's id there"}, text: {type: string}}}}, rule: {type: object, required: [process, step, title, followed], description: "The playbook step that offered the options, and whether one of them was chosen", properties: {process: {type: string}, step: {type: string}, title: {type: string}, followed: {type: boolean}}}, by: {type: string}}}
+      1: {type: object, required: [decision_id, case_id, title, process, decided, why, options, evidence, by], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, decision_id: {type: string}, case_id: {type: string}, title: {type: string, description: "The case's title"}, process: {type: string}, task_id: {type: string}, decided: {type: string}, why: {type: string}, options: {type: array, items: {type: string}, description: "What there was to choose from"}, evidence: {type: array, items: {type: object, required: [kind, source, text], properties: {kind: {type: string}, source: {type: string, description: "The piece that has the record"}, ref: {type: string, description: "The record's id there"}, text: {type: string}}}}, rule: {type: object, required: [process, step, title, followed], description: "The playbook step that offered the options, and whether one of them was chosen", properties: {process: {type: string}, step: {type: string}, title: {type: string}, followed: {type: boolean}}}, by: {type: string}}}
   - kind: work.retrospective.asked
     description: A big case ended, and a person is asked to look back on it
     versions:
-      1: {type: object, required: [case_id, title, person, because], properties: {case_id: {type: string}, title: {type: string, description: "The case's title"}, person: {type: string}, because: {type: array, items: {type: string}, description: "Why the case was big"}}}
+      1: {type: object, required: [case_id, title, person, because], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, case_id: {type: string}, title: {type: string, description: "The case's title"}, person: {type: string}, because: {type: array, items: {type: string}, description: "Why the case was big"}}}
   - kind: work.retrospective.written
     description: A person looked back on a case that has ended; the newest one for a case counts
     versions:
-      1: {type: object, required: [retrospective_id, case_id, title, process, because, why, lesson, follow_ups, by], properties: {retrospective_id: {type: string}, case_id: {type: string}, title: {type: string, description: "The case's title"}, process: {type: string}, alarm: {type: string, description: "The alarm record that opened the case"}, because: {type: array, items: {type: string}, description: "Why the case was big; empty when it wasn't asked for"}, why: {type: string}, lesson: {type: string, description: "What to do or check first the next time"}, follow_ups: {type: array, items: {type: object, required: [title, case_id], properties: {title: {type: string}, case_id: {type: string}}}}, by: {type: string}}}
+      1: {type: object, required: [retrospective_id, case_id, title, process, because, why, lesson, follow_ups, by], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, retrospective_id: {type: string}, case_id: {type: string}, title: {type: string, description: "The case's title"}, process: {type: string}, alarm: {type: string, description: "The alarm record that opened the case"}, because: {type: array, items: {type: string}, description: "Why the case was big; empty when it wasn't asked for"}, why: {type: string}, lesson: {type: string, description: "What to do or check first the next time"}, follow_ups: {type: array, items: {type: object, required: [title, case_id], properties: {title: {type: string}, case_id: {type: string}}}}, by: {type: string}}}
   - kind: work.retrospective.skipped
     description: A person said that a big case has nothing to teach
     versions:
-      1: {type: object, required: [case_id, title, by, reason], properties: {case_id: {type: string}, title: {type: string}, by: {type: string}, reason: {type: string}}}
+      1: {type: object, required: [case_id, title, by, reason], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, case_id: {type: string}, title: {type: string}, by: {type: string}, reason: {type: string}}}
   - kind: work.retrospective.rule_changed
     description: A person said which cases are big enough to look back on, or went back to what the config file says
     versions:
