@@ -177,6 +177,7 @@ paging:
       answered_by: [control.*.command.approved, control.*.command.rejected, control.*.command.expired]
       ref: data.command_id
       to: supervisor
+      not_to: {person: data.requested_by, unless: {data.own_approval: true}}
       about: command
       title: "Approve {data[action]} at {site}"
       message: "{thing}: {data[reason]}"
@@ -215,6 +216,7 @@ paging:
 | `events[].answered_by` | Events with the same `ref` that end it. They must be in `match`'s domain, so both are read in order |
 | `events[].to` | A role, paged through that queue's levels. Left out: whoever has the open step of the case with the event's correlation |
 | `events[].person` | The event's field that names one person to page, such as `data.placed_by`. They get one page, with no more levels. Needs `to`, whose levels are paged when the field names nobody here, or an agent |
+| `events[].not_to` | Who can't answer it: `person` is the event's field that names them, such as `data.requested_by`, and `unless`, written like `when`, is when they can after all. [Somebody else is paged](../explanation/paging.md#somebody-who-cant-answer). Needs `to`; takes no `person` beside it |
 | `events[].quiet` | `true` for something to know and not to answer: one page to the first level, without a sound, and no more levels. One about something more than 10 minutes ago isn't sent. Needs `to`; takes no `answered_by` or `mark` |
 | `events[].about` | `case` or `command`: what a tap opens |
 | `events[].title`, `message`, `mark` | Templates with `{site}` (the one the event is about), `{kind}`, `{time}`, `{title}` (the case's), `{thing}` (what Lattice calls the first thing the event is about; its id when Lattice has no name for it or can't be asked) and `{data[...]}`. `mark` is put on the open step |
