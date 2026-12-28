@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("dispatch.still_on")
 
+GIVING, OVER = 1, 2  # its case is opening just now; and it cleared while that was so
 LONG = 500  # characters in a reason
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_still_on (
@@ -76,7 +77,8 @@ class StillOnAlarms:
         """What closing a case now would leave on, or None when nothing is."""
         if not (rows := self._open(case)):
             return None
-        waits = [parse_duration(t.cfg.again) for r in rows if (t := self._trigger(r)) and t.cfg.again]
+        heard = [r for r in rows if self._heard(case, r)]  # one from before the event was kept may not be
+        waits = [parse_duration(t.cfg.again) for r in heard if (t := self._trigger(r)) and t.cfg.again]
         return StillOn(
             alarms=[StillOnAlarm(id=r["member"], title=r["title"], alarm=self.svc.shelf.name_of(r, case)) for r in rows],
             again_after_s=min(waits).total_seconds() if waits else None,
@@ -118,6 +120,12 @@ class StillOnAlarms:
             first = min(first or until, until)
         return first
 
+    def forget(self, case: Case, only: set[str] | None = None) -> None:
+        """A person judged a case's alarms that are on, or ``only`` some: nothing opens for them, whichever case it waits from."""
+        for r in self._open(case):
+            if (t := self._trigger(r)) and (only is None or r["member"] in only):
+                self.db.execute("DELETE FROM dispatch_still_on WHERE source = ? AND member = ?", (t.name, r["member"]))
+
     @staticmethod
     def _heard(case: Case, r: dict[str, Any]) -> Envelope | None:
         """The event an alert came with. One from before it was kept is made again from what its case has."""
@@ -153,7 +161,7 @@ class StillOnAlarms:
         """An alert cleared, so nothing opens for it. True when its case is opening just now, and needs this close."""
         mine = (source, member)
         self.db.execute("DELETE FROM dispatch_still_on WHERE source = ? AND member = ? AND giving = 0", mine)
-        return self.db.one("SELECT member FROM dispatch_still_on WHERE source = ? AND member = ?", mine) is not None
+        return bool(self.db.execute(f"UPDATE dispatch_still_on SET giving = {OVER} WHERE source = ? AND member = ?", mine))
 
     async def give_back(self, at: datetime | None = None) -> int:
         """Handle every alarm that is still on when its time is up; how many. One that fails is tried again with the next
@@ -161,7 +169,7 @@ class StillOnAlarms:
         due = iso(at or now())
         async with self._giving:
             rows = self.db.query(  # one that is ``giving`` was left so by a stop
-                "SELECT * FROM dispatch_still_on WHERE giving = 1 OR until <= ? ORDER BY until, joined, member", (due,)
+                "SELECT * FROM dispatch_still_on WHERE giving != 0 OR until <= ? ORDER BY until, joined, member", (due,)
             )
             return sum([await self._give(r) for r in rows])
 
@@ -169,15 +177,21 @@ class StillOnAlarms:
         mine = (r["source"], r["member"])
         env = Envelope.model_validate_json(r["message"])
         trigger = next((t for t in self.svc.triggers if t.name == r["source"]), None)
-        moot = isinstance(trigger, RuleTrigger) and self.svc.has_open(trigger.key(env, env.kind), r["member"])
+        if not isinstance(trigger, RuleTrigger) or not trigger.takes(env, self.svc):
+            return False  # turned off, or its site's setup is left out for now: it is heard once that is back
+        key = trigger.key(env, env.kind)
+        moot = r["giving"] == OVER or self.svc.has_open(key, r["member"])
         if not moot:
-            if not self.db.execute("UPDATE dispatch_still_on SET giving = 1 WHERE source = ? AND member = ?", mine):
+            if not self.db.execute(f"UPDATE dispatch_still_on SET giving = {GIVING} WHERE source = ? AND member = ?", mine):
                 return False  # it cleared while the ones before it were given back
             try:
-                await self.svc.hear_again(r["source"], env, settled=True)
+                await self.svc.hear_again(r["source"], env, r["case_id"], settled=True)
             except Exception:
                 log.exception("%s of %s couldn't open a case again yet", r["member"], r["source"])
-                self.db.execute("UPDATE dispatch_still_on SET giving = 0 WHERE source = ? AND member = ?", mine)
+                if self.db.execute(f"DELETE FROM dispatch_still_on WHERE source = ? AND member = ? AND giving = {OVER}", mine):
+                    self.svc.drop_held(key, r["member"])  # no case opens for its close to find
+                else:
+                    self.db.execute("UPDATE dispatch_still_on SET giving = 0 WHERE source = ? AND member = ?", mine)
                 return False
         self.db.execute("DELETE FROM dispatch_still_on WHERE source = ? AND member = ?", mine)
         self.svc.touch(r["case_id"])

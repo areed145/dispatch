@@ -656,11 +656,19 @@ class Paging:
 
     # -- other pieces' events ----------------------------------------------------------------------------------
     def event(
-        self, rule: PageRule, env: Envelope, key: str | None = None, *, off: bool = False, thing: str | None = None
+        self,
+        rule: PageRule,
+        env: Envelope,
+        key: str | None = None,
+        *,
+        off: bool = False,
+        thing: str | None = None,
+        waited: bool = False,
     ) -> None:
         """An event a rule names: page for it, mark the step it is about, or note that it was answered. ``key`` keeps
         the pages of rules that share a name apart. A rule that is ``off`` only notes what was answered.
-        ``thing`` is what Lattice calls the thing the event is about; its id says which one it is without that."""
+        ``thing`` is what Lattice calls the thing the event is about; its id says which one it is without that.
+        One that ``waited`` here is about something that is still so, however long ago it began."""
         subject = str(env.subject)
         ref = f"{key or rule.name}:{lookup(env, rule.ref) or env.id}"
         if not rule.pages_for(env):
@@ -668,7 +676,7 @@ class Paging:
                 data = env.data if isinstance(env.data, dict) else {}
                 self.answer(ref, str(data.get("by") or env.source.service))
             return
-        if off or rule.quiet and now() - env.time > NEWS:
+        if off or rule.quiet and not waited and now() - env.time > NEWS:
             return
         open_or_same = f"ref = ? AND (cause = ? OR state IN {OPEN_STATES})"
         if self.db.one(f"SELECT id FROM dispatch_pages WHERE {open_or_same}", (ref, env.id)):

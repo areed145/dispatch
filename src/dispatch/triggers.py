@@ -376,18 +376,22 @@ class RuleTrigger:
             svc.shelf.cleared(self.name, member)
         return True
 
+    def takes(self, env: Envelope, svc: DispatchService) -> bool:
+        """Whether it opens cases for this event now. Not when a person turned it off, when the Dispatch at that site opens the
+        case, or when it is about another project."""
+        return not (
+            svc.is_off("trigger", self.name)
+            or svc.sites.works(env.source.site)
+            or not svc.hears(rule_id("trigger", self.name), env)
+        )
+
     async def handle(self, env: Envelope, svc: DispatchService, into: str | None = None, *, settled: bool = False) -> None:
         """Open, join or clear a case for an event. ``into`` is the case that an alarm back from the shelf was shelved from, and
         ``settled`` says that a knock-on waited already."""
         from relay import matches
 
         subject = str(env.subject)
-        # a person turned it off, the Dispatch at that site opens the case, or it is about another project
-        untaken = (
-            svc.is_off("trigger", self.name)
-            or svc.sites.works(env.source.site)
-            or not svc.hears(rule_id("trigger", self.name), env)
-        )
+        untaken = not self.takes(env, svc)
         if matches(self.cfg.open, subject):
             if untaken:  # what it opened before still clears below
                 return
@@ -400,7 +404,7 @@ class RuleTrigger:
             if told is not None and told.rule.quiet:
                 if self._shelved(env, self.key(env, env.kind), svc, into):
                     return
-                svc.tell_quietly(told, self.title(env), env)
+                svc.tell_quietly(told, self.title(env), env, waited=settled)
                 return
             data = env.data if isinstance(env.data, dict) else {"value": env.data}
             key = self.key(env, env.kind)

@@ -15,7 +15,7 @@ from dispatch.errors import WorkError
 from dispatch.models import CaseState
 from dispatch.service import DispatchService
 
-from .test_recipients import ALARMS, deliver, pages, went_off
+from .test_recipients import ALARMS, deliver, pages, rule, went_off
 from .test_shelf import HOUR, kinds, node
 
 SOON = HOUR + timedelta(seconds=5)
@@ -226,3 +226,76 @@ async def test_the_api_says_what_is_still_on_and_takes_the_reason() -> None:
             body = {"by": "adam"} | ({"stay_closed": "Shut for the winter"} if task["still_on"] else {})
             assert http.post(f"/tasks/{task['id']}/complete", json=body).status_code == 200
         assert http.get(f"/cases/{case['id']}").json()["stay_closed"]["reason"] == "Shut for the winter"
+
+
+@pytest.mark.parametrize("how", ["for good", "declined"])
+async def test_a_later_case_that_was_judged_ends_the_wait_an_earlier_one_began(how: str) -> None:
+    svc = await node(triggers=[ALARMS])
+    await closed(svc)
+    await deliver(svc, went_off("a-1"))  # the source says it once more
+    [new] = left(svc)
+    if how == "declined":
+        await svc.decline(new, "adam", "the sensor is wrong")
+    else:
+        await svc.update_case(new, "adam", close="done", stay_closed="We moved out")
+    assert await svc.still_on.give_back(now() + SOON) == 0 and left(svc) == []
+
+
+async def test_one_that_goes_to_a_quiet_page_by_then_is_still_said() -> None:
+    svc = await node()
+    env = went_off("a-1")
+    env.time = env.sent = now() - HOUR
+    await deliver(svc, env)
+    [case] = svc.cases()
+    await svc.update_case(case.id, "adam", close="looked at it")
+    await svc.set_recipient("front-door", rule(quiet=True), "adam")
+    before = len(await pages(svc))
+    await svc.still_on.give_back(now() + SOON)
+    svc.page(now() + timedelta(minutes=1))
+    told = await pages(svc)
+    assert left(svc) == [] and len(told) == before + 1 and told[-1]["quiet"]
+
+
+@pytest.mark.parametrize("gone", ["missing", "off"])
+async def test_it_waits_for_a_trigger_that_is_away(gone: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = await node()
+    await closed(svc)
+    with monkeypatch.context() as m:
+        if gone == "missing":
+            m.setattr(svc, "triggers", [])
+        else:
+            m.setattr(svc, "is_off", lambda kind, name: True)
+        assert await svc.still_on.give_back(now() + SOON) == 0 and left(svc) == []
+    assert await svc.still_on.give_back(now() + SOON) == 1 and len(left(svc)) == 1
+
+
+async def test_a_new_alarm_after_a_closed_case_is_not_called_the_old_one() -> None:
+    svc = await node(triggers=[ALARMS | {"triage": False, "close": None, "feedback": None, "key": ["data.record"]}])
+    await closed(svc)
+    await deliver(svc, went_off("a-2"))
+    [new] = left(svc)
+    svc.page(now() + timedelta(minutes=1))
+    assert svc.case_detail(new)["again_of"] is None and "still on" not in (await pages(svc))[-1]["message"]
+
+
+async def test_one_that_clears_while_it_cannot_open_yet_stays_over(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = await node()
+    await closed(svc)
+
+    async def fails(*args: Any, **kw: Any) -> None:
+        await deliver(svc, went_off("a-1", kind="closed"))
+        raise OSError("not now")
+
+    with monkeypatch.context() as m:
+        m.setattr(svc, "hear_again", fails)
+        assert await svc.still_on.give_back(now() + SOON) == 0
+    svc.sweep(now() + SOON)  # past the time a close is held for
+    assert await svc.still_on.give_back(now() + SOON) == 0 and left(svc) == []
+
+
+async def test_it_promises_nothing_for_an_alert_whose_event_was_not_kept() -> None:
+    svc = await node()
+    await deliver(svc, went_off("a-1"))
+    svc.db.execute("UPDATE dispatch_alerts SET event = NULL, joined = 'merged'")
+    [case] = svc.cases()
+    assert svc.case_detail(case.id)["still_on"]["again_after_s"] is None

@@ -27,6 +27,8 @@ lasts or however much worse it gets. So Dispatch says what is still on before a 
   pages. The page says that it was still on after its case was closed. The two cases name each other in `again_of` and `again_as`. A root and
   its knock-ons open one case together.
 - One that clears before that opens nothing. One that is shelved by then waits on the shelf. One that is in an open case again stays there.
+- A trigger that is turned off, or whose site's setup is left out, keeps the alarm until it is back.
+- An alarm that goes to a [quiet recipient](triggers.md#who-hears-about-one-alarm) by then is said once, without a sound, and opens no case.
 - It counts however the case ended: closed, cancelled, by its last step, or by a command that Helm did. Closing the next case starts the
   wait again.
 
@@ -35,7 +37,7 @@ There are two ways to say more when closing:
 | | What happens |
 |---|---|
 | [Set it aside](shelving.md) for a time, instead of closing | The case stays open and quiet, and rings again if the alarm is still on at the end |
-| `stay_closed`, with a reason | Nobody hears of the alarm until it clears and goes off again. Only a person can say so, and not of an alarm under `shelving.never` |
+| `stay_closed`, with a reason | Nobody hears of the alarm until it clears and goes off again. Only a person can say so, and not of an alarm under `shelving.never`: that one comes back until it clears at its source |
 
 A case that was declined stays closed too: a person said that the alarm is wrong. One that was merged isn't over, and its alarms are the other case's.
 [Why it works this way](decisions/0006-an-alarm-still-on-is-heard-again.md).

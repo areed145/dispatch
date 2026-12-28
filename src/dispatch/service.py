@@ -1220,13 +1220,13 @@ class DispatchService:
         if old is not None and version != old.version:
             raise WorkError(f"{what} was changed since: it is at version {old.version}, not {version}")
 
-    def tell_quietly(self, told: StoredRecipient, title: str, env: Envelope) -> None:
+    def tell_quietly(self, told: StoredRecipient, title: str, env: Envelope, *, waited: bool = False) -> None:
         """One page without a sound about an alarm that opens no case."""
         assert self.paging is not None
         words = title.replace("{", "{{").replace("}", "}}")  # already filled in
         page = PageRule(name=told.alarm, match=str(env.subject), to=told.rule.to, quiet=True, title=words)
         with self.db.transaction():
-            self.paging.event(page, env, f"recipient:{told.alarm}")
+            self.paging.event(page, env, f"recipient:{told.alarm}", waited=waited)
         self.page()
 
     async def _put_to_work(self, run: Running) -> None:
@@ -1277,7 +1277,8 @@ class DispatchService:
 
     async def hear_again(self, source: str, env: Envelope, into: str | None = None, *, settled: bool = False) -> None:
         """An alarm that is back from the shelf and still on, for the trigger or the page rule that heard it. It joins the case it
-        was shelved from (``into``) while that is open, as it is the same fault. A knock-on that waited (``settled``) doesn't
+        was shelved from (``into``) while that is open, as it is the same fault, and names that one when it ended with the alarm
+        on. One that waited (``settled``) doesn't
         wait again."""
         if source.startswith("page:"):
             for rule in self._page_rules(source.removeprefix("page:").partition("#")[0]):
@@ -1904,7 +1905,9 @@ class DispatchService:
                     self._take_held(existing, key, member)
                 return self.case(existing.id)
             t = now()
-            before = self._case_of(key, member) if key and member is not None else None
+            # only an alarm that is given back is known to be the same one: an event says no more than that something went off
+            before = self._case_of(key, member) if into and key and member is not None else None
+            before = before if before and before.id == into and before.state is not CaseState.OPEN else None
             case = Case(
                 id=f"case_{new_id()}",
                 process=proc.name,
@@ -1922,8 +1925,9 @@ class DispatchService:
                 case.data["_source"] = source
             if member is not None:
                 case.data[ALERTS] = {member: "open"}
-            if before and before.state is not CaseState.OPEN:
+            if before:
                 case.data[AGAIN_OF] = before.id
+                self.touch(before.id)
             if group is not None:
                 case.data[GROUP] = {
                     "trigger": group.trigger,
@@ -2443,6 +2447,7 @@ class DispatchService:
             kept = self.case(case.id)
             kept.data[STAYS] = {"by": actor, "reason": stay}
             self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(kept.data), case.id))
+            self.still_on.forget(case)  # an earlier case may have begun a wait for the same alarm
             self.shelf.declined(self._false(case))  # nor does one come back that was shelved, and is the same alarm
         had = self._on_it(case) if state is CaseState.CLOSED else None  # before its open steps are cancelled
         owed = had if had and self.lacks_decision(case) else None
@@ -2451,6 +2456,8 @@ class DispatchService:
             "RETURNING *",
             (iso(t), case.id),
         )
+        if judged:
+            self.still_on.forget(case, set().union(*self._false(case).values()))
         self.db.execute(
             "UPDATE dispatch_cases SET state = ?, outcome = ?, closed = ?, due = NULL, decision_owed_by = ? WHERE id = ?",
             (state.value, outcome, iso(t), owed, case.id),
