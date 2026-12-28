@@ -376,7 +376,8 @@ class Paging:
 
     def waiting(self, task: Task, case: Case) -> None:
         """A task is waiting in a queue: page it when the queue has an escalation, or a person said that this one goes there."""
-        if task.assignee is None and (task.queue in self.cfg.escalation or (task.queue and task.queue == case.data.get("_to"))):
+        asked = task.queue and (task.queue == case.data.get("_to") or "_not_heard" in case.data)
+        if task.assignee is None and not str(task.queue).startswith("agent:") and (task.queue in self.cfg.escalation or asked):
             published = parse_time((case.data.get("_source") or {}).get("sent"))
             self._add(task.id, "new", case=case, task=task, queue=task.queue, priority=task.priority, published=published,
                       data=self._cannot(case))  # fmt: skip
@@ -391,6 +392,20 @@ class Paging:
             self._add(
                 task.id, "overdue", case=case, task=task, queue=task.queue, priority=task.priority, data=self._cannot(case)
             )
+
+    def reaches(self, queue: str, but: str, at: datetime) -> bool:
+        """Whether a page to a queue would ring somebody now, other than one person."""
+        return any(p != but for level in self.levels(queue) for p in self.svc.on_call(level.to, at).people)
+
+    def about(self, case: Case) -> bool:
+        """Whether anybody was or will be told of a case."""
+        return self.db.one("SELECT id FROM dispatch_pages WHERE case_id = ?", (case.id,)) is not None
+
+    def missing(self, case: Case, queue: str) -> None:
+        """Nobody's step says that somebody is missing, such as while an agent has it: a role hears all the same."""
+        message = "Nobody has heard from them. Tap to respond."
+        self._add(f"missing:{case.id}", "event", case=case, queue=queue, title=case.title, message=message,
+                  data=self._cannot(case), priority=case.priority)  # fmt: skip
 
     @staticmethod
     def _cannot(case: Case) -> dict[str, Any]:

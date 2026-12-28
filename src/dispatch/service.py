@@ -654,7 +654,7 @@ class DispatchService:
             order = [r["site"] for r in rows] + [site]
             wanted = sound | {site: setup}
             run = self._running({s: wanted[s] for s in dict.fromkeys(order) if s in wanted})
-            check(run, self.file)
+            check(run, self.file, wanted)
             self._spare(run)
             if setup.visits is None:
                 self.visits.spare(site)
@@ -700,7 +700,7 @@ class DispatchService:
             gone = self.setup(site)
             sound, left = self._sound([r for r in self.setups.rows() if r["site"] != site])
             run = self._running(sound)
-            check(run, self.file)
+            check(run, self.file, sound)
             self._spare(run)
             self.visits.spare(site)
             with self.db.transaction():
@@ -1402,6 +1402,7 @@ class DispatchService:
         wrong += self._lost_areas()
         wrong += self._lost_words()
         wrong += self._lost_steps()
+        wrong += self.visits.wrong()
         if not self.helm.configured:
             wrong += [
                 f"process {p.name!r} asks Helm for {s.command.action} at step {s.name!r}, and helm.url isn't set"

@@ -12,7 +12,8 @@ Dispatch keeps a list of *visits*: who said they are at a place, until when, and
 ## A visit
 
 A person says where they are going and when they mean to be out. Whoever hears them over the radio can say it for them, also for a contractor whom
-Dispatch doesn't know. A person has one visit at a time, so going somewhere else ends the one before.
+Dispatch doesn't know. A person has one visit at a time in a project, so going somewhere else ends
+the one before. Two contractors need two names.
 
 | | What happens |
 |---|---|
@@ -21,6 +22,9 @@ Dispatch doesn't know. A person has one visit at a time, so going somewhere else
 | `grace` passes and nobody has heard from them | A case opens about the place, and pages whoever its process names |
 | They are heard from after all, leave, or go elsewhere | The case gets `cleared`, which closes it when its process has that under `close_on` |
 | A person closes the case and nobody has heard from them | They are asked for again after `every`, and then another case opens. *Out* is the only end |
+
+A list shows them as late until somebody has heard from them, also between two cases. When the process would page nobody, such as while nobody
+holds its role, another role of the project hears. A case about somebody missing can't be shelved or put off.
 
 Whoever is missing isn't paged to look for themselves: when they are the one on call, the next level hears at once. Only a person can say that
 somebody is safe. An agent can read the list and no more.
@@ -32,7 +36,7 @@ Lattice has them in the same thing, below the top of the hierarchy. So somebody 
 the station as what is `near`. Somebody who only said the whole field is listed for everything in it. Whoever is at something the case
 *affects*, by its impact, is listed after them: the ramp, when the lightning is at the weather station.
 
-When Lattice can't be asked, the answer says so in `unsure`. A screen has to show that, since a short list then proves nothing.
+When Lattice can't be asked, or doesn't have the case's thing in anything, the answer says so in `unsure`. A screen has to show that, since a short list then proves nothing.
 
 ## Turning it on
 

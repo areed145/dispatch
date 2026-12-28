@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS dispatch_visits (
   due        TEXT NOT NULL,
   n          INTEGER NOT NULL DEFAULT 0,
   reminded   INTEGER NOT NULL DEFAULT 0,
+  missed     TEXT,
   case_id    TEXT,
   ended      TEXT,
   ended_by   TEXT,
@@ -98,7 +99,9 @@ class Visit(BaseModel):
     heard: datetime = Field(description="When they were last heard from")
     heard_by: str = Field(description="Who said so: they, or somebody who heard them")
     due: datetime = Field(description="When they check in next")
-    late: bool = Field(False, description="That time has passed")
+    late: bool = Field(False, description="That time has passed, or they missed one and nobody has heard from them since")
+    missed: datetime | None = Field(None, description="When they were to check in and didn't, until they are heard from")
+    can_be_reminded: bool = Field(True, description="Dispatch can page them. It can't when nothing here names them")
     case_id: str | None = Field(None, description="The case about the check-in they missed")
     ended: datetime | None = None
     ended_by: str | None = None
@@ -162,10 +165,10 @@ class Visits:
     def _rows(self, where: str = "ended IS NULL", args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         return self.db.query(f"SELECT * FROM dispatch_visits WHERE {where} ORDER BY due, id", args)
 
-    @staticmethod
-    def _visit(r: dict[str, Any]) -> Visit:
-        late = not r["ended"] and (parse_time(r["due"]) or now()) < now()
-        return Visit.model_validate(r | {"late": late})
+    def _visit(self, r: dict[str, Any]) -> Visit:
+        late = not r["ended"] and (r["missed"] is not None or (parse_time(r["due"]) or now()) < now())
+        can = self.svc.paging is not None and r["person"] in self.svc.people()
+        return Visit.model_validate(r | {"late": late, "can_be_reminded": can})
 
     def find(self, *, project: str | None = None, site: str | None = None, ended: bool = False) -> list[Visit]:
         """Who is out, the one whose check-in is due first before the others. With ``ended``, past visits that are kept too."""
@@ -199,26 +202,36 @@ class Visits:
         out = AtCase(kept=site in self.rules or bool(rows))
         if not rows:
             return out
-        things = case.entities[:MOST_THINGS]
-        why = f"only the first {MOST_THINGS} things of this case were looked up" if len(case.entities) > MOST_THINGS else None
-        missing = [r["place"] for r in rows if not r["above"]]  # Lattice didn't say when they went
+        things, reached = case.entities[:MOST_THINGS], [x["id"] for x in found.get("impact") or []]
+        doubts = [] if things else ["this case names no thing, so where it is isn't known"]
+        if len(case.entities) > MOST_THINGS or len(reached) > MOST_THINGS or found.get("impact_truncated"):
+            doubts.append("it is about more things than were looked up")
+        reached = reached[:MOST_THINGS]
         rule = self.rules.get(site) or self.rules.get(rows[0]["site"])  # a hub's own alarm can be about what is at a site
         paths, unasked = await self.svc.lattice.above(
-            list(dict.fromkeys([*things, *missing])), rule.hierarchy if rule else None, namespace=ns
+            list(dict.fromkeys([*things, *reached, *(r["place"] for r in rows)])), rule.hierarchy if rule else None, namespace=ns
         )
-        why = unasked or why
-        affected = {x["id"] for x in found.get("impact") or []}
-        for r in rows:
-            place = loads(r["above"]) if r["above"] else paths.get(r["place"]) or [[{"id": r["place"], "name": r["place_name"]}]]
-            near = [t for e in things if (t := _together(paths.get(e) or [[{"id": e}]], place))]
-            hit = next((name for i, name in _around(place).items() if i in affected), None)
+        if unasked:
+            doubts.append(unasked)
+        placed = set[str]()  # the things that Lattice has in something, or that somebody is in
+        for r in rows:  # as it is now: a place may have moved or been merged since they went
+            place = paths.get(r["place"]) or loads(r["above"] or "null") or [[{"id": r["place"], "name": r["place_name"]}]]
+            near = []
+            for e in things:
+                if at := _together(paths.get(e) or [[{"id": e}]], place):
+                    near.append(at)
+                    placed.add(e)
+            hit = next((t for e in reached if (t := _together(paths.get(e) or [[{"id": e}]], place))), None)
             if near or hit:
                 because = "there" if near else "affected"
                 out.visits.append(
                     Seen.model_validate(self._visit(r).model_dump() | {"because": because, "near": near[0] if near else hit})
                 )
         out.visits.sort(key=lambda v: (v.because != "there", v.due))
-        out.unsure = why
+        placed |= {e for e in things if any(len(p) > 1 for p in paths.get(e) or [])}
+        if not unasked and (lost := [e for e in things if e not in placed]):
+            doubts.append(f"Lattice doesn't say where {', '.join(lost)} is")
+        out.unsure = "; ".join(doubts) or None
         return out
 
     def _open(self, visit_id: str) -> dict[str, Any]:
@@ -245,6 +258,10 @@ class Visits:
         if self.svc.sites.works(site):
             raise WorkError(f"{site}'s own Dispatch keeps its visits: say it there")
         return site, self.rules[site]
+
+    def _person(self, name: str) -> str:
+        """Somebody as Dispatch knows them, however their name was typed: else their page would ring nobody, or only them."""
+        return next((p for p in sorted(self.svc.people()) if p.lower() == name.lower()), name)
 
     @staticmethod
     def _until(until: datetime) -> datetime:
@@ -275,7 +292,7 @@ class Visits:
         """Somebody is out at a place. One who was somewhere else has left it. ``every`` is never longer than the site's."""
         site, rule = self._site(site)
         self._said_by(by, site)
-        person = (person or by).strip()
+        person = self._person((person or by).strip())
         self._said_by(person, site)
         if by == person:  # somebody else may say it of a contractor, whom nothing here names
             self.svc.known(person)
@@ -307,7 +324,10 @@ class Visits:
         }  # fmt: skip
         with self.db.transaction():
             for r in self._rows("ended IS NULL AND person = ?", (person,)):
-                self._said_by(by, r["site"])
+                if self.svc.project(r["site"]) != self.svc.project(site):
+                    continue  # a drill says nothing about where somebody really is
+                if person not in self.svc.people():  # there can be two welders
+                    raise WorkError(f"{person} is at {r['place_name']} already: end that visit first, or tell the two apart")
                 await self._end(r, by, "moved")
             self.db.execute(
                 f"INSERT INTO dispatch_visits ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})", tuple(row.values())
@@ -324,8 +344,8 @@ class Visits:
             t, was = now(), parse_time(r["until"]) or now()
             end = self._until(until) if until else was if was > t else t + (self._round(r) or AGAIN)
             self.db.execute(
-                "UPDATE dispatch_visits SET heard = ?, heard_by = ?, until = ?, due = ?, n = n + 1, reminded = 0, case_id = NULL "
-                "WHERE id = ?",
+                "UPDATE dispatch_visits SET heard = ?, heard_by = ?, until = ?, due = ?, n = n + 1, reminded = 0, "
+                "case_id = NULL, missed = NULL WHERE id = ?",
                 (iso(t), by, iso(end), iso(self._next(t, r["every_s"], end)), r["id"]),
             )
             await self._found(r, by, "checked in")
@@ -351,8 +371,10 @@ class Visits:
 
     async def _found(self, r: dict[str, Any], by: str, how: str) -> None:
         """Whoever was missing isn't: the case about it hears that its cause is over."""
+        key = self._key(r)
+        if self.svc.paging:
+            self.svc.paging.answer(f"visit:{key}", by)  # a reminder that hasn't gone out yet
         if r["case_id"]:
-            key = self._key(r)
             await self.svc.clear(key, key, "cleared", {"visit_id": r["id"], "how": how, "by": by}, actor=by, hold=None)
 
     @staticmethod
@@ -405,10 +427,12 @@ class Visits:
             if not r["reminded"]:
                 self._remind(r)
             return None
+        process = rule.process if rule and rule.process in self.svc.processes else "queue_item"
+        other = self._somebody(r, at)
         words = f"{r['person']} hasn't checked in from {r['place_name']}"
         case = await self.svc.start_case(
             # a site that keeps none any more, or whose setup is left out for now, still has somebody out there
-            rule.process if rule and rule.process in self.svc.processes else "queue_item",
+            process,
             words,
             entities=[r["place"]],
             data={
@@ -419,11 +443,36 @@ class Visits:
             key=self._key(r),
             member=self._key(r),
             actor="visits",
+            to=None if self._hears(process, r["person"], at) else other,
             source={"kind": "visit.missed", "id": r["id"], "service": "dispatch", "site": r["site"], "time": r["due"]},
         )  # fmt: skip
-        self.db.execute("UPDATE dispatch_visits SET case_id = ? WHERE id = ?", (case.id, r["id"]))
+        if self.svc.paging and other and not self.svc.paging.about(case):
+            self.svc.paging.missing(case, other)
+        self.db.execute("UPDATE dispatch_visits SET case_id = ?, missed = COALESCE(missed, due) WHERE id = ?", (case.id, r["id"]))
         self._event("missed", r["id"], "visits", case_id=case.id)
         return case.id
+
+    def _hears(self, process: str, person: str, at: datetime) -> bool:
+        """Whether a process's first step would page somebody other than whoever is missing."""
+        first: dict[str, Any] = next(iter(self.svc.processes.get(process).describe().get("steps") or []), {})
+        if first.get("person"):
+            return bool(first["person"] != person)
+        queue = first.get("role") or self.svc.cfg.default_queue
+        return self.svc.paging is not None and self.svc.paging.reaches(queue, person, at)
+
+    def _somebody(self, r: dict[str, Any], at: datetime) -> str | None:
+        """A role of the site's project that somebody other than whoever is missing holds now, for when the process's own reaches
+        nobody. One with an escalation comes first."""
+        from .by_project import ByProject
+
+        if self.svc.paging is None:
+            return None
+        project, by = self.svc.project(r["site"]), ByProject(self.svc)
+        roles = [q for q in dict.fromkeys([*self.svc.paging.cfg.escalation, *self.svc.roles()]) if by.has_role(project, q)]
+        found = next((q for q in roles if self.svc.paging.reaches(q, r["person"], at)), None)
+        if found is None:
+            log.error("nobody can be paged that %s is missing at %s", r["person"], r["place_name"])
+        return found
 
     def _remind(self, r: dict[str, Any]) -> None:
         self.db.execute("UPDATE dispatch_visits SET reminded = 1 WHERE id = ?", (r["id"],))
@@ -446,6 +495,16 @@ class Visits:
                     self.db.execute("DELETE FROM dispatch_visits WHERE id = ?", (r["id"],))
                     self.db.execute("DELETE FROM dispatch_events WHERE ref = ? AND sent IS NOT NULL", (r["id"],))
 
+    def wrong(self) -> list[str]:
+        """What keeps a missed check-in from being worked as its site asked."""
+        out = [
+            f"visits at {s} start process {r.process!r}, which isn't here"
+            for s, r in self.rules.items()
+            if r.process not in self.svc.processes
+        ]
+        left = {r["site"] for r in self._rows()} - set(self.rules)
+        return out + [f"somebody is out at {s}, which keeps no visits any more" for s in sorted(left)]
+
     def asked_again(self, case_id: str) -> timedelta | None:
         """How long after somebody ends the case about a missed check-in another opens, unless they are heard from by then."""
         rows = self._rows("ended IS NULL AND case_id = ?", (case_id,))
@@ -456,5 +515,7 @@ class Visits:
 
     def spare(self, site: str) -> None:
         """Refuse to stop keeping a site's visits while somebody is out there."""
+        if site == self.svc.file.site and self.svc.file.visits:  # the file keeps them, whatever the setup says
+            return
         if site in self.rules and (who := [r["person"] for r in self._rows() if r["site"] == site]):
             raise WorkError(f"{', '.join(who)} still out at {site}: end that first, or keep `visits`")

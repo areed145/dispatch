@@ -289,3 +289,105 @@ async def test_over_http() -> None:
         assert http.post(f"/visits/{i}/end", json={"by": "sol"}).status_code == 409
         assert http.post("/visits/none/check-in", json={"by": "sol"}).status_code == 404
         assert http.get("/visits").json() == [] and len(http.get("/visits?ended=true").json()) == 1
+
+
+async def test_a_setup_that_shares_a_process_stays() -> None:
+    svc, _ = await field()
+    a = Setup.model_validate({"processes": {"shared": NODE["processes"]["missed"]}})
+    await svc.set_up("a", a, "sol")
+    await svc.set_up("b", Setup.model_validate({"visits": {"process": "shared"}}), "sol")
+    await svc.set_up("a", a, "sol")
+    assert svc.left_out == {} and "b" in svc.visits.rules
+    with pytest.raises(WorkError, match="which isn't here"):
+        await svc.take_down("a", "sol")
+
+
+ALONE = {"steps": [{"name": "reach", "person": "sol"}]}
+AGENT = {"steps": [{"name": "brief", "agent": "seer"}, {"name": "reach", "role": "pumper"}]}
+NOBODY = {"steps": [{"name": "reach", "role": "night-watch"}]}
+
+
+@pytest.mark.parametrize("missed", [ALONE, AGENT, NOBODY, None])
+async def test_somebody_is_always_paged(missed: dict[str, Any] | None) -> None:
+    """Whatever the process says, or when it is only the built-in one that pages nobody."""
+    more = {"processes": NODE["processes"] | {"missed": missed}} if missed else {"visits": KEEPS | {"process": "queue_item"}}
+    svc, _ = await field(**more)
+    await out(svc)
+    await svc.visits.sweep(now() + 2 * HOUR)
+    assert [to for title, to in await rung(svc) if "hasn't checked in" in title and "sol" not in to] != []
+
+
+async def test_a_site_that_lost_its_rule_still_pages() -> None:
+    db = Database("memory")
+    svc, _ = await field(db)
+    await out(svc)
+    svc, _ = await field(db, visits=None)
+    assert "keeps no visits any more" in svc.health()["detail"]
+    await svc.visits.sweep(now() + 2 * HOUR)
+    assert [to for _, to in await rung(svc)] == [("fay",)]
+
+
+async def test_a_drill_ends_no_real_visit() -> None:
+    svc, _ = await field(lattice={"url": "http://lattice", "namespace": "home"})
+    drill = {"namespace": "field", "exercise": True, "visits": {"process": "queue_item", "hierarchy": "routes"}}
+    await svc.set_up("drill", Setup.model_validate(drill), "sol")
+    lattice: Any = svc.lattice
+    lattice.link.url = None  # it only answers for the field
+    await out(svc, site="hub")
+    await out(svc, site="drill")
+    assert {v.site for v in svc.visits.find()} == {"hub", "drill"}
+
+
+async def test_an_answer_admits_what_it_does_not_know() -> None:
+    svc, lattice = await field()
+    await out(svc, place="lt-pad")
+    lattice.up["lt-loose"] = []
+
+    async def seen(*about: str, **data: Any) -> Any:
+        case = await svc.start_case("alarm", "Gas", entities=list(about), data=data)
+        return await svc.visits.at_case(case.id)
+
+    assert "names no thing" in (await seen()).unsure
+    assert "where lt-gone is" in (await seen("lt-gone")).unsure
+    assert "where lt-loose is" in (await seen("lt-loose")).unsure
+    assert (await seen("lt-field")).unsure is None  # the top, which has nothing above it
+    assert [v.because for v in (await seen("lt-gas", _impact=[{"id": "lt-well"}])).visits] == ["affected"]
+    lattice.up["lt-pad"] = ["lt-station"]  # it was moved since they went
+    assert [v.because for v in (await seen("lt-gas")).visits] == ["there"]
+
+
+async def test_a_missing_person_is_late_until_they_are_heard_from() -> None:
+    svc, _ = await field()
+    v = await out(svc)
+    [case] = await svc.visits.sweep(now() + 2 * HOUR)
+    with pytest.raises(WorkError, match="can't be put off"):
+        await svc.shelf.defer(case, "fay", due=now() + 48 * HOUR, reason="Later")
+    await svc.update_case(case, "fay", close="a mistake")
+    await svc.visits.sweep(now() + 2 * HOUR)
+    [missing] = svc.visits.find()
+    assert missing.late and missing.missed == v.due and missing.due > now()
+    assert not (await svc.visits.check_in(v.id, "sol")).late
+
+
+async def test_a_setup_for_the_nodes_own_site_can_change_while_somebody_is_out() -> None:
+    svc, _ = await field()
+    await out(svc)
+    await svc.set_up("hub", Setup.model_validate({"roles": {"gus": ["pumper"]}}), "sol")
+    await svc.take_down("hub", "sol")
+
+
+async def test_a_name_is_who_dispatch_knows_by_it() -> None:
+    svc, _ = await field()
+    v = await out(svc, "SOL", by="omar")
+    assert v.person == "sol" and v.can_be_reminded
+    assert not (await out(svc, "welder", by="omar")).can_be_reminded
+    with pytest.raises(WorkError, match="tell the two apart"):
+        await out(svc, "welder", by="fay", place="lt-pad")
+
+
+async def test_no_reminder_goes_out_after_the_check_in() -> None:
+    svc, _ = await field()
+    v = await out(svc)
+    await svc.visits.sweep(now() + 61 * MINUTE)
+    await svc.visits.check_in(v.id, "sol")
+    assert await rung(svc) == []
