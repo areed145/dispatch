@@ -58,10 +58,14 @@ def _waits_for_someone(s: Step) -> bool:
 
 
 def dead_ends(steps: Sequence[Step]) -> list[tuple[str, str]]:
-    """What is wrong with where steps go when their command isn't done, each with the step's name. One can go back only to a
-    step that waits for someone, or a refused command would be asked for again and again with nobody looking."""
+    """What is wrong with where steps go when their command isn't done or an option is chosen, each with the step's name. A
+    refused command can go back only to a step that waits for someone, or it would be asked for again and again with nobody
+    looking. An option goes only to a later step."""
     names, out = [s.name for s in steps], []
     for i, s in enumerate(steps):
+        for option, opened in ((s.decision.opens if s.decision else None) or {}).items():
+            if opened not in names[i + 1 :]:
+                out.append((s.name, f"step {s.name!r} opens {opened!r} for {option!r}, and no later step has that name"))
         if s.command is None or (to := s.command.otherwise) is None:
             continue
         if to not in names:
@@ -110,6 +114,13 @@ class StepsProcess:
         if i + 1 < len(self.steps):
             return NextSteps(steps=[self.steps[i + 1]])
         return NextSteps(close=str(result.get("outcome", "done")))
+
+    def chosen(self, step: str, decided: str) -> NextSteps | None:
+        """What opens for the option a person chose at a step. None when that is simply the next step."""
+        by = {s.name: s for s in self.steps}
+        asked = by[step].decision if step in by else None
+        to = ((asked.opens if asked else None) or {}).get(decided)
+        return NextSteps(steps=[by[to]]) if to else None
 
     def message(self, case: Case, name: str, data: dict[str, Any]) -> NextSteps:
         return NextSteps(close=name) if name in self.close_on else NextSteps()

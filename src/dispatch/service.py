@@ -2820,7 +2820,11 @@ class DispatchService:
             raise WorkError(f"someone else has just finished task {task.id}")
         self.event("completed", task, case, by, step=task.step, result=result, **self._from_another(task, by))
         self.answered(task, by)
-        out = self.process_of(case).advance(case, task, result)
+        process = self.process_of(case)
+        out = process.advance(case, task, result)
+        if out.close is None and isinstance(process, StepsProcess):
+            made = [d.decided for d in self.decisions.of(case.id) if d.task_id == task.id]
+            out = (process.chosen(task.step, made[-1]) if made else None) or out  # the last thing they said counts
         if out.close is not None:
             self._ready_to_close(case)
         elif stay_closed is not None:

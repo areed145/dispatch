@@ -461,6 +461,21 @@ def handover_view(h: Row) -> RenderableType:
     return Group(*out)
 
 
+def expects(decision: Row, option: str) -> str:
+    """What the site expects of an option, and the step it opens. Seer works out how the options compare."""
+    out = []
+    if e := (decision.get("estimates") or {}).get(option):
+        money = (decision.get("worth") or {}).get("money", "")
+        most = f", {e['at_most']} at most" if e.get("at_most") else ""
+        out.append(f"takes {e['takes']}{most}, costs {e['costs']:,.10g} {money}, works {e['works']:.0%} of the time")
+        out += [f"else {e['otherwise']}"] if e.get("otherwise") else []
+        out += [f"needs {', '.join(e['needs'])}"] if e.get("needs") else []
+        out += [f"risk: {e['risk']}"] if e.get("risk") else []
+    if to := (decision.get("opens") or {}).get(option):
+        out.append(f"opens {to}")
+    return "; ".join(out)
+
+
 def process_view(p: Row) -> RenderableType:
     out: list[RenderableType] = [Text(str(p.get("description") or p.get("name")), style=INK)]
     for i, s in enumerate(p.get("steps") or [], 1):
@@ -471,6 +486,7 @@ def process_view(p: Row) -> RenderableType:
             rows.append(("form", ", ".join(s["form"].get("properties") or {})))
         if s.get("decision"):
             rows.append(("decide", ", ".join(s["decision"].get("options") or []) or "in your own words"))
+            rows += [(o, expects(s["decision"], o)) for o in s["decision"].get("options") or [] if expects(s["decision"], o)]
         out += [Text(""), heading(f"{i} {s.get('title') or s.get('name')}"), grid(*rows)]
     if p.get("requires_decision"):
         out += [Text(""), dim("someone has to say what was decided before it is closed")]

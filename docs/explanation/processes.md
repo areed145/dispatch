@@ -46,6 +46,36 @@ A step where a person makes a choice can ask what they [decided](cases.md#decisi
 closing a case that has none; its last step asks for it if no earlier one did, so that step can't be an agent's. It is the site's, like
 `close_on`: a change on a screen keeps it. A case that was open before it was turned on isn't held to it.
 
+### What each option costs
+
+A step can say what the site expects of its options, so that a person sees them side by side before choosing:
+
+```yaml
+      - name: look
+        title: What do we do?
+        decision:
+          options: [Tow it clear, Repair it where it stands, Something else]
+          worth: {unit: flights/h, value: 900, money: $, every: 1h}
+          estimates:
+            Tow it clear: {takes: 1h, at_least: 45m, at_most: 2h, costs: 3500, works: 1, needs: [The tow crew]}
+            Repair it where it stands: {takes: 40m, at_most: 90m, costs: 400, works: 0.5, otherwise: Tow it clear}
+          opens: {Repair it where it stands: repair}
+```
+
+| Key | What it says |
+|---|---|
+| `worth` | What the case's [loss](cases.md) is worth: losing one `unit` costs `value` of `money` for each `every`. Needed with `estimates` |
+| `takes`, `at_least`, `at_most` | How long until nothing more is lost: most likely, at best and at worst |
+| `costs` | What doing it costs, beside what is lost meanwhile |
+| `works` | How often it works, from 0 to 1. Below 1 it needs `otherwise`: the option that follows |
+| `needs`, `risk` | What has to be there first, and what could go wrong that the cost doesn't show. Both are only words |
+| `opens` | The later step that an option opens. Left out: the next one |
+
+Dispatch keeps the numbers and adds nothing up. Seer works out the comparison (`GET /cases/{id}/options` there), and Conn shows it. The
+site writes the estimates down beforehand, and they are only as good as that. An option without one, such as *Something else*, is
+listed and not compared. An option may only skip ahead, so a case can't go round in a circle. A step it opens can be one that
+[asks Helm for a command](#asking-helm-for-a-command), with Helm's checks and approvals as always.
+
 ## Asking Helm for a command
 
 A step can ask Helm to change something, and wait for what comes of it:

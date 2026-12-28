@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A step that asks for a decision can say what each option takes, costs and how often it works (`estimates`, with `worth` for what the loss is worth), so
+  that Seer can compare them (areed145/relay#635). `opens` names the later step that an option opens, in place of the next one.
 - An alarm that is still on when a person closes its case is heard again (#153). After `again` on its trigger, an hour unless the site says
   otherwise, it opens a case and pages, and the two cases name each other (`again_of`, `again_as`). `still_on` on a case, and on the task whose end closes
   it, says so beforehand, and the console offers to set the case aside instead. `stay_closed` with a reason closes it for good.
