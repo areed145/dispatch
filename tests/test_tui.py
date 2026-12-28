@@ -538,3 +538,38 @@ async def test_a_big_case_that_is_over_is_looked_back_on(console: Make, svc: Dis
         assert "Shut the lid hard" in shown(app, "#cases-detail") and "n" not in offered_keys(app)
     r = svc.retrospectives.of(case.id)
     assert r and [f.title for f in r.follow_ups] == ["Buy a seal", "Clean it"]
+
+
+async def test_closing_a_case_says_what_is_still_on_and_can_set_it_aside_or_leave_it_closed() -> None:
+    from .test_recipients import deliver, went_off
+    from .test_shelf import node
+
+    svc = await node()
+    await deliver(svc, went_off("a-1"), went_off("a-2"), went_off("a-3"))
+    cases = {c.data["alert_id"]: c.id for c in svc.cases()}
+    server = Server("http://dispatch", None, httpx.ASGITransport(app=create_app(svc.cfg, svc, start=False)))
+    app = DispatchConsole(server, person="adam", splash=False, tab="cases")
+
+    async def close(alert: str, **typed: str) -> None:
+        await pick(app, p, "cases", cases[alert])
+        await p.press("e")
+        await settle(app, p)
+        assert isinstance(app.screen, Ask)
+        assert "Still on: Front door open {10 min}\nIf it still is 1 h from now, a case opens again." in app.screen.about
+        at = {f.name: i for i, f in enumerate(app.screen.fields)}
+        for name, value in typed.items():
+            app.screen.query_one(f"#field-{at[name]}", Input).value = value
+        await p.press("enter")
+        await settle(app, p)
+
+    async with app.run_test(size=(120, 60)) as p:
+        await settle(app, p)
+        await close("a-1", close="Painting it", set_aside_for="4h")
+        aside = svc.case_detail(cases["a-1"])["aside"]
+        assert svc.case(cases["a-1"]).state == "open" and aside["reason"] == "Painting it"
+        await close("a-2", close="done", or_stays_closed_because="We moved out")
+        assert svc.case_detail(cases["a-2"])["stay_closed"] == {"by": "adam", "reason": "We moved out"}
+        await close("a-3", close="done")
+        assert svc.case_detail(cases["a-3"])["opens_again"]
+        await pick(app, p, "cases", cases["a-3"])
+        assert "a case opens again at" in shown(app, "#cases-detail")

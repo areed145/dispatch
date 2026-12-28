@@ -26,6 +26,7 @@ Every rule lives in configuration; nothing about Sigint, Lattice or Home Assista
         window: 4h                            # when that case opened at most this long before the alert
         settle: 15m                           # a knock-on waits until this long after the root's case closed (default: not)
         apart: [gas-high]                     # alarms, by that name, that always open a case of their own
+        again: 1h                             # one still on this long after its case was closed opens a case again (null: never)
         same_as: data.same_as                 # an alert that is another one again, seen another way, joins that one's case
         areas:                                # who hears by where it is, asked of Lattice (needs ``lattice.url``)
           hierarchy: routes                   # which of its hierarchies says so (may be left out when there is one)
@@ -175,6 +176,7 @@ class RuleConfig(BaseModel):
     window: str = "4h"
     settle: str | None = None
     apart: list[str] = Field(default_factory=list)
+    again: str | None = "1h"
     same_as: str = "data.same_as"
     loss: str = "data.loss"
     areas: AreaRule | None = None
@@ -236,6 +238,8 @@ class RuleTrigger:
         parse_duration(cfg.window)
         if cfg.settle:
             parse_duration(cfg.settle)
+        if cfg.again is not None and parse_duration(cfg.again) <= timedelta(0):
+            raise ValueError(f"trigger {cfg.name!r}: `again` must be longer than zero, or null for never")
         self.cfg = cfg
         self.name = cfg.name
 
@@ -439,6 +443,7 @@ class RuleTrigger:
                 alarm=lookup(env, self.cfg.record),
                 into=into,
                 loss=self.loss(env),
+                event=env,
             )
         elif self.cfg.close and matches(self.cfg.close, subject):
             key = self.key(env, self._open_kind())
@@ -448,13 +453,15 @@ class RuleTrigger:
                 untaken = True  # its open came, and is on the shelf: this close is not waiting for one
             if svc.settling.cleared(self.name, member):
                 untaken = True  # it cleared while it waited to see whether it would
+            opening = svc.still_on.cleared(self.name, member)
             await svc.clear(
                 key,
                 member,
                 self.cfg.message,
                 data,
                 actor=f"trigger:{self.name}",
-                hold=None if untaken else parse_duration(self.cfg.hold),
+                hold=parse_duration(self.cfg.hold) if opening or not untaken else None,
+                opening=opening,
             )
 
 

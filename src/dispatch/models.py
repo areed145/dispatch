@@ -168,6 +168,20 @@ class Aside(BaseModel):
     case_id: str | None = None  # the case it was set aside from: none when a person shelved the alarm itself
 
 
+class StillOnAlarm(BaseModel):
+    id: str
+    title: str
+    alarm: str | None = None  # its name, to shelve it by
+
+
+class StillOn(BaseModel):
+    """The alarms that closing a case now would leave on, and what comes of them."""
+
+    alarms: list[StillOnAlarm]
+    again_after_s: float | None = None  # how long after the close they open a case again; None when they don't
+    may_stay_closed: bool = True  # False when one of them is never left alone at this site
+
+
 class Copied(BaseModel):
     """On a case that another site's Dispatch works, and on its tasks: whose it is, and how old this copy may be."""
 
@@ -193,6 +207,7 @@ class Task(BaseModel):
     offer: Offer | None = None  # who it is offered to, while they haven't answered
     decision: StepDecision | None = None  # set while the task can't be done without a decision
     aside: Aside | None = None  # set while nobody is paged about its case
+    still_on: StillOn | None = None  # set while finishing it would close the case with alarms still on
     command: TaskCommand | None = None
     copied: Copied | None = None
     created: datetime

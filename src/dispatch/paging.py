@@ -965,6 +965,8 @@ class Paging:
         n = self.db.one("SELECT COUNT(*) AS n FROM dispatch_alerts WHERE case_id = ? AND joined = 'grouped'", (case.id,))
         knock_ons = int(n["n"]) if n else 0
         more = f", with {knock_ons} knock-on alarm{'s' if knock_ons > 1 else ''}" if knock_ons else ""
+        if case.data.get("_again_of"):
+            more = ", still on after its case was closed" + more
         site = _site(source, case)
         since = self._clock(parse_time(source.get("time")) or case.opened)
         return {

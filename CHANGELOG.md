@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- An alarm that is still on when a person closes its case is heard again (#153). After `again` on its trigger, an hour unless the site says
+  otherwise, it opens a case and pages, and the two cases name each other (`again_of`, `again_as`). `still_on` on a case, and on the task whose end closes
+  it, says so beforehand, and the console offers to set the case aside instead. `stay_closed` with a reason closes it for good.
 - One project at a time (areed145/relay#552). Where one Dispatch has several, `N` in the console picks one, or all of them, from a line at the top of each
   tab. It opens on the node's own, and says when another that is real has an open case. `GET /api/projects` and the MCP tool `list_projects`
   list them, and cases, work, queues, handovers, on-call roles and processes take `project=`.

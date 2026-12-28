@@ -70,6 +70,7 @@ from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warn
 from .shelf import Shelf
 from .sites import ADDED_COLUMNS as COPY_COLUMNS
 from .sites import Hub, Sites
+from .still_on import StillOnAlarms
 from .triggers import AreaRule, Group, RuleTrigger, Trigger, covering, fits, lookup, site_about
 
 log = logging.getLogger("dispatch.service")
@@ -142,6 +143,7 @@ CREATE TABLE IF NOT EXISTS dispatch_alerts (
   alarm    TEXT,
   site     TEXT,
   loss     TEXT,
+  event    TEXT,
   PRIMARY KEY (case_id, member)
 );
 CREATE INDEX IF NOT EXISTS dispatch_alerts_key ON dispatch_alerts (key);
@@ -179,6 +181,11 @@ UNCONFIRMED = "_unconfirmed"
 # Who had the case as it closed. Its open steps are cancelled then, and a command can turn out unconfirmed later.
 HAD = "_had"
 
+# The case an alarm of this one was closed as while it was still on (:mod:`dispatch.still_on`).
+AGAIN_OF = "_again_of"
+# Why a person closed the case for good though an alarm was still on: {by, reason}.
+STAYS = "_stay_closed"
+
 # Columns added after the first release, for stores made before them.
 ADDED_COLUMNS = [
     ("dispatch_cases", "triage", "TEXT"),
@@ -191,6 +198,7 @@ ADDED_COLUMNS = [
     ("dispatch_alerts", "alarm", "TEXT"),
     ("dispatch_alerts", "site", "TEXT"),
     ("dispatch_alerts", "loss", "TEXT"),
+    ("dispatch_alerts", "event", "TEXT"),
     ("dispatch_tasks", "command", "TEXT"),
     ("dispatch_tasks", "asking", "INTEGER NOT NULL DEFAULT 0"),
     ("dispatch_consumers", "lender", "TEXT"),
@@ -329,6 +337,7 @@ class DispatchService:
         self.handovers = Handovers(self, cfg.handover)
         self.shelf = Shelf(self)
         self.settling = Settling(self)
+        self.still_on = StillOnAlarms(self)
         self.retired = RetiredThings(self)
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
@@ -1332,6 +1341,11 @@ class DispatchService:
                     self.page()
             except Exception:
                 log.exception("opening cases for knock-ons that waited failed")
+            try:
+                if self._reading.is_set() and await self.still_on.give_back():
+                    self.page()
+            except Exception:
+                log.exception("opening cases again for alarms that are still on failed")
             if self.hub:
                 if self.hub.waiting and self._reading.is_set():
                     await self.hub.answer()
@@ -1435,7 +1449,16 @@ class DispatchService:
                 if t.case_id not in quiet:
                     quiet[t.case_id] = self.shelf.aside(case)
                 t.aside = quiet[t.case_id]
+                t.still_on = self.still_on.left(case) if self._ends(case, t) else None
         return tasks
+
+    def _ends(self, case: Case, task: Task) -> bool:
+        """Whether finishing a task closes its case. A plug-in's process isn't asked: only it knows what asking does."""
+        try:
+            process = self.process_of(case)
+        except LookupError:
+            return False
+        return type(process) is StepsProcess and process.advance(case, task, {}).close is not None
 
     def case_detail(self, case_id: str) -> dict[str, Any]:
         if copy := self.sites.detail(case_id):
@@ -1466,9 +1489,28 @@ class DispatchService:
             "impact": c.data.get(IMPACT) or [],
             "impact_truncated": bool(c.data.get(IMPACT_TRUNCATED)),
             "area": c.data.get(AREA),
+            # what closing it now would leave on; once it is closed, when that opens a case again, and which one did
+            "still_on": left.model_dump(mode="json") if c.state is CaseState.OPEN and (left := self.still_on.left(c)) else None,
+            "opens_again": iso(self.still_on.opens_again(c.id)),
+            "stay_closed": c.data.get(STAYS),
+            "again_of": c.data.get(AGAIN_OF),
+            "again_as": self._again_as(c),
             "pages": self.paging.of(c) if self.paging else [],
             "history": self.outbox.history(c.id),
         }
+
+    def _again_as(self, case: Case) -> str | None:
+        """The latest case that opened for an alarm which was still on when this one was closed."""
+        if case.state is CaseState.OPEN:
+            return None
+        rows = self.db.query(
+            "SELECT id, data FROM dispatch_cases WHERE data LIKE ? ORDER BY opened DESC", (f'%"{AGAIN_OF}": "{case.id}"%',)
+        )
+        return next((str(r["id"]) for r in rows if loads(r["data"]).get(AGAIN_OF) == case.id), None)
+
+    def touch(self, case_id: str) -> None:
+        """Note a case as changed, so that a hub hears of it."""
+        self.db.execute("UPDATE dispatch_cases SET state = state WHERE id = ?", (case_id,))
 
     def _add_up(self, cases: list[Case]) -> None:
         """Say on each case whether it is an exercise's, and what it is losing now: the sum over the things its open alerts are
@@ -1781,6 +1823,7 @@ class DispatchService:
         alarm: str | None = None,
         into: str | None = None,
         loss: Loss | None = None,
+        event: Envelope | None = None,
     ) -> Case:
         """Start a case. With a ``key`` that matches an open case, that case is returned and counted again instead.
 
@@ -1795,7 +1838,8 @@ class DispatchService:
         ``to`` is the role whose queue the first step goes to, whoever the process names (:mod:`dispatch.recipients`),
         and ``area`` the place that role has, or why no area says who hears. ``alarm`` is the name of the alarm it is
         about, which a person can shelve it by (:mod:`dispatch.shelf`), and ``into`` a case it joins if that is open.
-        ``loss`` is what is lost while the alert is open (:meth:`_add_up`)."""
+        ``loss`` is what is lost while the alert is open (:meth:`_add_up`). ``event`` is what the source said, kept for when
+        the case is closed with the alarm still on (:mod:`dispatch.still_on`)."""
         proc = self.processes.get(process)
         if source is None:  # a person asks for it, and it is the node's own
             self.keep_apart(actor, None, "a case started by hand")
@@ -1825,7 +1869,7 @@ class DispatchService:
                     **({"alarm": alarm} if alarm else {}),
                     **({"loss": loss.model_dump()} if loss else {}),
                 }
-                self._group(root, key, member, priority, start, actor)
+                self._group(root, key, member, priority, start, actor, event)
         if root:
             self.page()  # after what was held for it, as below: one more urgent than the case rings now
             return self.case(root.id)
@@ -1842,7 +1886,7 @@ class DispatchService:
                     existing.data[ALERTS] = alerts
                     self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(existing.data), existing.id))
                     self._add_alert(existing.id, member, key, title, entities or [], "repeated", alarm=alarm, source=source,
-                                    loss=loss)
+                                    loss=loss, event=event)
                     known = not on and self.shelf.seen_again(existing, member, alarm, group.same if group else None)
                     if new and not known:
                         start = {"title": title, "to": to, "queue": queue, "source": source, "alarm": alarm}
@@ -1860,6 +1904,7 @@ class DispatchService:
                     self._take_held(existing, key, member)
                 return self.case(existing.id)
             t = now()
+            before = self._case_of(key, member) if key and member is not None else None
             case = Case(
                 id=f"case_{new_id()}",
                 process=proc.name,
@@ -1877,6 +1922,8 @@ class DispatchService:
                 case.data["_source"] = source
             if member is not None:
                 case.data[ALERTS] = {member: "open"}
+            if before and before.state is not CaseState.OPEN:
+                case.data[AGAIN_OF] = before.id
             if group is not None:
                 case.data[GROUP] = {
                     "trigger": group.trigger,
@@ -1930,9 +1977,11 @@ class DispatchService:
                 opened["impact"] = impact.entities
                 if impact.truncated:
                     opened["impact_truncated"] = True
+            if AGAIN_OF in case.data:
+                opened["again_of"] = case.data[AGAIN_OF]
             if member is not None:
                 self._add_alert(case.id, member, key, title, case.entities, "opened", alarm=alarm, source=source,
-                                loss=loss)
+                                loss=loss, event=event)
             self.outbox.record("case.opened", case.id, opened, entities=case.entities, correlation=case.correlation, actor=actor)
             self._apply(case, proc.start(case), actor)
             if key and member is not None:
@@ -1952,10 +2001,12 @@ class DispatchService:
         alarm: str | None = None,
         source: dict[str, Any] | None = None,
         loss: Loss | None = None,
+        event: Envelope | None = None,
     ) -> None:
         self.db.execute(
-            "INSERT INTO dispatch_alerts (case_id, member, key, title, entities, joined, at, start, alarm, site, loss) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (case_id, member) DO UPDATE SET loss = excluded.loss",
+            "INSERT INTO dispatch_alerts (case_id, member, key, title, entities, joined, at, start, alarm, site, loss, event) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (case_id, member) DO UPDATE SET loss = excluded.loss, event = excluded.event",
             (
                 case_id,
                 member,
@@ -1968,6 +2019,7 @@ class DispatchService:
                 alarm if isinstance(alarm, str) else None,
                 (source or {}).get("site"),
                 dumps(loss.model_dump()) if loss else None,
+                event.model_dump_json() if event else None,
             ),
         )
 
@@ -2057,7 +2109,9 @@ class DispatchService:
         found = [c for r in rows if (c := self.case(r["case_id"])).state is CaseState.OPEN]
         return next((c for c in found if (c.data.get(ALERTS) or {}).get(member) == "open"), found[0] if found else None)
 
-    def _group(self, case: Case, key: str, member: str, priority: Priority, start: dict[str, Any], actor: str) -> None:
+    def _group(
+        self, case: Case, key: str, member: str, priority: Priority, start: dict[str, Any], actor: str, event: Envelope | None
+    ) -> None:
         """Count a knock-on alert, or one that is the same alarm as another, against the case it joins: one of its alerts,
         with no triage, task or page of its own.
         A more urgent one raises the case and its open tasks, and rings (:meth:`Paging.raised`). The same alarm again only
@@ -2075,7 +2129,7 @@ class DispatchService:
         alarm, source = start.get("alarm"), start.get("source")
         joined = "same" if same else "grouped"
         loss = Loss.model_validate(start["loss"]) if start.get("loss") else None
-        self._add_alert(case.id, member, key, start["title"], start["entities"], joined, start, alarm, source, loss)
+        self._add_alert(case.id, member, key, start["title"], start["entities"], joined, start, alarm, source, loss, event)
         self.db.execute(
             "UPDATE dispatch_cases SET data = ?, occurrences = occurrences + 1 WHERE id = ?", (dumps(case.data), case.id)
         )
@@ -2149,11 +2203,11 @@ class DispatchService:
             actor=actor,
         )
 
-    def _apply(self, case: Case, out: NextSteps, actor: str) -> None:
+    def _apply(self, case: Case, out: NextSteps, actor: str, stay: str | None = None) -> None:
         for step in out.steps:
             self._open_task(case, step, actor)
         if out.close is not None:
-            self._close(case, out.close, CaseState.CLOSED, actor)
+            self._close(case, out.close, CaseState.CLOSED, actor, stay)
         self.refresh_due(case.id)
 
     def _people_had_one(self, case: Case) -> bool:
@@ -2377,8 +2431,19 @@ class DispatchService:
         has_it = next((r["assignee"] for r in rows if r["state"] == "claimed"), None)
         return str(has_it or case.data.get("assignee") or rows[0]["assignee"])
 
-    def _close(self, case: Case, outcome: str, state: CaseState, actor: str) -> None:
+    def _close(
+        self, case: Case, outcome: str, state: CaseState, actor: str, stay: str | None = None, *, judged: bool = False
+    ) -> None:
+        """End a case. An alarm that is still on opens one again after a while, unless a person said why it is to ``stay``
+        closed, or ``judged`` the alarm itself."""
         t = now()
+        left = bool(self.still_on.left(case))
+        again = self.still_on.closed(case, t) if left and not stay and not judged else None
+        if left and stay:
+            kept = self.case(case.id)
+            kept.data[STAYS] = {"by": actor, "reason": stay}
+            self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(kept.data), case.id))
+            self.shelf.declined(self._false(case))  # nor does one come back that was shelved, and is the same alarm
         had = self._on_it(case) if state is CaseState.CLOSED else None  # before its open steps are cancelled
         owed = had if had and self.lacks_decision(case) else None
         rows = self.db.query(
@@ -2398,7 +2463,13 @@ class DispatchService:
         self.outbox.record(
             "case.closed" if state is CaseState.CLOSED else "case.cancelled",
             case.id,
-            {"case_id": case.id, "outcome": outcome, **({"alerts": case.data[ALERTS]} if case.data.get(ALERTS) else {})},
+            {
+                "case_id": case.id,
+                "outcome": outcome,
+                **({"alerts": case.data[ALERTS]} if case.data.get(ALERTS) else {}),
+                **({"opens_again": iso(again)} if again else {}),
+                **({"stay_closed": stay} if left and stay else {}),
+            },
             entities=case.entities,
             correlation=case.correlation,
             actor=actor,
@@ -2691,11 +2762,17 @@ class DispatchService:
         return self.task(task_id)
 
     async def complete(
-        self, task_id: str, by: str, result: dict[str, Any] | None = None, decision: DecisionMade | None = None
+        self,
+        task_id: str,
+        by: str,
+        result: dict[str, Any] | None = None,
+        decision: DecisionMade | None = None,
+        stay_closed: str | None = None,
     ) -> dict[str, Any]:
         """Finish a task with its form's result, and the ``decision`` when its step asks for one. The process says what opens
         next, or closes the case. A person can finish a step that someone else has, and the event says whose it was. An agent
-        or a service can't finish a person's."""
+        or a service can't finish a person's. ``stay_closed`` is why the case this closes is to stay so, though an alarm of it
+        is still on."""
         result = result or {}
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
@@ -2714,11 +2791,11 @@ class DispatchService:
             elif (asked := self._undecided(case, task)) is not None:
                 choose = f": {', '.join(asked.options)}, or something else and why" if asked.options else ", and why"
                 raise WorkError(f"say what was decided on {task.title!r}{choose}")
-            self.finish(task, case, by, result)
+            self.finish(task, case, by, result, stay_closed)
         self.page()
         return self.case_detail(case.id)
 
-    def finish(self, task: Task, case: Case, by: str, result: dict[str, Any]) -> None:
+    def finish(self, task: Task, case: Case, by: str, result: dict[str, Any], stay_closed: str | None = None) -> None:
         """Put a task's result on it, and its case where the process says, in the caller's transaction."""
         result = self.commands.came_of(task) | result
         if not self.db.execute(
@@ -2732,7 +2809,9 @@ class DispatchService:
         out = self.process_of(case).advance(case, task, result)
         if out.close is not None:
             self._ready_to_close(case)
-        self._apply(case, out, by)
+        elif stay_closed is not None:
+            raise WorkError(f"{task.title!r} doesn't close the case, so it can't say that it stays closed")
+        self._apply(case, out, by, self.still_on.may_stay(case, by, stay_closed) if stay_closed is not None else None)
 
     async def message(self, case_id: str, name: str, data: dict[str, Any] | None = None, actor: str = "api") -> dict[str, Any]:
         """Send a message into a running case, such as "cleared" when the alert that started it clears. One that ends a case
@@ -2763,19 +2842,30 @@ class DispatchService:
         self._message(case, name, data, actor, deliver=False)
 
     async def clear(
-        self, key: str, member: str, name: str, data: dict[str, Any], *, actor: str, hold: timedelta | None
+        self,
+        key: str,
+        member: str,
+        name: str,
+        data: dict[str, Any],
+        *,
+        actor: str,
+        hold: timedelta | None,
+        opening: bool = False,
     ) -> Case | None:
         """One of a case's alerts cleared. The case is the open one on ``key``, or the one a case on ``key`` was merged
         into; it gets ``name`` (its process's close message) only when this was its last open alert (relay#99). With
         no such case yet, the close is held for ``hold`` and applied when the case opens (relay#108); without ``hold``, none is
-        coming. A close of an alert whose case a person already ended belongs there, and isn't kept for the next one (#78)."""
+        coming. A close of an alert whose case a person already ended belongs there, and isn't kept for the next one (#78),
+        unless that one is ``opening`` just now for the same alert (:mod:`dispatch.still_on`)."""
         with self.db.transaction():
             case = self.open_case_by_key(key) or self._grouped_case(key, member) or self._merged_root(key)
             case = case or self._case_of(key, member)
             if case and case.state is not CaseState.OPEN:  # nothing to clear, but it isn't the next one's close
                 alerts = {**case.data[ALERTS], member: "cleared"}
                 self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data | {ALERTS: alerts}), case.id))
-                return None
+                if not opening:
+                    return None
+                case = None
             if case is None:
                 if hold is None:
                     return None
@@ -2875,12 +2965,17 @@ class DispatchService:
         close: str | None = None,
         cancel: str | None = None,
         decision: DecisionMade | None = None,
+        stay_closed: str | None = None,
     ) -> dict[str, Any]:
+        """Change a case's priority, or end it. ``stay_closed`` is why it is to stay so, though an alarm of it is still on."""
         with self.db.transaction():
             case = self.case(case_id)
             if case.state is not CaseState.OPEN:
                 raise WorkError(f"case {case_id} is {case.state.value}")
             self.theirs_too(actor, case)
+            if stay_closed is not None and close is None and cancel is None:
+                raise WorkError("a case stays closed only when this closes it")
+            stay = self.still_on.may_stay(case, actor, stay_closed) if stay_closed is not None else None
             if priority is not None:
                 self._set_priority(case, priority, actor)
             if decision is not None:
@@ -2888,9 +2983,9 @@ class DispatchService:
             if close is not None or cancel is not None:
                 self._ready_to_close(case)
             if close is not None:
-                self._close(case, close, CaseState.CLOSED, actor)
+                self._close(case, close, CaseState.CLOSED, actor, stay)
             elif cancel is not None:
-                self._close(case, cancel, CaseState.CANCELLED, actor)
+                self._close(case, cancel, CaseState.CANCELLED, actor, stay)
         return self.case_detail(case_id)
 
     # -- triage ----------------------------------------------------------------------------------------------
@@ -2989,7 +3084,7 @@ class DispatchService:
             self.db.execute("UPDATE dispatch_cases SET triage = ? WHERE id = ?", (Triage.DECLINED.value, case.id))
             self._triaged(case, Triage.DECLINED, by, reason=reason)
             self._decide(case, None, by, self._triage_decision("Not a real problem", reason or "Declined in triage"))
-            self._close(case, "declined", CaseState.CANCELLED, by)
+            self._close(case, "declined", CaseState.CANCELLED, by, judged=True)
             self.shelf.declined(self._false(case))
             # the root was a false alarm, so these were not its consequences: they still need someone
             for r in self._left_after(case):
@@ -3007,6 +3102,7 @@ class DispatchService:
                     member=r["member"],
                     respond_within=timedelta(seconds=within) if within is not None else None,
                     actor=by,
+                    event=Envelope.model_validate_json(r["event"]) if r["event"] else None,
                 )
         return self.case_detail(case_id)
 
