@@ -568,6 +568,8 @@ class Shelf:
             self.svc.theirs_too(by, case)
             if case.state is not CaseState.OPEN:
                 raise WorkError(f"case {case_id} is {case.state.value}")
+            if self.svc.visits.asked_again(case.id):
+                raise WorkError("somebody is still out there and hasn't been heard from, which can't be put off")
             if case.triage is Triage.PENDING:
                 raise WorkError("accept the case first: deferring its repair says that the fault is real")
             before = self._quiet_now()

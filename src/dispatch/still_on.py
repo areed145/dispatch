@@ -79,6 +79,8 @@ class StillOnAlarms:
             return None
         heard = [r for r in rows if self._heard(case, r)]  # one from before the event was kept may not be
         waits = [parse_duration(t.cfg.again) for r in heard if (t := self._trigger(r)) and t.cfg.again]
+        if missing := self.svc.visits.asked_again(case.id):
+            waits.append(missing)
         return StillOn(
             alarms=[StillOnAlarm(id=r["member"], title=r["title"], alarm=self.svc.shelf.name_of(r, case)) for r in rows],
             again_after_s=min(waits).total_seconds() if waits else None,
@@ -86,6 +88,8 @@ class StillOnAlarms:
         )
 
     def _never(self, case: Case, rows: list[dict[str, Any]]) -> list[str]:
+        if self.svc.visits.asked_again(case.id):  # somebody is still out there
+            return [r["title"] for r in rows]
         return [r["title"] for r in rows if self.svc.shelf.name_of(r, case) in self.svc.cfg.shelving.never]
 
     def may_stay(self, case: Case, by: str, why: str) -> str:

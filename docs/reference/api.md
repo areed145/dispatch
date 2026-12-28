@@ -57,6 +57,12 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `POST /tasks/{id}/claim` | `{"person": ...}` |
 | `POST /tasks/{id}/release` | `{"person": ...}` |
 | `POST /tasks/{id}/handoff` | `{"by": ..., "person" \| "queue" \| "agent": ..., "note": ...}`. A queue or an agent has it at once, and a queue that no role, process, trigger or escalation here names is refused (`404`), unless people [sign in](../how-to/sign-in.md); a person is offered it (the task's `offer`) and accepts by claiming it. See [Handover](../explanation/handover.md) |
+| `GET /visits?site=&project=&ended=` | [Who has said that they are out at a place](../explanation/visits.md), the check-in that is due first before the others: `person`, `site`, `place`, `place_name`, `note`, `since`, `until`, when they were last `heard` and `heard_by` whom, when they are `due`, whether that is `late` or was `missed`, whether they `can_be_reminded`, and the `case_id` once one opened. `ended` adds past ones |
+| `GET /visits/sites?project=` | The sites that keep visits, each with `every` and `grace` |
+| `GET /cases/{id}/visits` | Who has said that they are where a case is: `visits`, each `because` they are `there` or at something `affected`, and what they are both `near`; whether the site keeps visits (`kept`); and why somebody may be missing (`unsure`) |
+| `POST /visits` | `{"by": ..., "person": ..., "place": ..., "until": ..., "every": ..., "note": ..., "site": ...}`: somebody is out there. It ends their visit elsewhere. 404 for a place Lattice doesn't know; 409 where a site keeps no visits, for check-ins further apart than it allows, for a second person of a name nobody can tell apart, and when an agent asks |
+| `POST /visits/{id}/check-in` | `{"by": ..., "until": ...}`: they were heard from. It clears the case about a check-in they missed |
+| `POST /visits/{id}/end` | `{"by": ...}`: they are out of there |
 | `GET /handovers?for=&state=&limit=` | Handovers, newest first. `for` keeps those someone offered, was offered or accepted. `state` is `offered`, `accepted`, `declined`, `withdrawn` or `lapsed` |
 | `GET /handovers/draft?for=` | What someone would hand over now: `cases`, `tasks`, `commands`, a first `note`, who is `next`, what is `queued` for their roles, and what is [set `aside`](../explanation/shelving.md). Nothing is stored |
 | `POST /handovers` | `{"by": ..., "person" \| "role": ..., "note": {"summary", "watch", "unusual"}, "scope": {"cases", "tasks", "commands"}}`: offer it. Everything they have, without a `scope` |

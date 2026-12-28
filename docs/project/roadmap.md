@@ -14,6 +14,7 @@ Dispatch's work is tracked in Relay's milestones for [phase 3](https://github.co
 | An alarm still on after its case was closed is heard again | Built, tested; not installed at the lake |
 | Decisions kept on a case | Built, tested; not installed at the lake |
 | Retrospectives on big cases | Built, tested; not installed at the lake |
+| Visits: who is out at a place, and a case for a missed check-in | Built, tested; on at the synthetic sites only |
 | `steps` process type, `task` and `queue_item` built in | Built, tested |
 | `rule` triggers with dedupe keys, open and close patterns | Built, tested, including over a real NATS |
 | SLAs and escalation sweep | Built, tested |

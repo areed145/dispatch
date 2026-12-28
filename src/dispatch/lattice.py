@@ -192,6 +192,33 @@ class Lattice:
                 return Found(place=ids[x["id"]], id=x["id"], name=x.get("name"))
         return Found(why=f"Lattice says: {unplaced}" if unplaced else "it is in no area")
 
+    async def above(
+        self, things: list[str], hierarchy: str | None = None, *, namespace: str | None = None
+    ) -> tuple[dict[str, list[list[dict[str, Any]]]], str | None]:
+        """What each thing is at: its paths from itself up to the top of a hierarchy, none for one Lattice doesn't know. And why
+        some couldn't be asked about, if they couldn't. A person waits for this answer, so it is always asked again."""
+        out: dict[str, list[list[dict[str, Any]]]] = {}
+        if not self.link.url:
+            return out, "this node isn't told where Lattice is"
+
+        async def one(thing: str) -> None:
+            r = await self._client().get(
+                f"{self._in(namespace)}/hierarchies/{quote(hierarchy or '-', safe='')}/path", params={"ref": thing}
+            )
+            if r.status_code == 404:
+                out[thing] = []
+                return
+            r.raise_for_status()
+            out[thing] = [[{"id": x["id"], "name": x.get("name")} for x in reversed(p)] for p in r.json()["paths"]]
+
+        try:
+            async with asyncio.timeout(self.link.timeout):
+                await asyncio.gather(*(one(t) for t in things))
+        except Exception as err:
+            log.warning("Lattice didn't say where %s is: %s", ", ".join(things), _plain(err))
+            return out, "Lattice didn't say where everything is"
+        return out, None
+
     async def misplaced(
         self, places: list[str], hierarchy: str | None = None, *, namespace: str | None = None
     ) -> tuple[list[str], str | None]:

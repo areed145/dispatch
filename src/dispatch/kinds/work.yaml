@@ -162,6 +162,19 @@ kinds:
     description: A person said which cases are big enough to look back on, or went back to what the config file says
     versions:
       1: {type: object, required: [by, unconfirmed], properties: {by: {type: string}, priority: {type: string}, lasted: {type: string}, alerts: {type: integer}, unconfirmed: {type: boolean}}}
+  - kind: work.visit.started
+    description: Somebody said that a person is out at a place, until when, and when they check in next
+    versions:
+      1: &visit {type: object, required: [visit_id, person, site, place, place_name, since, until, heard, due, by], properties: {site: {type: string, description: "The site they are at, which isn't always the one whose Dispatch says so"}, visit_id: {type: string}, person: {type: string}, place: {type: string, description: "The place's id in Lattice"}, place_name: {type: string}, since: {type: string}, until: {type: string, description: "When they said they would be out"}, heard: {type: string, description: "When they were last heard from"}, due: {type: string, description: "When they check in next"}, by: {type: string}, case_id: {type: string, description: "The case about the check-in they missed"}, why: {enum: [out, moved]}}}
+  - kind: work.visit.checked_in
+    description: A person who is out at a place was heard from
+    versions: {1: *visit}
+  - kind: work.visit.missed
+    description: Nobody heard from a person who is out at a place when they were to check in, and a case opened about it
+    versions: {1: *visit}
+  - kind: work.visit.ended
+    description: A person is out of a place, or moved to another
+    versions: {1: *visit}
   - kind: work.copy.read
     description: A request, never stored. A hub asks a site's Dispatch for the cases that changed since the version it has, and says who it put on call
     versions:
