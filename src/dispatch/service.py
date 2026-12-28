@@ -564,11 +564,10 @@ class DispatchService:
 
     def keep_apart(self, by: str, site: str | None, what: str) -> None:
         """Refuse somebody who is made up for an exercise anything about a site that is real (areed145/relay#493). Whoever
-        takes part in the exercise is real, and so is whoever nothing here names."""
+        nothing here names is real, as when their roles come from their sign-in."""
         if self.exercise(site) is not None or ActorKind.of(by) is not ActorKind.PERSON:
             return
-        made_up = self.exercise_of(by)
-        if made_up is not None and by not in (self.exercise(made_up) or set()):
+        if (made_up := self.exercise_of(by)) is not None:
             raise WorkError(f"{by} is made up for the exercise at {made_up}, and {what} is real")
 
     def theirs_too(self, by: str, *cases: Case) -> None:

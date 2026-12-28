@@ -71,11 +71,19 @@ async def test_whoever_is_real_may_work_an_exercise(does: str) -> None:
     await TO_A_CASE[does](svc, field, "adam")
 
 
-async def test_whoever_takes_part_is_real_even_when_only_the_exercise_names_them() -> None:
-    svc, house, _ = await both(taking_part=["nora"])
-    await svc.claim(step(svc, house).id, "nora")
+async def test_whoever_nothing_here_names_is_real() -> None:
+    """As somebody whose roles come only from their sign-in."""
     svc, house, _ = await both()
-    await svc.claim(step(svc, house).id, "kate")  # nothing here names her, as when her roles come from her sign-in
+    await svc.claim(step(svc, house).id, "kate")
+
+
+async def test_to_hear_an_exercise_aloud_makes_nobody_real() -> None:
+    """A made-up crew takes part too, so that its simulated phones ring."""
+    svc, house, field = await both(taking_part=["nora", "adam"])
+    with pytest.raises(WorkError, match=MADE_UP):
+        await svc.claim(step(svc, house).id, "nora")
+    await svc.claim(step(svc, field).id, "adam")
+    await svc.claim(step(svc, house).id, "adam")
 
 
 async def test_a_person_of_a_real_site_is_no_made_up_one() -> None:
