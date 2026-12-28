@@ -114,6 +114,7 @@ nav:
           - 3. A step asks Helm once, and follows the answer by looking: explanation/decisions/0003-a-step-asks-helm-once.md
           - 4. What is set aside comes back: explanation/decisions/0004-what-is-set-aside-comes-back.md
           - 5. A retired thing closes no case: explanation/decisions/0005-a-retired-thing-closes-no-case.md
+          - 6. An alarm that is still on is heard again: explanation/decisions/0006-an-alarm-still-on-is-heard-again.md
   - Project:
       - project/index.md
       - Plan: project/plan.md

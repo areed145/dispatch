@@ -286,6 +286,7 @@ def case_view(c: Row) -> RenderableType:
     if copied := c.get("copied"):
         out.append(copy_of(copied))
     out += [Text(gone(x), style=WARN) for x in c.get("retired") or []]
+    out += [Text(x, style=WARN) for x in closed_too_soon(c)]
     out += [Text(str(t["mark"]), style=WARN) for t in c.get("tasks") or [] if t.get("mark") and t.get("state") != "done"]
     for t in c.get("tasks") or []:
         if (asked := t.get("command")) and t.get("state") in ("ready", "claimed"):
@@ -349,6 +350,31 @@ def case_view(c: Row) -> RenderableType:
     if d:
         out += [Text(""), heading("Data"), as_json(d)]
     return Group(*out)
+
+
+def leaves_on(left: Row | None) -> list[str]:
+    """What closing a case now leaves on, and what comes of it, for the question whether to close it."""
+    if not left:
+        return []
+    names = [str(a.get("title") or a.get("id")) for a in left.get("alarms") or []]
+    more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+    after = left.get("again_after_s")
+    then = f"If it still is {span(float(after))} from now, a case opens again." if after else "Nobody hears of it again."
+    return [f"Still on: {', '.join(names[:3])}{more}", then]
+
+
+def closed_too_soon(c: Row) -> list[str]:
+    """How a case hangs together with one that was closed while its alarm was still on."""
+    out = []
+    if c.get("again_of"):
+        out.append(f"Its alarm was still on after {c['again_of']} was closed")
+    if c.get("again_as"):
+        out.append(f"Its alarm was still on, so {c['again_as']} opened")
+    elif c.get("opens_again"):
+        out.append(f"Closed with its alarm on: a case opens again at {clock(c['opens_again'])} if it still is")
+    if stays := c.get("stay_closed"):
+        out.append(f"{stays['by']} closed it for good with its alarm on: {stays['reason']}")
+    return out
 
 
 def copy_of(copied: Row) -> Text:

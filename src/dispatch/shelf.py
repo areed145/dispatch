@@ -235,7 +235,7 @@ class Shelf:
                 (r["id"],),
             )
             case = self.svc.case(r["case_id"])
-            own = [(self._alarm(x, case), x["title"]) for x in self._own_alerts(case)]
+            own = [(self.name_of(x, case), x["title"]) for x in self._own_alerts(case)]
             still = sorted({a or title for a, title in own if a is None or a in self.svc.cfg.shelving.never})
             out.append(
                 Deferral.model_validate(
@@ -278,7 +278,7 @@ class Shelf:
         and its title."""
         out: dict[tuple[str, str, str], str] = {}
         for r in self._own_alerts(case):
-            if (members is None or r["member"] in members) and (alarm := self._alarm(r, case)):
+            if (members is None or r["member"] in members) and (alarm := self.name_of(r, case)):
                 out.setdefault((alarm, next(iter(loads(r["entities"])), ""), self._judged_at(r, case)), r["title"])
         return [(*what, title) for what, title in out.items()]
 
@@ -288,7 +288,7 @@ class Shelf:
         return str(r["site"] or (case.data.get("_source") or {}).get("site") or case.site)
 
     @staticmethod
-    def _alarm(r: dict[str, Any], case: Case) -> str | None:
+    def name_of(r: dict[str, Any], case: Case) -> str | None:
         """The name of the alarm an alert is from. One kept before alerts had it goes by what started it."""
         if r["alarm"]:
             return str(r["alarm"])
@@ -366,7 +366,7 @@ class Shelf:
 
     def _names(self, s: dict[str, Any], r: dict[str, Any], case: Case) -> bool:
         """Whether what is shelved names the alarm that an alert in a case is from."""
-        return _covers(s, self._alarm(r, case), loads(r["entities"]), self._judged_at(r, case))
+        return _covers(s, self.name_of(r, case), loads(r["entities"]), self._judged_at(r, case))
 
     def _on_shelf(self, case: Case) -> list[dict[str, Any]]:
         """What a person shelved that counts for a case: not what a deferral did, and once the case's repair has come due, only
@@ -757,7 +757,7 @@ class Shelf:
         While the first is still ``on``, what a person set aside isn't all that is on: it goes without a name from now on, so
         nothing shelved covers it. When that one had cleared, it goes by the new name."""
         r = self.db.one("SELECT * FROM dispatch_alerts WHERE case_id = ? AND member = ?", (case.id, member))
-        if r is None or not isinstance(alarm, str) or alarm == self._alarm(r, case):
+        if r is None or not isinstance(alarm, str) or alarm == self.name_of(r, case):
             return False
         self.db.execute(
             "UPDATE dispatch_alerts SET alarm = ?, site = ? WHERE case_id = ? AND member = ?",

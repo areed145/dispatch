@@ -14,6 +14,7 @@ import contextlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Any, TypeVar
 
 from rich.console import RenderableType
@@ -46,6 +47,7 @@ from .console import (
     Unreachable,
 )
 from .projects import Picking
+from .settings import parse_duration
 
 THEME = Theme(
     name="areed145-dark",
@@ -135,6 +137,19 @@ def _decision(decision: Row | None, got: dict[str, str]) -> Row:
 def _follow_ups(got: dict[str, str]) -> Row:
     """What is left to do, apart by semicolons."""
     return got | {"follow_ups": [x.strip() for x in got.pop("left_to_do", "").split(";") if x.strip()]}
+
+
+ASIDE, STAYS = "set_aside_for", "or_stays_closed_because"  # names no step's form has
+SET_ASIDE = Action("", "shelve", "set aside", "", "/cases/{id}/shelve", "by")
+
+
+def _left_on(left: Row | None, *, aside: bool) -> list[Field]:
+    """What to ask of a person who closes a case with an alarm still on: whether to set it aside instead, or leave it closed."""
+    if not left:
+        return []
+    out = [Field(ASIDE, "to keep it open and quiet instead, such as 4h")] if aside else []
+    asks = left.get("may_stay_closed") and left.get("again_after_s")  # there is nothing to call off when none opens again
+    return out + ([Field(STAYS, "only if nobody is to hear of it again")] if asks else [])
 
 
 REASON = Field("reason", "what was it? the source learns from this")
@@ -785,6 +800,9 @@ class DispatchConsole(Picking[None]):
         if action.step:
             self._ask_step(action, tid, str(row["id"]))
             return
+        if name == "close":
+            self._ask_close(action, tid, str(row["id"]))
+            return
         if action.facts:
             self._ask_back(action, tid, str(row["id"]))
             return
@@ -792,19 +810,23 @@ class DispatchConsole(Picking[None]):
         asked = row.get("decision") if name == "complete" else None
         if asked:
             fields = _decision_fields(asked) + fields
+        left = row.get("still_on") if name == "complete" else None
+        fields += _left_on(left, aside=False)
         path = action.path.format(id=row.get("id"))
 
         def answered(got: dict[str, str] | None) -> None:
             if got is None:
                 return
-            made = {"decision": _decision(asked, got)} if asked else {}
+            made: Row = {"decision": _decision(asked, got)} if asked else {}
+            if why := got.pop(STAYS, None):
+                made["stay_closed"] = why
             self._send(action, path, {"result": _typed(row, got)} | made if name == "complete" else action.body(got))
 
         about = str(row.get("title") or "") or f"from {row.get('by')} to {row.get('person') or row.get('role')}"
         if row.get("case"):
             about = f"{row['case']}: {about}"
         options = [f"{i} {o}" for i, o in enumerate((asked or {}).get("options") or [], 1)]  # a line each: a phone is narrow
-        about = "\n".join([about, *options])
+        about = "\n".join([about, *C.leaves_on(left), *options])
         self.push_screen(Ask(action.question, about, action.says, fields), answered)
 
     @work(group="act")
@@ -838,6 +860,33 @@ class DispatchConsole(Picking[None]):
             self._send(action, action.path.format(id=step["id"]), action.body(got), step)
 
         self.push_screen(Ask(action.question, about, action.says, fields), answered)
+
+    @work(group="act")
+    async def _ask_close(self, action: Action, tid: str, case_id: str) -> None:
+        """Ask how a case ended. When an alarm of it is still on, say so first, and offer to set it aside instead."""
+        try:
+            case = await self.server.get(f"/cases/{case_id}")
+        except Unreachable as e:
+            return self.notify(str(e), severity="warning", markup=False)
+        if len(self.screen_stack) > 1 or self.tab != tid:  # they went on to something else meanwhile
+            return
+        left = case.get("still_on")
+
+        def answered(got: dict[str, str] | None) -> None:
+            if got is None:
+                return
+            if (time := got.pop(ASIDE, None)) is None:
+                stay = {"stay_closed": got.pop(STAYS)} if STAYS in got else {}
+                self._send(action, action.path.format(id=case_id), action.body(got) | stay)
+                return
+            try:
+                until = datetime.now(UTC) + parse_duration(time)
+            except ValueError as e:
+                return self.notify(str(e), severity="warning", markup=False)
+            self._send(SET_ASIDE, SET_ASIDE.path.format(id=case_id), {"until": until.isoformat(), "reason": got["close"]})
+
+        about = "\n".join([str(case.get("title")), *C.leaves_on(left)])
+        self.push_screen(Ask(action.question, about, action.says, [*action.fields, *_left_on(left, aside=True)]), answered)
 
     @work(group="act")
     async def _ask_back(self, action: Action, tid: str, case_id: str) -> None:

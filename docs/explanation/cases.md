@@ -16,6 +16,32 @@ says nothing about what set them off. A sensor that was taken down may be the re
 Relay doesn't carry Lattice's events doesn't have the note, and the hub's copy of its case does.
 [Why it doesn't close them](decisions/0005-a-retired-thing-closes-no-case.md).
 
+## Closing a case while its alarm is on
+
+A source says once that an alarm went off. If a person closes the case while it is still on, nothing more would come, however long it
+lasts or however much worse it gets. So Dispatch says what is still on before a case closes, and hears that alarm again later:
+
+- `still_on` on an open case, and on the task whose end closes it, lists the alarms that are on, and after how long they open a case again:
+  the trigger's [`again`](triggers.md), an hour by default.
+- An alarm that is still on by then opens a case as if it had just come in, by the trigger's rules as they are by then, and
+  pages. The page says that it was still on after its case was closed. The two cases name each other in `again_of` and `again_as`. A root and
+  its knock-ons open one case together.
+- One that clears before that opens nothing. One that is shelved by then waits on the shelf. One that is in an open case again stays there.
+- A trigger that is turned off, or whose site's setup is left out, keeps the alarm until it is back.
+- An alarm that goes to a [quiet recipient](triggers.md#who-hears-about-one-alarm) by then is said once, without a sound, and opens no case.
+- It counts however the case ended: closed, cancelled, by its last step, or by a command that Helm did. Closing the next case starts the
+  wait again.
+
+There are two ways to say more when closing:
+
+| | What happens |
+|---|---|
+| [Set it aside](shelving.md) for a time, instead of closing | The case stays open and quiet, and rings again if the alarm is still on at the end |
+| `stay_closed`, with a reason | Nobody hears of the alarm until it clears and goes off again. Only a person can say so, and not of an alarm under `shelving.never`: that one comes back until it clears at its source |
+
+A case that was declined stays closed too: a person said that the alarm is wrong. One that was merged isn't over, and its alarms are the other case's.
+[Why it works this way](decisions/0006-an-alarm-still-on-is-heard-again.md).
+
 ## Triage
 
 A case a trigger opens with `triage: true` starts in **triage** (the way incident.io treats what an alert opens):

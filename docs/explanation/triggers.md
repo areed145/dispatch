@@ -42,6 +42,7 @@ triggers:
     window: 4h                           # optional: if that case opened at most this long before the alert
     settle: 15m                          # optional: a knock-on waits until this long after the root's case closed
     apart: [gas-high]                    # optional: alarms that always open a case of their own
+    again: 1h                            # the default: an alarm still on this long after its case was closed opens one again
     same_as: data.same_as                # the default: where an alert names another one that is the same alarm
     loss: data.loss                      # the default: where an alert says what is lost while it stands
     areas:                               # optional: who hears by where it is (needs lattice.url)
@@ -118,6 +119,11 @@ entities when it opens a case, along the relations the ontology marks with `impa
 entity: `impact_truncated` says that there are more, and `priority` looks only at those listed, which are the nearest. `priority` raises a
 case that affects an entity of a given kind: a pump alarm matters because of the house's water. A Lattice that is slow
 or down never holds a case back; the case opens without an impact.
+
+**Closed too soon.** A person can close a case while its alarm is still on, and the source says nothing more until it clears. So
+`again` after the close (1h), an alarm that is still on opens a case again, and pages as a new one does.
+[More about that](cases.md#closing-a-case-while-its-alarm-is-on). It needs `close` on the trigger, since without one nobody hears that an alarm
+cleared. `again: null` turns it off.
 
 **What a case is losing.** An alarm record in Sigint can say what is lost while its alarm stands, in a unit the site chooses, and the
 alert carries it as `loss` (a `value` and a `unit`). A case adds up its open alerts: `loss` on the case is what is being lost now, so it

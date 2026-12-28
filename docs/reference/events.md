@@ -18,12 +18,12 @@ is stored once and causation can name it.
 
 | Kind | When |
 |---|---|
-| `work.case.opened` | A case started, with its `impact` when Lattice was asked, and `impact_truncated` when there is more than that |
+| `work.case.opened` | A case started, with its `impact` when Lattice was asked, and `impact_truncated` when there is more than that. `again_of` is the case that [its alarm was closed as](../explanation/cases.md#closing-a-case-while-its-alarm-is-on) while it was still on |
 | `work.case.repeated` | An alert was counted against an open case: it matched the case's key, was merged by a person, or was grouped under its root or with one that is the same alarm (`joined: grouped`, with the `alert` and its `title`) |
 | `work.case.updated` | Priority changed, or the case is someone else's since a handover (`assignee`, `handover_id`) |
 | `work.case.message` | A named message reached the case; for a trigger's case, `alerts` holds each alert's state. `retired` and `returned` say that something it is about is gone from Lattice, or back, with its `entity`, `name`, `by` and `reason` in `data` |
 | `work.case.triaged` | A person accepted, declined or merged a case in triage, with the `label` for its source (`true`, `false`, `consequential`) and the `source` it came from |
-| `work.case.closed`, `work.case.cancelled` | The case ended, with its outcome and, for a trigger's case, `alerts`: each alert's state (`open` or `cleared`) |
+| `work.case.closed`, `work.case.cancelled` | The case ended, with its outcome and, for a trigger's case, `alerts`: each alert's state (`open` or `cleared`). With an alarm still on, `opens_again` says when that opens a case again, or `stay_closed` why it doesn't |
 | `work.task.created` | A step opened as a task, with the case's title and priority (so a pager can say what it is) |
 | `work.task.claimed`, `.released`, `.handed_off` | Who has it changed. A hand-off from a handover has its `handover_id` and the note as `summary`. When someone else handed it off, `assignee` says who had it |
 | `work.task.completed` | Finished, with its result. For a step that asked Helm for a command, that is the `command_id` and what became of it (`command`), and Dispatch finished it. When someone else finished it, `assignee` says who had it |
