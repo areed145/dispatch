@@ -363,13 +363,16 @@ class Sites:
                     out.append(Task.model_validate(t | {"copied": b["copied"]}))
         return out
 
-    def queues(self) -> list[dict[str, Any]]:
-        waiting = [
-            (t["queue"], bool(t["escalated"]))
+    def unclaimed(self) -> list[Task]:
+        return [
+            Task.model_validate(t | {"copied": b["copied"]})
             for b in self._bodies(state="open")
             for t in b["tasks"]
             if t["state"] == "ready" and t["assignee"] is None
         ]
+
+    def queues(self) -> list[dict[str, Any]]:
+        waiting = [(t.queue, t.escalated) for t in self.unclaimed()]
         return [
             {"queue": q, "waiting": len(late := [e for x, e in waiting if x == q]), "escalated": sum(late)}
             for q in dict.fromkeys(q for q, _ in waiting)

@@ -586,6 +586,10 @@ class DispatchService:
                     return True
         return False
 
+    def file_roles(self) -> set[str]:
+        """The roles that the node's own config file names."""
+        return {*self.file.on_call.rotas, *(r for held in self.file.roles.values() for r in held)}
+
     def project_about(self, env: Envelope) -> str:
         """The project of the site an event is about."""
         if not self._namespaces:  # one project, so there is nothing to look up
@@ -1734,6 +1738,11 @@ class DispatchService:
             tasks += self.sites.work_for(person, roles)
         far = datetime.max.replace(tzinfo=now().tzinfo)
         return sorted(tasks, key=lambda t: (t.aside is not None, not t.escalated, t.priority.rank, t.due or far, t.created))
+
+    def unclaimed(self) -> list[Task]:
+        """The steps that wait in a queue for someone to claim them, here and at the sites this one has copies from."""
+        rows = self.db.query("SELECT * FROM dispatch_tasks WHERE state = 'ready' AND assignee IS NULL")
+        return [*map(_task, rows), *self.sites.unclaimed()]
 
     def queues(self) -> list[dict[str, Any]]:
         rows = self.db.query(

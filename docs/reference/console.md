@@ -25,6 +25,7 @@ the bottom are the ones the highlighted row takes.
 | `[` `]` | The tab before, the tab after |
 | `↑` `↓`, `tab` | Move; to the detail, to scroll it, and back |
 | `/`, `esc` | Show only rows with these words; clear that |
+| `N` | Another project, or all of them, where this Dispatch [has several](#projects) |
 | `0` | Go to another piece of Ops OS, once `OPS_OS_LINKS` [says where they are](https://areed145.github.io/relay/reference/console/#going-to-another-piece) |
 | `r`, `?`, `q` | Refresh, show the keys, quit |
 | `c`, `d`, `l`, `o` | On a task: claim it, complete it with what its form asks for, release it, or hand it to a person, `queue:NAME` or `agent:NAME` |
@@ -39,6 +40,13 @@ the bottom are the ones the highlighted row takes.
 | `o` | On On call: offer everything you have to a person or `role:NAME`, with a note |
 
 Each action asks before it is sent, and a refusal is shown in Dispatch's own words.
+
+## Projects
+
+Where one Dispatch has the work of several [projects](https://areed145.github.io/relay/ops-os/projects/), each tab shows one of them,
+and the line at its top says which. `N`, or a tap on that line, lists them all with how many cases are open in each. The console
+always opens on the node's own project. While you look at another, the line says so when one that is real has an open case;
+an exercise doesn't call, but its count is in the list. With one project there is no line and no key.
 
 ## In the browser
 

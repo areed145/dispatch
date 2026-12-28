@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .by_project import ByProject
 from .decisions import DecisionMade
 from .errors import WorkError
 from .handover import HandoverState
@@ -96,9 +97,17 @@ def build_server(svc: DispatchService) -> Any:
         return svc.case_detail(case_id)
 
     @mcp.tool
-    def open_cases(entity: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
-        """Open cases, newest first, optionally only those about one Lattice entity."""
-        return [c.model_dump(mode="json") for c in svc.cases(state=CaseState.OPEN, entity=entity, limit=limit)]
+    def list_projects() -> list[dict[str, Any]]:
+        """The projects this Dispatch has work of: the namespace in Lattice (name), its sites, whether it is an exercise (not
+        real), and how many cases are open there."""
+        return ByProject(svc).listed()
+
+    @mcp.tool
+    def open_cases(entity: str | None = None, limit: int = 50, project: str | None = None) -> list[dict[str, Any]]:
+        """Open cases, newest first, optionally only those about one Lattice entity, or of one project from list_projects."""
+        which: dict[str, Any] = {"state": CaseState.OPEN, "entity": entity}
+        rows = ByProject(svc).cases(project, limit, **which) if project else svc.cases(limit=limit, **which)
+        return [c.model_dump(mode="json") for c in rows]
 
     @mcp.tool
     async def claim_task(task_id: str, person: str) -> dict[str, Any]:
