@@ -122,6 +122,18 @@ class Worth(BaseModel):
         return v
 
 
+MOST_LOST = 1e15  # far more than any site has, and a sum of them is still a number
+
+
+class Loss(BaseModel):
+    """What is lost for as long as an alarm stands, in the unit its site chose."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    value: float = Field(ge=0, le=MOST_LOST)
+    unit: str = Field(min_length=1)
+
+
 class StepDecision(BaseModel):
     """A step that can't be done until a person says what they decided, and what they can choose from, if that was agreed."""
 
@@ -130,6 +142,9 @@ class StepDecision(BaseModel):
     options: list[str] = Field(default_factory=list, max_length=20)
     estimates: dict[str, Estimate] | None = Field(None, description="What is expected of an option, by its words")
     worth: Worth | None = Field(None, description="What the loss is worth in money, for comparing the options")
+    loses: Loss | None = Field(
+        None, description="What such a case usually loses, until it says as much itself, in the unit of worth"
+    )
     opens: dict[str, str] | None = Field(
         None,
         description="The later step that an option opens, by its words; the next one when left out",
@@ -150,6 +165,8 @@ class StepDecision(BaseModel):
                 seen.append(then)
         if self.estimates and self.worth is None:
             raise ValueError("estimates need worth: what the loss is worth in money")
+        if self.loses is not None and (self.worth is None or self.loses.unit != self.worth.unit):
+            raise ValueError("loses needs worth, in the same unit")
         return self
 
     @model_serializer(mode="wrap")
@@ -303,18 +320,6 @@ class Task(BaseModel):
     @property
     def open(self) -> bool:
         return self.state in (TaskState.READY, TaskState.CLAIMED)
-
-
-MOST_LOST = 1e15  # far more than any site has, and a sum of them is still a number
-
-
-class Loss(BaseModel):
-    """What is lost for as long as an alarm stands, in the unit its site chose."""
-
-    model_config = ConfigDict(allow_inf_nan=False)
-
-    value: float = Field(ge=0, le=MOST_LOST)
-    unit: str = Field(min_length=1)
 
 
 class Case(BaseModel):

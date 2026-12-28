@@ -81,6 +81,7 @@ def test_a_step_without_estimates_is_kept_as_before() -> None:
         ({"estimates": ESTIMATES | {TOW: {"takes": "1h", "costs": 0, "works": 0.9, "otherwise": REPAIR}}}, "in a circle"),
         ({"worth": None}, "need worth"),
         ({"worth": WORTH | {"every": "0h"}}, "above zero"),
+        ({"loses": {"value": 4, "unit": "gates"}}, "in the same unit"),
         ({"opens": {"Wait": "tow"}}, "isn't one of the step's options"),
     ],
 )  # fmt: skip

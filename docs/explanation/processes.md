@@ -65,6 +65,7 @@ A step can say what the site expects of its options, so that a person sees them 
 | Key | What it says |
 |---|---|
 | `worth` | What the case's [loss](cases.md) is worth: losing one `unit` costs `value` of `money` for each `every`. Needed with `estimates` |
+| `loses` | What the site expects to lose when this happens, such as `{value: 4, unit: flights/h}`. It counts until the case's own loss is as much, because what fails next often alarms later than the decision is due |
 | `takes`, `at_least`, `at_most` | How long until nothing more is lost: most likely, at best and at worst |
 | `costs` | What doing it costs, beside what is lost meanwhile |
 | `works` | How often it works, from 0 to 1. Below 1 it needs `otherwise`: the option that follows |
