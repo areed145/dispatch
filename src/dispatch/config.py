@@ -12,12 +12,13 @@ from .helm import HelmLink
 from .lattice import LatticeLink
 from .oncall import OnCallConfig
 from .paging import PagingConfig
-from .processes import ProcessConfig
+from .processes import BUILTIN, ProcessConfig
 from .retrospectives import RetrospectiveRule
 from .settings import HttpConfig, Model, NodeConfig, load
 from .shelf import DeferralConfig, ShelvingConfig
 from .signin import Caller, SignInConfig
 from .sites import HubLink, SiteLink
+from .visits import VisitsConfig
 
 
 class SlaConfig(Model):
@@ -58,6 +59,8 @@ class Config(NodeConfig):
     shelving: ShelvingConfig = Field(default_factory=ShelvingConfig)
     # how long a repair may be deferred, and who may
     deferral: DeferralConfig = Field(default_factory=DeferralConfig)
+    # who works a check-in that somebody out at a place missed; without it nobody records where they are
+    visits: VisitsConfig | None = None
     # where the commands that wait on someone are; without it a handover holds none
     helm: HelmLink = Field(default_factory=HelmLink)
     # which cases ask whoever worked them to look back once they are over; none without it
@@ -73,6 +76,12 @@ class Config(NodeConfig):
             raise ValueError(f"sites and hub name other sites than this node's own, {self.site!r}")
         if self.hub and self.hub.site in self.sites:
             raise ValueError(f"{self.hub.site!r} can't be this node's hub and one of its sites")
+        return self
+
+    @model_validator(mode="after")
+    def _missed(self) -> Config:
+        if self.visits and self.visits.process not in {*self.processes, *BUILTIN}:
+            raise ValueError(f"visits start process {self.visits.process!r}, which isn't here")
         return self
 
 
