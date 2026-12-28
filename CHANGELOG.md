@@ -54,6 +54,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The lake's cold-kitchen steps no longer write out the alarm's limit, which is set in Sigint (#160).
 - A page about a made-up shift handover is marked as an exercise's, like the page about its case (#147), and a late one goes to `escalate_to` only
   when the exercise has that role itself. A handover with any real work in it is a real one.
 - `{site}` in a page rule's words is the site the event is about (#148). On a node that works for several, the page about a command at an

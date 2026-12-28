@@ -102,7 +102,7 @@ processes:
         title: "If it's still falling, decide whether to drive out. If you can't fix the heat there, shut off the water and open the taps"
         sla: 2h
         decision: {options: [Drive out, Stay home and watch it, Ask someone nearby to look]}
-      - {name: watch, title: Keep checking until the kitchen is back above 60 °F, sla: 12h}
+      - {name: watch, title: Keep checking until the kitchen is warm again and the alarm clears, sla: 12h}
   wall-power-out:
     description: Know early whether the house will freeze before the power is back
     close_on: [cleared]
