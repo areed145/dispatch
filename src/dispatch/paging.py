@@ -472,7 +472,10 @@ class Paging:
         if r["reason"] == "event" and not r["id"].startswith(RAISED):
             about = loads(r["data"])
             return "alarm" in about and self.svc.shelf.covers(about["alarm"], about["entities"], about["site"])
-        return r["case_id"] is not None and self.svc.shelf.aside(self.svc.case(r["case_id"])) is not None
+        if r["case_id"] is None:
+            return False
+        case = self.svc.case(r["case_id"])
+        return self.svc.shelf.aside(case) is not None or self.svc.recovery.quiet(case)
 
     def shelved(self) -> list[str]:
         """The unanswered pages of page rules about an alarm that is shelved."""

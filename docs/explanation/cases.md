@@ -42,6 +42,28 @@ There are two ways to say more when closing:
 A case that was declined stays closed too: a person said that the alarm is wrong. One that was merged isn't over, and its alarms are the other case's.
 [Why it works this way](decisions/0006-an-alarm-still-on-is-heard-again.md).
 
+## Until everything is back
+
+An alarm that clears says that its own cause is over. A power dip lasts seconds, and the wells it shut stay shut for hours. With
+[`back_for`](triggers.md) on a trigger, and [`sigint.url`](../reference/configuration.md#sigint), a case it opened isn't over until what
+it took down is back:
+
+- Dispatch asks Sigint, every `sla.sweep`, about all that the case may have taken down: what it is about, what Lattice says is downstream,
+  and what its alarms are about. Sigint says which of these are down or silent now, by their own limits, and which already were before.
+- `recovery` on an open case says how many went down, how many are `back`, and names those that are `missing`.
+- When the last alarm clears or the last step is done, the case waits. Once everything has been back for `back_for`, it closes by itself.
+  Something that goes down again meanwhile starts that time afresh.
+- Nobody is paged about it while it waits and everything looks well.
+- An alarm of the same trigger about something it waits for joins it, so a well's own alarm an hour later is no second case.
+- When nobody has a step of it and something is still missing after `back_within` (4h), a step opens in the queue that had the last one:
+  "See why Hawk 3 isn't back". It opens once.
+- A person can close it sooner and says why: `close_anyway`. Finishing the last step without it leaves the case waiting. Closing it by hand
+  without it is refused, and an agent can't say it.
+
+Not waited for: what was down before the trouble, what no limit in Sigint watches, and what is being worked on. If Sigint watches nothing beyond what the
+alarms are about, the case closes when they clear, as without the setting. While Sigint can't answer, the case waits, and says so.
+[Why it works this way](decisions/0007-a-case-waits-until-things-are-back.md).
+
 ## Triage
 
 A case a trigger opens with `triage: true` starts in **triage** (the way incident.io treats what an alert opens):

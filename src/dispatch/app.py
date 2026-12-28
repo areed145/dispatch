@@ -89,11 +89,17 @@ StayClosed: Any = Field(
 )
 
 
+CloseAnyway: Any = Field(
+    None, description="Why the case closes now though something it took down isn't back. Left out, it waits until everything is"
+)
+
+
 class CompleteIn(BaseModel):
     by: str | None = Named
     result: dict[str, Any] = Field(default_factory=dict)
     decision: DecisionMade | None = Field(None, description="Needed while the task's own `decision` is set")
     stay_closed: str | None = StayClosed
+    close_anyway: str | None = CloseAnyway
 
 
 class DecisionIn(DecisionMade):
@@ -132,6 +138,7 @@ class CaseUpdate(BaseModel):
     cancel: str | None = None
     decision: DecisionMade | None = Field(None, description="Needed to end a case whose process requires one, if it has none")
     stay_closed: str | None = StayClosed
+    close_anyway: str | None = CloseAnyway
 
 
 class ShelveCaseIn(BaseModel):
@@ -484,7 +491,7 @@ def create_app(
     @app.patch("/cases/{case_id}")
     async def update_case(who: Worker, case_id: str, body: CaseUpdate) -> dict[str, Any]:
         by = who.named(body.actor, "actor")
-        change = body.model_dump(include={"priority", "close", "cancel", "stay_closed"})
+        change = body.model_dump(include={"priority", "close", "cancel", "stay_closed", "close_anyway"})
         return await call(lambda: svc.update_case(case_id, by, **change, decision=body.decision))
 
     @app.post("/cases/{case_id}/decisions", status_code=201, summary="Say what was decided on a case")
@@ -693,7 +700,7 @@ def create_app(
     @app.post("/tasks/{task_id}/complete")
     async def complete(who: Worker, task_id: str, body: CompleteIn) -> dict[str, Any]:
         by = who.named(body.by, "by")
-        return await call(lambda: svc.complete(task_id, by, body.result, body.decision, body.stay_closed))
+        return await call(lambda: svc.complete(task_id, by, body.result, body.decision, body.stay_closed, body.close_anyway))
 
     @app.get("/handovers", summary="Handovers")
     async def handovers(

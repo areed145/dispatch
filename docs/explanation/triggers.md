@@ -125,6 +125,11 @@ or down never holds a case back; the case opens without an impact.
 [More about that](cases.md#closing-a-case-while-its-alarm-is-on). It needs `close` on the trigger, since without one nobody hears that an alarm
 cleared. `again: null` turns it off.
 
+**Closed before things are back.** An alarm can clear while what it took down is still down: the power is back, and the wells are shut.
+With `back_for: 15m` a case stays open until everything has been back that long, and `back_within` (4h; null for never) is when a step opens to see why
+something isn't. [More about that](cases.md#until-everything-is-back). It needs `close` on the trigger and
+[`sigint.url`](../reference/configuration.md#sigint), and is off unless a trigger asks.
+
 **What a case is losing.** An alarm record in Sigint can say what is lost while its alarm stands, in a unit the site chooses, and the
 alert carries it as `loss` (a `value` and a `unit`). A case adds up its open alerts: `loss` on the case is what is being lost now, so it
 grows as wells go down and shrinks as they come back. Two alerts about one thing count once, as the larger. A case has one unit, that of its

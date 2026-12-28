@@ -16,6 +16,7 @@ from .processes import ProcessConfig
 from .retrospectives import RetrospectiveRule
 from .settings import HttpConfig, Model, NodeConfig, load
 from .shelf import DeferralConfig, ShelvingConfig
+from .sigint import SigintLink
 from .signin import Caller, SignInConfig
 from .sites import HubLink, SiteLink
 
@@ -60,6 +61,8 @@ class Config(NodeConfig):
     deferral: DeferralConfig = Field(default_factory=DeferralConfig)
     # where the commands that wait on someone are; without it a handover holds none
     helm: HelmLink = Field(default_factory=HelmLink)
+    # who says whether what a case took down is back; without it a case closes when its alarm clears
+    sigint: SigintLink = Field(default_factory=SigintLink)
     # which cases ask whoever worked them to look back once they are over; none without it
     retrospectives: RetrospectiveRule = Field(default_factory=RetrospectiveRule)
     # at a hub: the sites whose own Dispatch works their cases; this one keeps copies

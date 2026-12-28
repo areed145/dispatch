@@ -286,7 +286,7 @@ def case_view(c: Row) -> RenderableType:
     if copied := c.get("copied"):
         out.append(copy_of(copied))
     out += [Text(gone(x), style=WARN) for x in c.get("retired") or []]
-    out += [Text(x, style=WARN) for x in closed_too_soon(c)]
+    out += [Text(x, style=WARN) for x in [*how_far_back(c.get("recovery")), *closed_too_soon(c)]]
     out += [Text(str(t["mark"]), style=WARN) for t in c.get("tasks") or [] if t.get("mark") and t.get("state") != "done"]
     for t in c.get("tasks") or []:
         if (asked := t.get("command")) and t.get("state") in ("ready", "claimed"):
@@ -363,6 +363,30 @@ def leaves_on(left: Row | None) -> list[str]:
     return [f"Still on: {', '.join(names[:3])}{more}", then]
 
 
+def _some(names: list[str], shown: int = 3) -> str:
+    return ", ".join(names[:shown]) + (f" and {len(names) - shown} more" if len(names) > shown else "")
+
+
+def not_back(missing: list[str] | None) -> list[str]:
+    """What finishing the last step of a case leaves down, and what comes of it."""
+    return [f"Not back yet: {_some(missing)}", "The case stays open until they are, unless you say why not."] if missing else []
+
+
+def how_far_back(r: Row | None) -> list[str]:
+    """How much of what a case took down is back, and what isn't."""
+    if not r or not (r.get("of") or r.get("waiting") or r.get("trouble")):
+        return []
+    names = [str(m.get("name") or m["id"]) + (" (silent)" if m["state"] == "silent" else "") for m in r["missing"]]
+    out = [f"{r['back']} of {r['of']} back" + (f". Not yet: {_some(names, 8)}" if names else "")] if r.get("of") else []
+    if r.get("trouble"):
+        out.append(f"Can't tell now what is back: {r['trouble']}")
+    elif r.get("closes"):
+        out.append(f"It closes by itself at {clock(r['closes'])}, if everything stays back")
+    elif r.get("waiting") and names:
+        out.append("It stays open until they are back")
+    return out
+
+
 def closed_too_soon(c: Row) -> list[str]:
     """How a case hangs together with one that was closed while its alarm was still on."""
     out = []
@@ -374,6 +398,10 @@ def closed_too_soon(c: Row) -> list[str]:
         out.append(f"Closed with its alarm on: a case opens again at {clock(c['opens_again'])} if it still is")
     if stays := c.get("stay_closed"):
         out.append(f"{stays['by']} closed it for good with its alarm on: {stays['reason']}")
+    if anyway := c.get("close_anyway"):
+        names = [str(m.get("name") or m["id"]) for m in anyway["missing"]]
+        were = "was" if len(names) == 1 else "were"
+        out.append(f"{anyway['by']} closed it before {_some(names)} {were} back: {anyway['reason']}")
     return out
 
 

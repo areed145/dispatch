@@ -91,6 +91,12 @@ Lattice namespace the site's entities are in, and the node's own [project](../ho
 case waits for each answer. After a failure Dispatch doesn't ask that question for a minute: cases open without an impact, and go
 where their process says.
 
+## Sigint
+
+`sigint.url` lets a case wait [until everything is back](../explanation/cases.md#until-everything-is-back), for the triggers with `back_for`.
+`token` is Dispatch's bearer token there (one that may only read is enough), and `timeout` the seconds to wait for an answer (20):
+Sigint reads the historian for it. Without the address such a trigger's cases close when their alarms clear, and `/healthz` says so.
+
 ## Sites
 
 [Several sites](../explanation/sites.md) says how a hub and its sites share the work. Both need `relay.enabled`.

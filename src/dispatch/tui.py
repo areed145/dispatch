@@ -140,6 +140,7 @@ def _follow_ups(got: dict[str, str]) -> Row:
 
 
 ASIDE, STAYS = "set_aside_for", "or_stays_closed_because"  # names no step's form has
+ANYWAY = "close_anyway_because"
 SET_ASIDE = Action("", "shelve", "set aside", "", "/cases/{id}/shelve", "by")
 
 
@@ -812,6 +813,9 @@ class DispatchConsole(Picking[None]):
             fields = _decision_fields(asked) + fields
         left = row.get("still_on") if name == "complete" else None
         fields += _left_on(left, aside=False)
+        missing = row.get("not_back") if name == "complete" else None
+        if missing:
+            fields.append(Field(ANYWAY, "leave empty to keep it open until they are back"))
         path = action.path.format(id=row.get("id"))
 
         def answered(got: dict[str, str] | None) -> None:
@@ -820,13 +824,15 @@ class DispatchConsole(Picking[None]):
             made: Row = {"decision": _decision(asked, got)} if asked else {}
             if why := got.pop(STAYS, None):
                 made["stay_closed"] = why
+            if why := got.pop(ANYWAY, None):
+                made["close_anyway"] = why
             self._send(action, path, {"result": _typed(row, got)} | made if name == "complete" else action.body(got))
 
         about = str(row.get("title") or "") or f"from {row.get('by')} to {row.get('person') or row.get('role')}"
         if row.get("case"):
             about = f"{row['case']}: {about}"
         options = [f"{i} {o}" for i, o in enumerate((asked or {}).get("options") or [], 1)]  # a line each: a phone is narrow
-        about = "\n".join([about, *C.leaves_on(left), *options])
+        about = "\n".join([about, *C.leaves_on(left), *C.not_back(missing), *options])
         self.push_screen(Ask(action.question, about, action.says, fields), answered)
 
     @work(group="act")
@@ -871,12 +877,15 @@ class DispatchConsole(Picking[None]):
         if len(self.screen_stack) > 1 or self.tab != tid:  # they went on to something else meanwhile
             return
         left = case.get("still_on")
+        back = case.get("recovery") or {}
+        missing = [Field(ANYWAY, "it isn't all back, so say why it closes")] if back.get("missing") else []
 
         def answered(got: dict[str, str] | None) -> None:
             if got is None:
                 return
+            anyway = {"close_anyway": got.pop(ANYWAY)} if ANYWAY in got else {}
             if (time := got.pop(ASIDE, None)) is None:
-                stay = {"stay_closed": got.pop(STAYS)} if STAYS in got else {}
+                stay = ({"stay_closed": got.pop(STAYS)} if STAYS in got else {}) | anyway
                 self._send(action, action.path.format(id=case_id), action.body(got) | stay)
                 return
             try:
@@ -885,8 +894,9 @@ class DispatchConsole(Picking[None]):
                 return self.notify(str(e), severity="warning", markup=False)
             self._send(SET_ASIDE, SET_ASIDE.path.format(id=case_id), {"until": until.isoformat(), "reason": got["close"]})
 
-        about = "\n".join([str(case.get("title")), *C.leaves_on(left)])
-        self.push_screen(Ask(action.question, about, action.says, [*action.fields, *_left_on(left, aside=True)]), answered)
+        about = "\n".join([str(case.get("title")), *C.leaves_on(left), *C.how_far_back(back)])
+        fields = [*action.fields, *_left_on(left, aside=True), *missing]
+        self.push_screen(Ask(action.question, about, action.says, fields), answered)
 
     @work(group="act")
     async def _ask_back(self, action: Action, tid: str, case_id: str) -> None:

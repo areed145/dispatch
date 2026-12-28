@@ -7,6 +7,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A case can stay open until what it took down is back (areed145/relay#578). A power dip's alarm cleared in seconds, its case closed, and the wells it
+  shut were nobody's case. With `back_for: 15m` on a trigger and `sigint.url`, Dispatch asks Sigint how things are, says on the case how many are back and
+  names the rest (`recovery`), closes it once all have been back that long, and puts an alarm of one of them on the same case. A person can close it
+  sooner and says why (`close_anyway`). After `back_within` with nobody on it, a step opens. Off unless a trigger asks. Needs Sigint's `POST /ops/recovery`.
 - An alarm that is still on when a person closes its case is heard again (#153). After `again` on its trigger, an hour unless the site says
   otherwise, it opens a case and pages, and the two cases name each other (`again_of`, `again_as`). `still_on` on a case, and on the task whose end closes
   it, says so beforehand, and the console offers to set the case aside instead. `stay_closed` with a reason closes it for good.

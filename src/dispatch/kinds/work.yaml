@@ -23,7 +23,7 @@ kinds:
   - kind: work.case.closed
     description: A case closed, with its outcome and, for a trigger's case, the state of each of its alerts
     versions:
-      1: {type: object, required: [case_id, outcome], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, case_id: {type: string}, outcome: {type: string}, alerts: {type: object, additionalProperties: {enum: [open, cleared]}}, opens_again: {type: string, description: "When an alarm that is still on opens a case again"}, stay_closed: {type: string, description: "Why a person closed it for good though an alarm was still on"}}}
+      1: {type: object, required: [case_id, outcome], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, case_id: {type: string}, outcome: {type: string}, alerts: {type: object, additionalProperties: {enum: [open, cleared]}}, opens_again: {type: string, description: "When an alarm that is still on opens a case again"}, stay_closed: {type: string, description: "Why a person closed it for good though an alarm was still on"}, close_anyway: {type: string, description: "Why a person closed it though something it took down wasn't back"}}}
   - kind: work.case.cancelled
     description: A case was cancelled
     versions:

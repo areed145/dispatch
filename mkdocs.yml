@@ -115,6 +115,7 @@ nav:
           - 4. What is set aside comes back: explanation/decisions/0004-what-is-set-aside-comes-back.md
           - 5. A retired thing closes no case: explanation/decisions/0005-a-retired-thing-closes-no-case.md
           - 6. An alarm that is still on is heard again: explanation/decisions/0006-an-alarm-still-on-is-heard-again.md
+          - 7. A case waits until things are back: explanation/decisions/0007-a-case-waits-until-things-are-back.md
   - Project:
       - project/index.md
       - Plan: project/plan.md
