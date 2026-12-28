@@ -226,6 +226,7 @@ async def test_an_exercise_keeps_its_own() -> None:
     }  # fmt: skip
     await svc.set_up("northfield", Setup.model_validate(crew), "sol")
     v = await out(svc, "nora")
+    assert v.exercise and (await field())[0].visits.find() == []
     assert (v.site, [x.id for x in svc.visits.find(project="field")], svc.visits.find(project="home")) == (
         "northfield",
         [v.id],
@@ -240,7 +241,10 @@ async def test_an_exercise_keeps_its_own() -> None:
     await rung(svc)
     bus: Any = svc.bus
     pages = [e.data for e in bus.published if e.kind == "work.page.requested"]
-    assert [(p["exercise"], p["quiet"], p["to"]) for p in pages] == [(True, True, ["nora"]), (True, True, ["omar2"])]
+    assert [(p["exercise"], p["quiet"], p["to"], p["about"]) for p in pages] == [
+        (True, True, ["nora"], "visit"),
+        (True, True, ["omar2"], "case"),
+    ]
     await svc.visits.end(v.id, "nora")
     await svc.take_down("northfield", "sol")
 
