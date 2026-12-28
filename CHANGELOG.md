@@ -10,9 +10,14 @@ versions follow [Semantic Versioning](https://semver.org/).
 - An alarm that is still on when a person closes its case is heard again (#153). After `again` on its trigger, an hour unless the site says
   otherwise, it opens a case and pages, and the two cases name each other (`again_of`, `again_as`). `still_on` on a case, and on the task whose end closes
   it, says so beforehand, and the console offers to set the case aside instead. `stay_closed` with a reason closes it for good.
+- A page rule can leave out who can't answer it (#146): `not_to: {person: data.requested_by, unless: {data.own_approval: true}}` on a page to
+  approve a command. It rang the supervisor on shift about the command they had asked for themselves, which Helm lets nobody approve. Now it
+  goes to somebody else on call, else to those who have the role and are off, else it tells them that nobody can. Needs Helm's #99.
 - One project at a time (areed145/relay#552). Where one Dispatch has several, `N` in the console picks one, or all of them, from a line at the top of each
   tab. It opens on the node's own, and says when another that is real has an open case. `GET /api/projects` and the MCP tool `list_projects`
   list them, and cases, work, queues, handovers, on-call roles and processes take `project=`.
+- Each message about a case says the `site` the case is at (areed145/relay#559), so that Relay shows it in that site's project. Its subject has only the site
+  whose Dispatch says so.
 - A late knock-on of a failure that is just over needn't open a second case (areed145/relay#542). With `settle: 15m` on a trigger that has
   `group_by`, it waits until that long after its root's case closed, and opens a case only if it is still on. Off unless a trigger asks.
 - Somebody made up for an exercise can't act on what is real (areed145/relay#493). Dispatch refuses them a real project's cases, steps,

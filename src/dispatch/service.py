@@ -331,6 +331,7 @@ class DispatchService:
         self.consumers = Consumers(db)
         migrate(db)
         self.outbox = Outbox(db, bus, domain="work")
+        self.outbox.site = self._site_of_event
         self.lattice = Lattice(cfg.lattice)
         self.helm = Helm(cfg.helm)
         self.commands = Commands(self)
@@ -1185,6 +1186,12 @@ class DispatchService:
             if plan.changed:
                 plan.version = self._change(old, new, by)
             return plan
+
+    def _site_of_event(self, data: dict[str, Any]) -> str | None:
+        """The site of the case that an event is about, or of the first of its cases. None for one about no case."""
+        case_id = data.get("case_id") or next(iter(data.get("cases") or []), None)
+        r = self.db.one("SELECT * FROM dispatch_cases WHERE id = ?", (case_id,)) if isinstance(case_id, str) else None
+        return site_of(_case(r)) if r else None
 
     def _site_of_process(self, name: str) -> str | None:
         """The site whose setup brings a process. None for the node's own."""

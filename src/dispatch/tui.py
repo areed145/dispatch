@@ -148,7 +148,8 @@ def _left_on(left: Row | None, *, aside: bool) -> list[Field]:
     if not left:
         return []
     out = [Field(ASIDE, "to keep it open and quiet instead, such as 4h")] if aside else []
-    return out + ([Field(STAYS, "only if nobody is to hear of it again")] if left.get("may_stay_closed") else [])
+    asks = left.get("may_stay_closed") and left.get("again_after_s")  # there is nothing to call off when none opens again
+    return out + ([Field(STAYS, "only if nobody is to hear of it again")] if asks else [])
 
 
 REASON = Field("reason", "what was it? the source learns from this")

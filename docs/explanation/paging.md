@@ -38,6 +38,19 @@ With sign-in, Dispatch can't know every name, so it takes a person's as it is.
 A page can go out and not be seen. When it matters that much, add a second rule for the same event with `to` alone, so
 that someone on call hears too and can go and look.
 
+## Somebody who can't answer
+
+Nobody approves their own command, so a page asking for that approval shouldn't ring whoever asked for it. A rule with
+`not_to: {person: data.requested_by}` leaves them out, and pages the first of these that there is:
+
+1. Whoever else is on call for the level's role, or for the next level's, at once.
+2. Everyone who has one of those roles and is off now. Waking somebody is better than equipment that waits for an approval
+   nobody can give.
+3. The person themselves, once, as *Nobody else to answer*, so that they know no approval is coming.
+
+`unless: {data.own_approval: true}` pages them after all where Helm's policy lets them approve their own. Helm says who asked
+since its #99; with an older one the page goes to whoever is on call, as without `not_to`.
+
 ## Quiet pages
 
 Some things are worth knowing and need no answer, such as a door that opened. A rule with `quiet: true` sends one page

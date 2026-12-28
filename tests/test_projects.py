@@ -355,3 +355,15 @@ async def test_the_console_opens_on_the_nodes_own_and_n_picks_another() -> None:
         await pilot.press("N", "end", "enter")
         await until(5)
         assert "all ▾" in line() and "●" not in line()
+
+
+async def test_each_message_about_a_case_says_the_site_it_is_at() -> None:
+    """Its subject has only the site whose Dispatch says so, and Relay shows a message with its site's project (relay#559)."""
+    svc = await two()
+    case = next(c for c in svc.cases() if c.title == "Well 0 is down")
+    await svc.claim(svc.case_detail(case.id)["tasks"][0]["id"], "pat")
+    said = svc.outbox.history(case.id)
+    assert {e["kind"] for e in said} >= {"work.case.opened", "work.task.created", "work.task.claimed"}
+    assert {e["data"].get("site") for e in said} == {"northfield"}
+    house = next(c for c in svc.cases() if c.title == "Freezer is warm")
+    assert {e["data"].get("site") for e in svc.outbox.history(house.id)} == {"lake"}

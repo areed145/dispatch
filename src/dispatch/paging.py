@@ -20,6 +20,7 @@ resolves it to whoever holds the role when the page goes out (:mod:`dispatch.onc
           answered_by: [control.*.command.approved, control.*.command.rejected, control.*.command.expired]
           ref: data.command_id
           to: supervisor
+          not_to: {person: data.requested_by, unless: {data.own_approval: true}}  # nobody approves their own
           about: command
           title: "Approve {data[action]}"
           message: "{thing}: {data[reason]}"  # what Lattice calls it, or its id while Lattice can't say
@@ -210,6 +211,17 @@ class Template(Model):
     message: str | None = None
 
 
+class NotTo(Model):
+    """The field that names who can't answer an event's page, such as whoever asked for the command to approve."""
+
+    person: str
+    unless: dict[str, Any] = Field(default_factory=dict)  # as a rule's ``when``: then they can after all
+
+    def named(self, env: Envelope) -> str | None:
+        said = lookup(env, self.person)
+        return said if isinstance(said, str) and said and not (self.unless and fits(env, self.unless)) else None
+
+
 class PageRule(Model):
     """An event of another piece that a person has to hear about, such as a command that waits or expired."""
 
@@ -220,6 +232,7 @@ class PageRule(Model):
     ref: str = "id"
     to: str | None = None
     person: str | None = None  # the field that names the one person to page, such as data.placed_by
+    not_to: NotTo | None = None
     about: Literal["case", "command"] = "case"
     title: str
     message: str = ""
@@ -232,6 +245,8 @@ class PageRule(Model):
             raise ValueError(f"page rule {self.name!r} is quiet: it needs a `to`, and takes no answered_by or mark")
         if self.person and not self.to:
             raise ValueError(f"page rule {self.name!r} pages a person the event names: it needs a `to` for when it names nobody")
+        if self.not_to and (not self.to or self.person):
+            raise ValueError(f"page rule {self.name!r} leaves out somebody (not_to): it needs a `to`, and takes no person")
         return self
 
     @field_validator("match")
@@ -703,6 +718,8 @@ class Paging:
         about = {"entities": env.entities, "correlation": env.correlation or env.id, "site": env.source.site}
         if rule.quiet:
             about["quiet"] = True
+        if rule.not_to and (cannot := rule.not_to.named(env)):
+            about["not_to"] = cannot
         if (site := self.svc.site_about(env)) and self.svc.exercise(site) is not None:
             about["exercise"] = site
         if isinstance(alarm := lookup(env, "data.record"), str) and alarm:
@@ -812,11 +829,24 @@ class Paging:
             if people:
                 return people, None, 0
         if r["queue"]:
-            levels = self.levels(r["queue"])
+            levels, cannot = self.levels(r["queue"]), loads(r["data"]).get("not_to")
             for i in range(int(r["level"]), len(levels)):
-                if people := self.svc.on_call(levels[i].to, at).people:
+                if people := [p for p in self.svc.on_call(levels[i].to, at).people if p != cannot]:
                     return people, levels[i].to, i
+            if cannot:
+                return self._instead(r, levels, cannot)
         return None
+
+    def _instead(self, r: dict[str, Any], levels: list[Level], cannot: str) -> tuple[list[str], str | None, int] | None:
+        """Who hears when nobody on call but ``cannot`` could answer (#146): those who have the role and are off now, or else
+        ``cannot``, to know that nobody will. None once the last level has rung."""
+        last = len(levels) - 1
+        if int(r["level"]) > last:
+            return None
+        for level in levels:
+            if people := [p for p, held in self.svc.cfg.roles.items() if level.to in held and p != cannot]:
+                return people, level.to, last
+        return None if loads(r["paged"]) else ([cannot], None, last)
 
     def _drop(self, r: dict[str, Any]) -> int:
         self.db.execute("UPDATE dispatch_pages SET state = 'cleared', next_at = NULL WHERE id = ?", (r["id"],))
@@ -1007,7 +1037,9 @@ class Paging:
         if first["reason"] == "event":
             data = loads(first["data"])
             ids = {k: v for k, v in data.items() if k.endswith("_id")}
-            return ids | out | {"title": first["title"], "message": first["message"], "case_id": first["case_id"]}
+            nobody = to == [data.get("not_to")]  # who can't answer it is told that nobody else can
+            title = f"Nobody else to answer: {first['title']}" if nobody else first["title"]
+            return ids | out | {"title": title, "message": first["message"], "case_id": first["case_id"]}
         words = [self._words(r, at) for r in rows]
         values = dict(words[0])
         if len(rows) == 1:

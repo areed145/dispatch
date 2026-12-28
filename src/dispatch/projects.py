@@ -138,7 +138,8 @@ class Picking(Switching[T]):
                 lines[-1] = Text.assemble(lines[-1], "   ", note)
             else:
                 lines.append(note)
-        for w in self.screen_stack[0].query(".choices").results(Static):
+        base = self.screen_stack[:1]  # none, as the console closes
+        for w in (w for screen in base for w in screen.query(".choices").results(Static)):
             w.display = bool(lines)
             w.update(Text("\n").join(lines))
 

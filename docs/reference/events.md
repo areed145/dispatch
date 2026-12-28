@@ -4,7 +4,8 @@ Every change is written to the `dispatch_events` table in the same transaction a
 unsent rows in order through Relay, so an event is never lost while NATS is down and never sent for a change that
 rolled back. The same rows are each case's history.
 
-Subjects are `work.<site>.<kind>.<event>`. Every event carries the case's Lattice entities and its correlation id (the
+Subjects are `work.<site>.<kind>.<event>`, where the site is the one this Dispatch runs at. An event about a case says the `site` the case is at
+in its payload, by which Relay shows [one project at a time](https://areed145.github.io/relay/how-to/operate/#more-than-one-project). Every event carries the case's Lattice entities and its correlation id (the
 source event's id, when a trigger started it), so an alert, its case and any command it leads to can be followed
 together.
 
