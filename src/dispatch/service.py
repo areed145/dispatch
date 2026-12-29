@@ -68,7 +68,7 @@ from .retrospectives import (
 from .rules import WORDS, KeptChange, RuleChange, RuleChanges, RulePlan, StandingRule, rule_id
 from .settings import TOKEN, parse_duration
 from .settling import Settling
-from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warnings
+from .setups import NotTheirs, Plan, Running, Setup, SetupStore, Stored, check, merge, warnings, words
 from .shelf import Shelf
 from .sigint import Sigint
 from .sites import ADDED_COLUMNS as COPY_COLUMNS
@@ -583,14 +583,82 @@ class DispatchService:
 
     def exercise_of(self, person: str) -> str | None:
         """A site of an exercise that someone is made up for. None for whoever the file or a real site names too."""
+        if (only := self._only_at(person)) is not None:
+            return next((s for s in only if self.exercise(s) is not None), only[0])
         if not self._exercises or person in _everyone(self.file.roles, self.file.on_call.rotas):
             return None
         sites = [r["site"] for r in self.setups.rows() if person in _everyone(*_people(r["body"]))]
         return sites[0] if sites and all(self.exercise(s) is not None for s in sites) else None
 
+    def _only_at(self, name: str) -> list[str] | None:
+        """The only sites a caller with its own token may do anything at, when it is for exercises."""
+        return next((c.exercises for c in self.file.http.callers if c.name == name), None)
+
+    def others_names(self, only: Iterable[str]) -> set[str]:
+        """Every person, role and queue that something outside the exercises at ``only`` goes by: the file, a sign-in, another
+        site's setup, and work that is open."""
+        file, rows = self.file, [r for r in self.setups.rows() if r["site"] not in only]
+        out = {*file.roles, file.default_queue}
+        out |= {r for held in (file.sign_in.roles.values() if file.sign_in else ()) for r in held}
+        out |= {c.name for c in file.http.callers if not set(c.exercises or ()) & set(only)}
+        out |= {r for r in (file.handover.escalate_to, file.deferral.approve_by) if r}
+        for r in rows:  # also one that is left out, as it may be back
+            roles, rotas = _people(r["body"])
+            out |= {*rotas, *(x for held in roles.values() for x in held), *_everyone(roles, rotas)}
+        run = self._running(self._sound(rows)[0])
+        cfg = run.cfg
+        out |= {*cfg.on_call.rotas, *(r for held in cfg.roles.values() for r in held), *_everyone(cfg.roles, cfg.on_call.rotas)}
+        for p in run.processes.all():
+            out |= {str(s[k]) for s in p.describe().get("steps") or [] for k in ("role", "escalate_to") if s.get(k)}
+        for t in cfg.triggers:
+            areas = (t.get("areas") or {}).get("roles") or {}
+            out |= {str(q) for q in (t.get("queue"), *areas.values()) if q}
+            if t.get("type", "rule") != "rule":  # only the plug-in knows which of its options is a role
+                out |= set[str]().union(*(words(v) for k, v in t.items() if k not in ("type", "name")))
+        if cfg.paging:
+            levels = [x.to for rungs in cfg.paging.escalation.values() for x in rungs]
+            out |= {*cfg.paging.escalation, *levels, *(r.to for r in cfg.paging.events if r.to)}
+        told: list[tuple[str, str | None]] = [(rule_id("trigger", r.rule.trigger), r.rule.to) for r in self.recipients.all()]
+        told += [(rule, k.change.to) for rule, k in self.rule_changes.all().items() if k.change]
+        out |= {to for rule, to in told if to and self._sites.get(rule, file.site) not in only}
+        for r in self.db.query("SELECT * FROM dispatch_cases WHERE state = 'open'"):  # by the steps it opened with
+            if site_of(_case(r)) not in only:
+                later = (loads(r["steps"]) or {}).get("steps") or [] if r["steps"] else []
+                now_at = self.db.query("SELECT queue, escalate_to FROM dispatch_tasks WHERE case_id = ?", (r["id"],))
+                out |= {s[k] for s in later for k in ("role", "escalate_to") if s.get(k)}
+                out |= {t[k] for t in now_at for k in ("queue", "escalate_to") if t[k]}
+        return out
+
+    def _for_exercise(self, site: str, only: list[str] | None, wanted: Setup | None = None) -> None:
+        """Refuse whoever is for exercises, ``only`` at some sites, anything but the setup of an exercise at one of those. It
+        names nobody real, and no role that anybody real has."""
+        if only is None:
+            return
+        if site not in only:
+            raise NotTheirs(f"this token is for the exercises at {', '.join(only)}, not for {site}")
+        is_now = next((r["body"] for r in self.setups.rows() if r["site"] == site), {"exercise": True})
+        if not is_now.get("exercise") or not (wanted is None or wanted.exercise):
+            raise NotTheirs(f"this token is for exercises, and this setup of {site} isn't one's")
+        if wanted is None:
+            return
+        body = wanted.model_dump(mode="json")
+        people = _everyone(*_people(body)) | set(wanted.taking_part)
+        if strangers := sorted(p for p in people if site not in (self._only_at(p) or ())):
+            raise NotTheirs(f"this token is for exercises, and {', '.join(strangers)} can be real: a caller made up for {site} "
+                            "says exercises in http.callers")
+        if taken := sorted(words(body) & self.others_names(only)):
+            raise NotTheirs(f"this token is for the exercises at {', '.join(only)}, and {', '.join(taken)} is somebody else's")
+        elsewhere = {r["body"].get("namespace") for r in self.setups.rows() if r["site"] not in only}
+        if wanted.namespace is not None and wanted.namespace in elsewhere:
+            raise NotTheirs(f"this token is for the exercises at {', '.join(only)}, and {wanted.namespace} is another site's")
+
     def keep_apart(self, by: str, site: str | None, what: str) -> None:
         """Refuse somebody who is made up for an exercise anything about a site that is real (areed145/relay#493). Whoever
         nothing here names is real, as when their roles come from their sign-in."""
+        if (only := self._only_at(by)) is not None:  # whatever it is: a person, an agent or a service
+            if site not in only or self.exercise(site) is None:
+                raise WorkError(f"{by} is made up for the exercise at {' and '.join(only)}, and {what} isn't part of it")
+            return
         if self.exercise(site) is not None or ActorKind.of(by) is not ActorKind.PERSON:
             return
         if (made_up := self.exercise_of(by)) is not None:
@@ -626,6 +694,10 @@ class DispatchService:
             site = site_of(case)
         return site or env.source.site
 
+    def astray(self, env: Envelope) -> bool:
+        """Whether a site of an exercise speaks about something outside its project. Nothing is opened, cleared or paged by it."""
+        return self.exercise(env.source.site) is not None and self.project(env.source.site) != self.project_about(env)
+
     def hears(self, rule: str, env: Envelope) -> bool:
         """Whether an event is about the project that a trigger or page rule is for: one project's alarm opens no case and
         pages nobody in another (areed145/relay#451)."""
@@ -633,6 +705,10 @@ class DispatchService:
 
     def _held(self, cfg: Config, role: str) -> bool:
         return role in cfg.on_call.rotas or any(role in held for held in cfg.roles.values())
+
+    def _open_at(self, site: str) -> int:
+        """How many open cases are about a site."""
+        return sum(site_of(_case(r)) == site for r in self.db.query("SELECT * FROM dispatch_cases WHERE state = 'open'"))
 
     def _spare(self, run: Running) -> None:
         """Refuse to take away a process that open cases are still running."""
@@ -648,15 +724,16 @@ class DispatchService:
                 return s
         raise LookupError(f"no setup for site {site!r}")
 
-    async def set_up(self, site: str, setup: Setup, by: str, *, dry_run: bool = False) -> Plan:
+    async def set_up(self, site: str, setup: Setup, by: str, *, dry_run: bool = False, only: list[str] | None = None) -> Plan:
         """Put a site's setup to work, in place of the one it had. The same one again changes nothing. ``dry_run``
-        checks it against everything else here and says what it would do."""
+        checks it against everything else here and says what it would do. ``only`` has the sites of a caller for exercises."""
         self._not_an_agent(by)
-        if not setup.exercise:
+        if not setup.exercise and only is None:
             self.keep_apart(by, None, f"the setup of {site}")
         if not TOKEN.match(site):
             raise ValueError(f"site {site!r} must be lowercase letters, digits, '-' or '_'")
         async with self._setting_up:
+            self._for_exercise(site, only, setup)
             rows = self.setups.rows()
             sound, left = self._sound([r for r in rows if r["site"] != site])
             had: dict[str, Any] = next((r["body"] for r in rows if r["site"] == site), {})
@@ -670,13 +747,14 @@ class DispatchService:
             body = loads(dumps(setup.stored()))
             changed = body != next((r["body"] for r in rows if r["site"] == site), None)
             plan = Plan(site=site, changed=changed, names=setup.names())
-            plan.warnings = warnings(run, setup, lambda role: self._held(run.cfg, role)) + self._lost_rules(run)
+            plan.warnings = warnings(run, setup, lambda role: self._held(run.cfg, role))
             theirs = {str(t.get("name")) for t in setup.triggers}
             for t in run.triggers:
                 if t.name in theirs and isinstance(t, RuleTrigger) and (a := t.cfg.areas):
                     wrong, unasked = await self._misplaced(t, a, setup.namespace or run.cfg.lattice.namespace)
                     plan.warnings += wrong + ([unasked] if unasked else [])
-            plan.warnings += self._changed_steps(run, setup) + self._lost_steps(run)
+            about = len(plan.warnings)  # those after these can name what is somebody else's
+            plan.warnings += self._lost_rules(run) + self._changed_steps(run, setup) + self._lost_steps(run)
             plan.warnings += [
                 f"the steps that {k.by} gave process {c.process!r} on a screen go with it"
                 for c in self._lost_changes(had, run)
@@ -684,6 +762,9 @@ class DispatchService:
             ]
             plan.warnings += [f"what a person changed about {r} goes with it" for r in self._lost_rule_changes(had, run)]
             plan.warnings += self._lost_words(run)
+            if only is not None and (hidden := plan.warnings[about:]):
+                log.warning("the setup of %s by %s: %s", site, by, "; ".join(hidden))
+                del plan.warnings[about:]
             if dry_run:
                 return plan
             if changed:
@@ -696,17 +777,22 @@ class DispatchService:
             self.left_out = left
             await self._put_to_work(run)
             self._areas_changed.set()
-            plan.warnings += [f"can't listen to {why}" for why in self.unheard.values()]
+            if only is None:
+                plan.warnings += [f"can't listen to {why}" for why in self.unheard.values()]
             if not self._reading.is_set():
                 plan.warnings.append("not connected to Relay yet: its triggers start listening when it is")
             return plan
 
-    async def take_down(self, site: str, by: str) -> Stored:
+    async def take_down(self, site: str, by: str, *, only: list[str] | None = None) -> Stored:
         """Take away everything a site added. Refused while open cases run its processes, or another site needs them."""
         self._not_an_agent(by)
-        self.keep_apart(by, site, f"the setup of {site}")
+        if only is None:
+            self.keep_apart(by, site, f"the setup of {site}")
         async with self._setting_up:
+            self._for_exercise(site, only)
             gone = self.setup(site)
+            if gone.setup.exercise and (n := self._open_at(site)):
+                raise WorkError(f"{n} open case(s) are part of the exercise at {site}, and would be taken for real: close them")
             sound, left = self._sound([r for r in self.setups.rows() if r["site"] != site])
             run = self._running(sound)
             check(run, self.file, sound)
@@ -1261,7 +1347,7 @@ class DispatchService:
     def _page_on(self, name: str, pattern: str) -> Any:
         async def on(env: Envelope) -> None:
             rules = self._page_rules(name)
-            if self.paging is None or not rules:
+            if self.paging is None or not rules or self.astray(env):
                 return
             alarm = lookup(env, "data.record")
             # Rules may share a name: each hears its own consumer, and its pages go by a name of their own.
@@ -1337,7 +1423,7 @@ class DispatchService:
     def _handler(self, name: str) -> Any:
         async def on(env: Envelope) -> None:
             trigger = next((t for t in self.triggers if t.name == name), None)  # as it is now: a setup may change it
-            if trigger is None:
+            if trigger is None or self.astray(env):
                 return
             if not isinstance(trigger, RuleTrigger) and (
                 self.sites.works(env.source.site) or not self.hears(rule_id("trigger", name), env)

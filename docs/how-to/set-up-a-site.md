@@ -86,7 +86,23 @@ handover, shelving, on-call override, rule or process of a real project, and nob
 hand would be the node's own, so that is refused as well. Somebody is real, and may do both, when the config file or a real site's
 setup names them, or when nothing here does, as when their roles come only from their sign-in. `taking_part` makes nobody real: a
 simulator's crew is listed there too, so that its phones ring. So before an exercise gives a real person a role, give them one in the
-config file. What follows from an exercise's case, such as a follow-up in its retrospective, is part of the exercise.
+config file. What such a site says on Relay about another project opens, clears and pages nothing. What follows from an exercise's case, such as a follow-up in its retrospective, is part of the exercise.
+
+Give the token of a simulator's crew, and the token that onboards such sites, `exercises` with the sites it is for:
+
+```yaml
+http:
+  callers:
+    - {name: pat, token: "${PAT_TOKEN}", exercises: [northfield]}
+    - {name: "service:onboard", token: "${ONBOARD_TOKEN}", may: [setup], exercises: [northfield, harbor]}
+```
+
+Such a caller sees the cases, steps, handovers, visits and setups of those sites and nothing else, and gets `404` for the id of
+anything else. A route that isn't about one of these is `403`, and so is the MCP server. With `setup` it may only add, change and
+remove those sites, each with `exercise: true` and a namespace of its own, naming only people, roles and queues that nothing else here uses. When something else is refused, the answer says only that Dispatch's
+log has the reason, as the reason can name what is real.
+
+An exercise can't be taken away while cases of it are open, as they would be taken for real.
 
 ## What it refuses
 

@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A caller can be for exercises only (#174): `exercises: [site, ...]` on an entry of `http.callers`. It sees and works what is at those sites, and may
+  set up only those. A command that a case of an exercise asks for says `exercise: true`, which needs Helm's #103, so update Helm first.
+  An exercise isn't taken away while its cases are open. What an exercise's site says on Relay about another project opens, clears and pages nothing.
 - An alarm that has no case can be put off until a day (areed145/relay#580): `POST /shelved` with an `entity` takes an `until` past `shelving.longest`, up to
   `deferral.longest`, from whoever may defer a repair. Its reason is a note on that thing, which reminds them when the time is up.
 - Notes and reminders (areed145/relay#580). A person keeps a note on a case, on a thing that has no case or on the shift, and can say when to be reminded: `20m`, `15:00`, `Friday`, or a date. A page

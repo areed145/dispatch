@@ -20,6 +20,7 @@ from dispatch.errors import WorkError
 from dispatch.helm import Helm, HelmLink
 from dispatch.models import CaseState, Step, Task, TaskState
 from dispatch.service import DispatchService
+from dispatch.setups import Setup
 
 from .conftest import config
 
@@ -45,12 +46,13 @@ class FakeHelm:
         self.refuses: str | None = None
         self.hides = self.keeps = False
         self.old = False  # from before keys
+        self.practice = True  # knows what an exercise is
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         if self.down:
             raise httpx.ConnectError("refused", request=req)
         if req.url.path == "/openapi.json":
-            fields = {"target": {}} if self.old else {"target": {}, "key": {}}
+            fields = {"target": {}} if self.old else {"target": {}, "key": {}} | ({"exercise": {}} if self.practice else {})
             return httpx.Response(200, json={"components": {"schemas": {"CommandIn": {"properties": fields}}}})
         path = req.url.path.split("/")[2:]
         body = json.loads(req.content or "{}")
@@ -460,3 +462,18 @@ def test_what_a_process_cant_say(steps: list[dict[str, Any]], why: str) -> None:
     with pytest.raises((ValidationError, ValueError), match=why):
         cfg: Config = config(processes={"cold": {"steps": steps}}, triggers=[])
         DispatchService(cfg, Database("memory"), MemoryBus("dispatch", "lake"))
+
+
+async def test_a_command_of_an_exercise_says_so_and_waits_for_a_helm_that_knows(svc: DispatchService, helm: FakeHelm) -> None:
+    await svc.set_up("field", Setup.model_validate({"namespace": "field", "exercise": True}), "adam")
+    helm.practice = False
+    of_it = await asked(svc, source={"service": "sigint", "site": "field"})
+    await svc.commands.tick()
+    assert helm.asks == 0
+    helm.practice = True
+    of_it = await asked(svc, source={"service": "sigint", "site": "field"})
+    await svc.commands.tick()
+    assert helm.only["case_id"] == of_it and helm.only["exercise"] is True
+    await asked(svc)
+    await svc.commands.tick()
+    assert [c.get("exercise") for c in helm.commands.values()] == [True, None]
