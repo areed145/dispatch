@@ -66,7 +66,7 @@ a case.
 - **Knock-ons** that join a case don't page. They update the page its root sent, without a sound: *with 24 knock-on
   alarms*.
 - **A knock-on more urgent than its case** rings at once, with a page of its own that names the alarm. It goes to whoever
-  has the case's open step. If nobody does, it goes to everyone paged about the case who hasn't answered, or else to a
+  has the case's open step, and while [several teams](processes.md#several-teams-at-once) have one, to each of them and whoever accepted the case. If nobody does, it goes to everyone paged about the case who hasn't answered, or else to a
   role that someone holds now, and climbs that role's levels: the one the step waits for, the alarm's own, then those of
   the process. If it clears before its page goes out, nothing is sent. One only *as* urgent as the case
   doesn't ring: an alarm that must never wait on another's case, such as gas, goes under the trigger's
@@ -75,6 +75,8 @@ a case.
   until `batch` is over and go as one that counts them and opens the triage queue. A more urgent one doesn't wait.
 - **A step that is one person's** has a page of its own, which opens its case. It is taken off their phone, without a sound,
   once the step isn't theirs to do: it is done, released, handed on, or its case is over. Claiming it leaves the page.
+- **Several teams' steps on one case** each have a page of their own, which says which part is theirs. Taking one leaves the others ringing. Somebody
+  who has several of those roles gets one page with all the parts.
 - **The next level** and an **overdue** page replace the page before them on a phone.
 - **A page about several cases** drops the ones someone took or that cleared, without a sound.
 

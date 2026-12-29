@@ -94,6 +94,17 @@ class Config(NodeConfig):
         return self
 
     @model_validator(mode="after")
+    def _one_accepts(self) -> Config:
+        """A site's setup is checked the same way (setups.check)."""
+        for t in (t for t in self.triggers if t.get("triage")):
+            for name in (t.get("process"), *(t.get("processes") or {}).values()):
+                steps = self.processes[name].options.get("steps") if name in self.processes else None
+                if steps and isinstance(steps[0], dict) and steps[0].get("branch"):
+                    who = f"trigger {t.get('name')!r} has one person accept its cases"
+                    raise ValueError(f"{who}, so {name!r} can't begin with a branch")
+        return self
+
+    @model_validator(mode="after")
     def _missed(self) -> Config:
         if self.visits and self.visits.process not in {*self.processes, *BUILTIN}:
             raise ValueError(f"visits start process {self.visits.process!r}, which isn't here")

@@ -63,7 +63,7 @@ from .models import (
 from .notes import Notes
 from .oncall import OnCall, Override, Shift, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging, site_of
-from .processes import NextSteps, Process, Processes, StepsProcess
+from .processes import NextSteps, Process, Processes, StepsProcess, together
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
 from .recovery import Recoveries
 from .retired import CONSUMER as RETIRED_CONSUMER
@@ -1609,6 +1609,7 @@ class DispatchService:
                 t.still_on = self.still_on.left(case) if ends else None
                 back = self.recovery.of(case) if ends else None
                 t.not_back = [m.name or m.id for m in back.missing] if back and back.missing else None
+                t.beside = self._beside_it(case, t) or None
         return tasks
 
     def _ends(self, case: Case, task: Task) -> bool:
@@ -1617,7 +1618,39 @@ class DispatchService:
             process = self.process_of(case)
         except LookupError:
             return False
-        return type(process) is StepsProcess and process.advance(case, task, {}).close is not None
+        return type(process) is StepsProcess and self.advance(process, case, task, {}).close is not None
+
+    def advance(self, process: Process, case: Case, task: Task, result: dict[str, Any]) -> NextSteps:
+        """What a process wants once a task is done. Where teams work side by side, that goes by who else is still at it."""
+        if type(process) is not StepsProcess:
+            return process.advance(case, task, result)
+        return process.advance(case, task, result, [t.step for t in self.open_tasks(case) if t.id != task.id])
+
+    def open_tasks(self, case: Case) -> list[Task]:
+        """Every open step of a case, an agent's too, the newest first."""
+        rows = self.db.query(
+            "SELECT * FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed') ORDER BY created DESC, id DESC",
+            (case.id,),
+        )
+        return [_task(r) for r in rows]
+
+    def has_branch(self, case: Case, task: Task) -> bool:
+        """Whether a step is one team's part of a case that others work at the same time."""
+        step = self.step_named(case, task.step)
+        return step is not None and step.branch is not None
+
+    def _beside_it(self, case: Case, task: Task) -> list[str]:
+        """The open steps of the other branches, in the order of the process. Nothing for a step that has no branch."""
+        try:
+            process = self.process_of(case)
+        except LookupError:
+            return []
+        steps = process.steps if isinstance(process, StepsProcess) else []
+        at = next((i for i, s in enumerate(steps) if s.name == task.step), None)
+        if at is None or not steps[at].branch:
+            return []
+        now_open = {t.step: t.title for t in self.open_tasks(case) if t.id != task.id}
+        return [now_open[steps[k].name] for k in together(steps, at) if steps[k].name in now_open]
 
     def case_detail(self, case_id: str) -> dict[str, Any]:
         if copy := self.sites.detail(case_id):
@@ -2402,7 +2435,8 @@ class DispatchService:
         queue = step.role or (f"agent:{step.agent}" if step.agent else None) or given or self.cfg.default_queue
         to = case.data.get(TO)
         # the first step that is not an agent's
-        if to and not str(queue).startswith("agent:") and not self._people_had_one(case):
+        # nor one team's part of a case, which nobody else can do
+        if to and not step.branch and not str(queue).startswith("agent:") and not self._people_had_one(case):
             if (
                 why := self.unheard_by(to, t) if AREA in case.data else self._unheard_role(self.cfg, to, False, t)
             ):  # someone held it when the alarm arrived
@@ -2478,12 +2512,24 @@ class DispatchService:
         )
         return _case(r) if r else None
 
-    def open_step(self, case: Case) -> Task | None:
-        """The case's open step that a person has or can take, the newest first; an agent's doesn't count."""
-        rows = self.db.query(
-            "SELECT * FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed') ORDER BY created DESC", (case.id,)
-        )
-        return next((t for t in map(_task, rows) if not (t.assignee or t.queue or "").startswith("agent:")), None)
+    def peoples_steps(self, case: Case) -> list[Task]:
+        """The open steps that a person has or can take, the newest first: several while teams work side by side."""
+        return [t for t in self.open_tasks(case) if not (t.assignee or t.queue or "").startswith("agent:")]
+
+    def open_step(self, case: Case, by: str | None = None, command: str | None = None) -> Task | None:
+        """The open step that something about a case is about: the one that asked for a ``command``, else ``by``'s own, else one
+        for a role of theirs, else one that asks for a decision, else the newest. An agent's doesn't count."""
+        found = self.peoples_steps(case)
+        if len(found) < 2:
+            return next(iter(found), None)
+        roles = self.roles_of(by) if by else []
+
+        def far(t: Task) -> tuple[bool, ...]:
+            asks = (step := self._step_of(case, t)) is not None and step.decision is not None
+            asked = command is not None and t.command is not None and t.command.id == command
+            return not asked, by is None or t.assignee != by, t.assignee is not None or t.queue not in roles, not asks
+
+        return min(found, key=far)
 
     def mark_task(self, task: Task, case: Case, text: str, actor: str) -> None:
         """Put something its holder should know on an open task."""
@@ -2598,7 +2644,7 @@ class DispatchService:
         with self.db.transaction():
             case = self.case(case_id)
             self.theirs_too(by, case)
-            self._decide(case, self.open_step(case) if case.state is CaseState.OPEN else None, by, made)
+            self._decide(case, self.open_step(case, by) if case.state is CaseState.OPEN else None, by, made)
         return self.case_detail(case_id)
 
     def _ready_to_close(self, case: Case) -> None:
@@ -2615,8 +2661,10 @@ class DispatchService:
         rows = [r for r in rows if ActorKind.of(r["assignee"]) is ActorKind.PERSON]
         if not rows:
             return None
-        has_it = next((r["assignee"] for r in rows if r["state"] == "claimed"), None)
-        return str(has_it or case.data.get("assignee") or rows[0]["assignee"])
+        has_it = [r["assignee"] for r in rows if r["state"] == "claimed"]
+        if case.data.get("assignee") in has_it[1:]:  # of several teams, whoever accepted the case answers for it
+            return str(case.data["assignee"])
+        return str(next(iter(has_it), None) or case.data.get("assignee") or rows[0]["assignee"])
 
     def _close(
         self, case: Case, outcome: str, state: CaseState, actor: str, stay: str | None = None, *, judged: bool = False
@@ -2879,7 +2927,7 @@ class DispatchService:
     def answered(self, task: Task, by: str) -> None:
         if self.paging:
             self.paging.answer(task.id, by)
-            self.paging.taken(task.case_id, by)
+            self.paging.taken(task, by)
 
     async def claim(self, task_id: str, person: str) -> Task:
         """Take a step. One that waits for someone is theirs: another person can take it only once it is offered to
@@ -3031,7 +3079,8 @@ class DispatchService:
         self.event("completed", task, case, by, step=task.step, result=result, **self._from_another(task, by))
         self.answered(task, by)
         process = self.process_of(case)
-        out = process.advance(case, task, result)
+        self.touch(case.id)  # one at a time: of two teams that finish together, the second has to see that the first has
+        out = self.advance(process, case, task, result)
         if out.close is None and isinstance(process, StepsProcess):
             made = [d.decided for d in self.decisions.of(case.id) if d.task_id == task.id]
             out = (process.chosen(task.step, made[-1]) if made else None) or out  # the last thing they said counts
@@ -3232,7 +3281,7 @@ class DispatchService:
             if priority is not None:
                 self._set_priority(case, priority, actor)
             if decision is not None:
-                self._decide(case, self.open_step(case), actor, decision)
+                self._decide(case, self.open_step(case, actor), actor, decision)
             if close is not None or cancel is not None:
                 self._ready_to_close(case)
                 self._not_waited(case, close_anyway, actor)
@@ -3287,7 +3336,7 @@ class DispatchService:
             case.triage, case.accepted = Triage.ACCEPTED, t
             self._triaged(case, Triage.ACCEPTED, by, accepted=iso(t))
             rows = self.db.query(
-                "SELECT * FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed') ORDER BY created LIMIT 1",
+                "SELECT * FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed') ORDER BY created, id LIMIT 1",
                 (case.id,),
             )
             task = _task(rows[0]) if rows else None
@@ -3314,7 +3363,7 @@ class DispatchService:
                 done = {"step": task.step, "result": {"triage": "accepted"}}
                 self.event("completed", task, case, by, **done, **self._from_another(task, by))
                 self.answered(task, by)
-                out = self.process_of(case).advance(case, task, {"triage": "accepted"})
+                out = self.advance(self.process_of(case), case, task, {"triage": "accepted"})
                 if out.close is None:
                     self._keep(case, by)
                 else:
