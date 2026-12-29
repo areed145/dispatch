@@ -16,6 +16,9 @@ versions follow [Semantic Versioning](https://semver.org/).
   shut were nobody's case. With `back_for: 15m` on a trigger and `sigint.url`, Dispatch asks Sigint how things are, says on the case how many are back and
   names the rest (`recovery`), closes it once all have been back that long, and puts an alarm of one of them on the same case. A person can close it
   sooner and says why (`close_anyway`). After `back_within` with nobody on it, a step opens. Off unless a trigger asks. Needs Sigint's `POST /ops/recovery`.
+- A step that asks for a decision can say what each option takes, costs and how often it works (`estimates`, with `worth` for what the loss is worth), so
+  that Seer can compare them (areed145/relay#635). `opens` names the later step that an option opens, in place of the next one.
+  Where a hub shows another site's work, update the hub first: an older one can't read a step with these.
 - Who is out at a place, and who is late to check in (areed145/relay#577). A person says where they are and until when, or somebody who hears them does.
   They are reminded when a check-in is due, and one that is missed opens a case that pages somebody else. `GET /cases/{id}/visits` lists who has said that they are
   where a case is. `GET /visits`, `/visits/sites`, `POST /visits`, `/visits/{id}/check-in` and `/end`, the MCP tools `list_visits` and `who_is_at_case`, and
