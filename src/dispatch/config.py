@@ -57,8 +57,9 @@ class Config(NodeConfig):
     lattice: LatticeLink = Field(default_factory=LatticeLink)
     # how long an offered handover may wait, and who hears when it waited too long
     handover: HandoverConfig = Field(default_factory=HandoverConfig)
-    # how long an alarm may be shelved, and which never are
+    # when its reminders wait for the morning
     notes: NotesConfig = Field(default_factory=NotesConfig)
+    # how long an alarm may be shelved, and which never are
     shelving: ShelvingConfig = Field(default_factory=ShelvingConfig)
     # how long a repair may be deferred, and who may
     deferral: DeferralConfig = Field(default_factory=DeferralConfig)

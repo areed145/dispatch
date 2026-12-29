@@ -59,6 +59,7 @@ CREATE INDEX IF NOT EXISTS dispatch_notes_remind ON dispatch_notes (remind)
 CLOCK = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DAY = re.compile(rf"(tomorrow|({'|'.join(DAYS)})[a-z]*)(?:\s+(\S+))?", re.IGNORECASE)
+DATE = re.compile(r"\d{4}-\d\d-\d\d")
 MORNING = "9:00"  # when a day is given without a time
 # there until it is done. One about a case that ended is over with it, unless its holder still wants to be reminded
 OPEN = (
@@ -119,9 +120,10 @@ class ShiftNote(BaseModel):
 
 def when(text: str, at: datetime, tz: tzinfo, notes: NotesConfig | None = None) -> datetime:
     """When to remind: after a while (``20m``), when the site's clock next says so (``15:00``), on a
-    day (``tomorrow``, ``Friday 14:00``; at nine without a time), or at a time in full. A while of more
-    than :data:`SOON` doesn't end in the site's night."""
+    day (``tomorrow``, ``Friday 14:00``; at nine without a time), or at a time in full. A day without a time, and
+    a while of more than :data:`SOON`, don't end in the site's night."""
     text = text.strip()
+    chosen = True
     if clock := CLOCK.fullmatch(text):
         local = at.astimezone(tz)
         then = local.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
@@ -131,14 +133,16 @@ def when(text: str, at: datetime, tz: tzinfo, notes: NotesConfig | None = None) 
         ahead = (DAYS.index(day[2].lower()) - local.weekday()) % 7 if day[2] else 1
         then = (local + timedelta(days=ahead)).replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
         then = then if then > local else then + timedelta(days=7)
+        chosen = day[3] is not None
     else:
         try:
             then = at + (ahead_by := parse_duration(text))
-            if notes and ahead_by > SOON:
-                then = notes.morning(then, tz)
+            chosen = ahead_by <= SOON
         except ValueError:
             try:
                 then = datetime.fromisoformat(text)
+                if DATE.fullmatch(text):
+                    then, chosen = datetime.combine(then, _time(MORNING)), False
             except ValueError:
                 raise WorkError(f"{text!r} is no time to be reminded: say 20m, 15:00, Friday or a date and time") from None
             then = then if then.tzinfo else then.replace(tzinfo=tz)
@@ -146,7 +150,7 @@ def when(text: str, at: datetime, tz: tzinfo, notes: NotesConfig | None = None) 
         raise WorkError("a reminder is for later: that time has passed")
     if then > at + LONGEST:
         raise WorkError(f"a reminder is at most {LONGEST.days} days ahead")
-    return then
+    return then if chosen or notes is None else notes.morning(then, tz)
 
 
 class Notes:

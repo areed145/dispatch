@@ -50,6 +50,7 @@ async def rang(svc: DispatchService, at: datetime) -> list[dict[str, Any]]:
         ("fri 14:00", "2027-01-01T20:00:00+00:00"),
         ("Monday 14:00", "2027-01-04T20:00:00+00:00"),  # today, half an hour ago
         ("2026-12-30T08:00", "2026-12-30T14:00:00+00:00"),
+        ("2026-12-30", "2026-12-30T15:00:00+00:00"),  # at nine, as nobody means midnight
         ("2026-12-30T08:00:00Z", "2026-12-30T08:00:00+00:00"),
     ],
 )
@@ -78,6 +79,17 @@ def test_what_is_no_time_to_remind(said: str) -> None:
 def test_a_reminder_waits_for_the_morning_unless_its_time_was_chosen(said: str, then: str) -> None:
     at, tz = datetime(2026, 12, 28, 20, 30, tzinfo=UTC), ZoneInfo("America/Chicago")
     assert when(said, at, tz, NotesConfig(night="22:00-07:00")) == datetime.fromisoformat(then)
+
+
+@pytest.mark.parametrize("said", ["tomorrow", "2026-12-29"])
+def test_a_day_without_a_time_waits_for_a_late_morning(said: str) -> None:
+    at, tz = datetime(2026, 12, 28, 20, 30, tzinfo=UTC), ZoneInfo("America/Chicago")
+    assert when(said, at, tz, NotesConfig(night="22:00-10:00")) == datetime(2026, 12, 29, 16, tzinfo=UTC)
+
+
+def test_the_longest_while_may_end_in_the_morning_after() -> None:
+    at, tz = datetime(2026, 12, 29, 8, 0, tzinfo=UTC), ZoneInfo("America/Chicago")
+    assert when("90d", at, tz, NotesConfig(night="22:00-07:00")).astimezone(tz).hour == 7
 
 
 def test_a_short_while_at_night_is_meant() -> None:

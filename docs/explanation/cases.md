@@ -72,7 +72,7 @@ ordered, look again on Friday") or on the shift ("the water is off until the plu
 - A note belongs to its `holder`, first whoever wrote it. It is there until somebody says it is done. One on a case shows there, and is over
   with the case. One on a thing shows on every open case about that thing until it is done.
 - With `remind`, its holder is paged then, once: after a while (`20m`), at a time on the site's clock (`15:00`), on a day (`tomorrow` or
-  `Friday`, at nine, or `Friday 14:00`), or at a date and time. It
+  `Friday`, at nine, or `Friday 14:00`), or at a date (at nine too) and time. It
   reminds also when the case is over or set aside, and can be asked for again.
 - With `notes.night` in the settings, such as `22:00-07:00`, a reminder that would come at night waits for the morning, and the note says so at once.
   It comes at night only when the person chose that time (`3:00`, or a date and time) or said a while of three hours or less. A site where
