@@ -605,7 +605,7 @@ class DispatchService:
             areas = (t.get("areas") or {}).get("roles") or {}
             out |= {str(q) for q in (t.get("queue"), *areas.values()) if q}
             if t.get("type", "rule") != "rule":  # only the plug-in knows which of its options is a role
-                out |= set[str]().union(*map(words, t.values()))
+                out |= set[str]().union(*(words(v) for k, v in t.items() if k not in ("type", "name")))
         if cfg.paging:
             levels = [x.to for rungs in cfg.paging.escalation.values() for x in rungs]
             out |= {*cfg.paging.escalation, *levels, *(r.to for r in cfg.paging.events if r.to)}
