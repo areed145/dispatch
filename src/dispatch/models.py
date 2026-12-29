@@ -150,9 +150,17 @@ class StepDecision(BaseModel):
         description="The later step that an option opens, by its words, or by `*` for anything else; the next one when left out",
     )
 
+    unsafe_while: dict[str, dict[str, str]] | None = Field(
+        None, description="By an option's words: the alarms that make it unsafe while they are on at the site, each with why"
+    )
+
     @model_validator(mode="after")
     def _of_its_options(self) -> StepDecision:
-        for what, names in (("estimates", self.estimates or {}), ("opens", self.opens or {})):
+        whys = [(a, why) for alarms in (self.unsafe_while or {}).values() for a, why in alarms.items()]
+        if any(not a.strip() or not why.strip() or len(why) > 300 for a, why in whys):
+            raise ValueError("unsafe_while names an alarm, and says why in at most 300 characters")
+        for what in ("estimates", "opens", "unsafe_while"):
+            names = getattr(self, what) or {}
             if unknown := [n for n in names if n not in self.options and (what, n) != ("opens", "*")]:
                 raise ValueError(f"{what} names {unknown[0]!r}, which isn't one of the step's options")
         for name in self.estimates or {}:
@@ -294,6 +302,14 @@ class Copied(BaseModel):
     reachable: bool
 
 
+class Unsafe(BaseModel):
+    """An alarm that is on, and why an option isn't safe while it is."""
+
+    alarm: str
+    title: str
+    why: str
+
+
 class Task(BaseModel):
     id: str
     case_id: str
@@ -310,6 +326,7 @@ class Task(BaseModel):
     mark: str | None = None  # something its holder should know, such as a command that wasn't approved in time
     offer: Offer | None = None  # who it is offered to, while they haven't answered
     decision: StepDecision | None = None  # set while the task can't be done without a decision
+    unsafe: dict[str, list[Unsafe]] | None = None  # the options that an alarm makes unsafe now, by their words
     aside: Aside | None = None  # set while nobody is paged about its case
     still_on: StillOn | None = None  # set while finishing it would close the case with alarms still on
     not_back: list[str] | None = None  # what isn't back yet, on a task whose end would close the case if it were

@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from relay import Envelope, Source
 
 from dispatch.bus import MemoryBus
 from dispatch.config import Config
 from dispatch.console import expects
-from dispatch.db import Database
-from dispatch.decisions import DecisionMade
+from dispatch.db import Database, now
+from dispatch.decisions import MOST, DecisionEvidence, DecisionMade
+from dispatch.errors import WorkError
 from dispatch.models import Step, StepDecision
 from dispatch.processes import StepsProcess
+from dispatch.recipients import RecipientRule
 from dispatch.service import DispatchService
 
 TOW, REPAIR, ELSE = "Tow it clear", "Repair it where it stands", "Something else"
@@ -110,3 +114,266 @@ def test_the_console_says_what_is_expected() -> None:
     assert expects(d, TOW) == "takes 1h, 2h at most, costs 3,500 $, works 100% of the time; needs The tow crew"
     assert expects(d, REPAIR).endswith(f"works 50% of the time; else {TOW}; risk: It can fail again; opens repair")
     assert expects(d, ELSE) == "opens inspect"
+
+
+# -- what isn't safe now (areed145/relay#671)
+GAS = {"unsafe_while": {TOW: {"gas": "An engine can set gas off"}, REPAIR: {"gas": "Nobody goes in", "fog": "Nobody sees them"}}}
+ALARM: dict[str, Any] = {"close_on": ["cleared"], "steps": [{"name": "respond", "role": "ops"}]}
+LOUD: dict[str, Any] = {
+    "name": "alarms", "open": "sigint.*.alert.opened", "close": "sigint.*.alert.closed", "process": "alarm",
+    "key": ["data.alert_id"], "feedback": "data.alert_id", "title": "{data[record]} is on", "triage": True,
+}  # fmt: skip
+
+
+async def runway(**trigger: Any) -> tuple[DispatchService, str]:
+    """A step with options that gas makes unsafe, at an airport that hears its own alarms."""
+    steps = [STEPS[0] | {"decision": DECIDES | GAS}, *STEPS[1:]]
+    raw = {"site": "airport", "store": "memory", "processes": {"runway": {"steps": steps}, "alarm": ALARM},
+           "triggers": [LOUD | trigger], "roles": {"ivy": ["ops"]}}  # fmt: skip
+    s = DispatchService(Config.model_validate(raw), Database("memory"), MemoryBus("dispatch", "airport"))
+    await s.connect()
+    return s, (await s.start_case("runway", "Stuck")).id
+
+
+def unsafe(svc: DispatchService, case_id: str) -> dict[str, list[str]]:
+    [task] = svc.case_detail(case_id)["tasks"]
+    return {o: [x["alarm"] for x in xs] for o, xs in (task["unsafe"] or {}).items()}
+
+
+async def alarm(
+    svc: DispatchService, what: str, i: str, record: str = "gas", site: str = "airport", about: str | None = None
+) -> None:
+    data = {"alert_id": i, "record": record} | ({"site": about} if about else {})
+    env = Envelope(kind=f"sigint.alert.{what}", source=Source(service="sigint", site=site), entities=["ent_1"], data=data)
+    bus: Any = svc.bus
+    await bus.deliver(env)
+
+
+async def test_an_option_is_unsafe_while_its_alarm_is_on_in_any_case_of_the_site() -> None:
+    svc, case = await runway()
+    assert unsafe(svc, case) == {}
+    await alarm(svc, "opened", "g-1")
+    await alarm(svc, "opened", "f-1", "fog")
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["fog", "gas"]}
+    [task] = svc.case_detail(case)["tasks"]
+    says = {"alarm": "gas", "title": "gas is on", "why": "An engine can set gas off"}
+    assert task["unsafe"][TOW] == [says]
+    await alarm(svc, "closed", "g-1")
+    assert unsafe(svc, case) == {REPAIR: ["fog"]}
+
+
+async def test_another_sites_alarm_makes_nothing_unsafe() -> None:
+    svc, case = await runway()
+    await alarm(svc, "opened", "g-1", site="harbor")
+    await alarm(svc, "opened", "g-2", about="harbor")  # a hub's Sigint watches several sites
+    assert unsafe(svc, case) == {}
+
+
+async def test_an_alarm_counts_at_the_site_it_is_about() -> None:
+    svc, case = await runway()
+    await alarm(svc, "opened", "g-1", site="hub", about="airport")
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+
+
+async def test_an_alarm_that_came_back_in_a_new_case_is_over_when_it_clears() -> None:
+    svc, case = await runway()
+    for _ in range(2):
+        await alarm(svc, "opened", "g-1")
+        [gas] = [c for c in svc.cases() if c.data.get("record") == "gas" and c.state == "open"]
+        await svc.update_case(gas.id, "ivy", close="done")
+    await alarm(svc, "opened", "g-1")
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+    await alarm(svc, "closed", "g-1")
+    assert unsafe(svc, case) == {}
+
+
+async def test_two_alarms_with_one_id_both_count() -> None:
+    svc, case = await runway()
+    await alarm(svc, "opened", "x-1", "fog")
+    await alarm(svc, "opened", "x-1")
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["fog", "gas"]}
+    await alarm(svc, "closed", "x-1")
+    assert unsafe(svc, case) == {REPAIR: ["fog"]}, "its close names which one is over"
+    await alarm(svc, "closed", "x-1", "fog")
+    assert unsafe(svc, case) == {}
+
+
+async def test_an_alarm_counts_between_the_shelf_and_its_case() -> None:
+    svc, case = await runway()
+    await svc.shelf.shelve("gas", "ivy", until=now() + timedelta(hours=1), reason="Testing the detector")
+    await alarm(svc, "opened", "g-1")
+    svc.db.execute("DELETE FROM dispatch_shelved_alerts")  # taken off the shelf, and its case isn't open yet
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+
+
+async def test_an_alarm_of_a_trigger_without_a_close_counts_until_its_case_ends() -> None:
+    svc, case = await runway(close=None)
+    await alarm(svc, "opened", "g-1")
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+    [gas] = [c for c in svc.cases() if c.data.get("record") == "gas"]
+    await svc.update_case(gas.id, "ivy", close="done")
+    assert unsafe(svc, case) == {}
+
+
+async def test_a_close_that_came_first_leaves_nothing_on() -> None:
+    svc, case = await runway()
+    await alarm(svc, "closed", "g-1")
+    await alarm(svc, "opened", "g-1")
+    assert unsafe(svc, case) == {}
+
+
+async def test_the_alarms_of_open_cases_are_known_after_an_update() -> None:
+    svc, case = await runway()
+    await alarm(svc, "opened", "g-1")
+    svc.db.execute("DELETE FROM dispatch_standing")  # as before Dispatch kept them
+    svc.standing.catch_up()
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+
+
+async def test_a_step_isnt_done_when_what_was_decided_became_unsafe() -> None:
+    svc, case = await runway()
+    [task] = svc.case_detail(case)["tasks"]
+    await svc.decide(case, "ivy", DecisionMade(decided=TOW))
+    assert svc.task(task["id"]).decision is None
+    await alarm(svc, "opened", "g-1")
+    assert (asked := svc.task(task["id"])).decision and asked.unsafe, "it asks again"
+    with pytest.raises(WorkError, match="decide again, .* it isn't safe now. gas is on"):
+        await svc.complete(task["id"], "ivy")
+    await svc.decide(case, "ivy", DecisionMade(decided=TOW, why="I measured by hand, and there is none"))
+    assert "Not safe then. gas is on" in str(svc.case_detail(case)["decisions"])
+    await svc.complete(task["id"], "ivy")
+
+
+async def test_an_alarm_whose_case_was_closed_or_shelved_still_counts_and_a_declined_one_doesnt() -> None:
+    svc, case = await runway()
+    await alarm(svc, "opened", "g-1")
+    [gas] = [c for c in svc.cases() if c.data.get("record") == "gas"]
+    await svc.update_case(gas.id, "ivy", close="done")
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+    await alarm(svc, "closed", "g-1")
+    assert unsafe(svc, case) == {}
+    await svc.shelf.shelve("gas", "ivy", until=now() + timedelta(hours=1), reason="Testing the detector")
+    await alarm(svc, "opened", "g-2")
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+    await alarm(svc, "closed", "g-2")
+    assert unsafe(svc, case) == {}
+    await alarm(svc, "opened", "f-1", "fog")
+    [fog] = [c for c in svc.cases() if c.data.get("record") == "fog"]
+    await svc.decline(fog.id, "ivy", "A dirty lens")
+    assert unsafe(svc, case) == {}
+
+
+async def test_an_unsafe_option_is_taken_only_with_a_reason() -> None:
+    svc, case = await runway()
+    [task] = svc.case_detail(case)["tasks"]
+    await alarm(svc, "opened", "g-1")
+    with pytest.raises(WorkError, match="say why: it isn't safe now. gas is on: An engine can set gas off"):
+        await svc.complete(task["id"], "ivy", decision=DecisionMade(decided=TOW))
+    with pytest.raises(WorkError, match="isn't safe now"):
+        await svc.decide(case, "ivy", DecisionMade(decided=TOW))
+    await svc.complete(task["id"], "ivy", decision=DecisionMade(decided=TOW, why="I measured by hand, and there is none"))
+    assert svc.case_detail(case)["decisions"][0]["decided"] == TOW
+
+
+async def test_a_hub_hears_that_an_option_became_unsafe(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc, case = await runway()
+    touched: list[str] = []
+    monkeypatch.setattr(svc, "touch", touched.append)
+    await alarm(svc, "opened", "g-1")
+    assert touched == [case]
+    await alarm(svc, "closed", "g-1")
+    assert touched == [case, case]
+
+
+async def test_a_hub_hears_it_of_an_alarm_on_the_shelf_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc, case = await runway()
+    await svc.shelf.shelve("gas", "ivy", until=now() + timedelta(hours=1), reason="Testing the detector")
+    touched: list[str] = []
+    monkeypatch.setattr(svc, "touch", touched.append)
+    await alarm(svc, "opened", "g-1")
+    await alarm(svc, "closed", "g-1")
+    assert touched == [case, case]
+
+
+async def another(svc: DispatchService, *triggers: dict[str, Any], **extra: Any) -> DispatchService:
+    """The same database, started again with other triggers."""
+    raw = svc.file.model_dump(mode="json", exclude_unset=True) | {"triggers": list(triggers)} | extra
+    s = DispatchService(Config.model_validate(raw), svc.db, MemoryBus("dispatch", "airport"))
+    await s.connect()
+    return s
+
+
+async def test_what_waits_somewhere_is_known_after_an_update_too() -> None:
+    svc, case = await runway(again="1h")
+    await svc.shelf.shelve("gas", "ivy", until=now() + timedelta(hours=1), reason="Testing the detector")
+    await alarm(svc, "opened", "g-1")
+    await alarm(svc, "opened", "f-1", "fog")
+    [fog] = [c for c in svc.cases() if c.data.get("record") == "fog"]
+    await svc.update_case(fog.id, "ivy", close="done")
+    svc.db.execute("DELETE FROM dispatch_standing")  # as before Dispatch kept them
+    svc.standing.catch_up()
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["fog", "gas"]}
+
+
+async def test_an_alarm_that_pages_quietly_counts_each_time() -> None:
+    svc, case = await runway()
+    svc = await another(svc, LOUD, paging={"batch": "0s", "escalation": {"ops": [{"to": "ops"}]}})
+    await svc.set_recipient("gas", RecipientRule(trigger="alarms", to="ops", quiet=True), "ivy")
+    for _ in range(2):
+        await alarm(svc, "opened", "g-1")
+        assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+        await alarm(svc, "closed", "g-1")
+        assert unsafe(svc, case) == {}
+
+
+async def test_an_alarm_that_nobody_could_end_isnt_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc, case = await runway(close=None)
+    monkeypatch.setattr(svc, "is_off", lambda kind, name: True)
+    await alarm(svc, "opened", "g-1")
+    assert unsafe(svc, case) == {}
+
+
+async def test_an_alarm_of_a_trigger_that_is_gone_counts_until_its_case_ends() -> None:
+    svc, case = await runway()
+    await alarm(svc, "opened", "g-1")
+    [gas] = [c for c in svc.cases() if c.data.get("record") == "gas"]
+    svc = await another(svc, LOUD | {"name": "renamed"})
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+    await svc.update_case(gas.id, "ivy", close="done")
+    assert unsafe(await another(svc, LOUD), case) == {}, "and it isn't on again when the trigger is back"
+
+
+async def test_what_was_not_safe_is_kept_beside_much_evidence() -> None:
+    svc, case = await runway()
+    [task] = svc.case_detail(case)["tasks"]
+    await alarm(svc, "opened", "g-1")
+    much = [DecisionEvidence(kind="note", source="ivy", ref=str(i), text="Seen") for i in range(MOST)]
+    await svc.decide(case, "ivy", DecisionMade(decided=TOW, why="I measured by hand", evidence=much))
+    await svc.complete(task["id"], "ivy")
+
+
+async def test_an_alarm_on_the_shelf_counts_while_its_trigger_is_away() -> None:
+    svc, case = await runway()
+    await svc.shelf.shelve("gas", "ivy", until=now() + timedelta(hours=1), reason="Testing the detector")
+    await alarm(svc, "opened", "g-1")
+    await alarm(svc, "opened", "f-1", "fog")
+    svc = await another(await another(svc), LOUD)
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["fog", "gas"]}
+
+
+async def test_an_alarm_doesnt_stay_on_when_its_trigger_loses_its_close() -> None:
+    svc, case = await runway(again=None)
+    await alarm(svc, "opened", "g-1")
+    [gas] = [c for c in svc.cases() if c.data.get("record") == "gas"]
+    await svc.update_case(gas.id, "ivy", close="done")
+    assert unsafe(await another(svc, LOUD | {"close": None, "again": None}), case) == {}
+
+
+async def test_an_alarm_back_from_the_shelf_that_opens_nothing_isnt_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc, case = await runway(close=None)
+    shelved = await svc.shelf.shelve("gas", "ivy", until=now() + timedelta(hours=1), reason="Testing the detector")
+    await alarm(svc, "opened", "g-1")
+    assert unsafe(svc, case)
+    monkeypatch.setattr(svc, "is_off", lambda kind, name: True)
+    await svc.shelf.take_back(shelved.id, "ivy")
+    assert unsafe(svc, case) == {}

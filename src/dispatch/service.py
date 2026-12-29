@@ -39,13 +39,27 @@ from .config import Config
 from .consumers import Consumers, Wanted, owner
 from .db import Database, dumps, iso, loads, now, parse_time
 from .decisions import MOST as MOST_EVIDENCE
-from .decisions import Decision, DecisionMade, DecisionStore, followed, known_evidence
+from .decisions import Decision, DecisionEvidence, DecisionMade, DecisionStore, followed, known_evidence
 from .errors import WorkError
 from .handover import Handovers, HandoverState
 from .helm import Helm
 from .lattice import Lattice, Reach
 from .measures import MOST_DAYS, Measures, measure
-from .models import MOST_LOST, ActorKind, Aside, Case, CaseState, Loss, Priority, Step, StepDecision, Task, TaskState, Triage
+from .models import (
+    MOST_LOST,
+    ActorKind,
+    Aside,
+    Case,
+    CaseState,
+    Loss,
+    Priority,
+    Step,
+    StepDecision,
+    Task,
+    TaskState,
+    Triage,
+    Unsafe,
+)
 from .notes import Notes
 from .oncall import OnCall, Override, Shift, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging, site_of
@@ -73,6 +87,7 @@ from .shelf import Shelf
 from .sigint import Sigint
 from .sites import ADDED_COLUMNS as COPY_COLUMNS
 from .sites import Hub, Sites
+from .standing import StandingAlarms
 from .still_on import StillOnAlarms
 from .triggers import AreaRule, Group, RuleTrigger, Trigger, covering, fits, lookup, site_about
 from .visits import Visits, VisitsConfig
@@ -166,6 +181,7 @@ CREATE TABLE IF NOT EXISTS dispatch_overrides (
 # A case's members: every alert counted against it, by the id its trigger gives it, open or cleared.
 ALERTS = "_alerts"
 RANG = "_rang"  # the alarms that rang since they joined a case that was set aside, by alert
+UNSAFE = "safety"  # the evidence on a decision for what a step says isn't safe while an alarm is on
 MERGED_INTO = "_merged_into"
 ENDED_RETIRED = "_ended_retired"  # one of its alarms ended because what it watched is gone, so a person closes the case
 # What a case may be joined on: the trigger that opened it and the entity its first alert is about, or is a knock-on of.
@@ -346,6 +362,7 @@ class DispatchService:
         self.shelf = Shelf(self)
         self.notes = Notes(self)
         self.settling = Settling(self)
+        self.standing = StandingAlarms(self)
         self.still_on = StillOnAlarms(self)
         self.recovery = Recoveries(self)
         self.retired = RetiredThings(self)
@@ -375,6 +392,8 @@ class DispatchService:
         sound, self.left_out = self._sound(self.setups.rows())
         self._use(self._running(sound))
         self._keep_steps()
+        self.standing.catch_up()
+        self.standing.tidy()
         for site, why in self.left_out.items():
             log.error("%s's setup is left out: %s", site, why)
         self._tasks: list[asyncio.Task[None]] = []
@@ -1341,6 +1360,7 @@ class DispatchService:
 
     async def _put_to_work(self, run: Running) -> None:
         self._use(run)
+        self.standing.tidy()
         if self._reading.is_set():  # else connect() subscribes what is there by then
             await self._subscribe()
 
@@ -1398,7 +1418,7 @@ class DispatchService:
         elif trigger := next((t for t in self.triggers if t.name == source), None):
             if isinstance(trigger, RuleTrigger):
                 with caused_by(env.id):
-                    await trigger.handle(env, self, into=into, settled=settled)
+                    await trigger.handle(env, self, into=into, settled=settled, again=True)
             else:
                 await self._handler(source)(env)
             return
@@ -1581,6 +1601,7 @@ class DispatchService:
             if t.open:
                 case = cases.get(t.case_id) or cases.setdefault(t.case_id, self.case(t.case_id))
                 t.decision = self._undecided(case, t)
+                t.unsafe = self.standing.unsafe(case, t.decision) or None
                 if t.case_id not in quiet:
                     quiet[t.case_id] = self.shelf.aside(case)
                 t.aside = quiet[t.case_id]
@@ -2502,10 +2523,21 @@ class DispatchService:
         if step is None:
             return None
         if step.decision is not None:
-            return None if any(d.task_id == task.id for d in self.decisions.of(case.id)) else step.decision
+            made = any(d.task_id == task.id for d in self.decisions.of(case.id))
+            return None if made and not self._overtaken(case, task) else step.decision
         if self.commands.came_of(task) and self.lacks_decision(case):  # Dispatch left it for that
             return StepDecision()
         return StepDecision() if self._asks(case, step) else None
+
+    def _overtaken(self, case: Case, task: Task) -> Unsafe | None:
+        """What made the last decision on an open step unsafe since somebody took it."""
+        step = self.step_named(case, task.step)
+        if not (unsafe := self.standing.unsafe(case, step.decision if step else None)):
+            return None
+        for d in [d for d in self.decisions.of(case.id) if d.task_id == task.id][-1:]:
+            known = {e.ref for e in d.evidence if e.kind == UNSAFE}
+            return next((x for x in unsafe.get(d.decided, []) if x.alarm[:200] not in known), None)
+        return None
 
     def _asks(self, case: Case, step: Step) -> bool:
         """Whether a person has to decide something on a step that opens now, so it can't go to an agent."""
@@ -2530,6 +2562,13 @@ class DispatchService:
         offered = step.decision.options if step and step.decision else []
         if not made.why and made.decided not in offered:
             raise WorkError("say why: " + ("it isn't one of the step's own options" if offered else "that is worth keeping"))
+        against = self.standing.unsafe(case, step.decision if step else None).get(made.decided, [])
+        if against and not made.why:
+            raise WorkError(f"say why: it isn't safe now. {against[0].title}: {against[0].why}")
+        known = [
+            DecisionEvidence(kind=UNSAFE, source="dispatch", ref=x.alarm[:200], text=f"Not safe then. {x.title}: {x.why}")
+            for x in against
+        ]
         rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (case.id,))
         evidence = known_evidence(case, self.alerts_of(case) if alerts is None else alerts, [_task(r) for r in rows])
         room = max(0, MOST_EVIDENCE - len(made.evidence))  # what they point at goes before what the case has anyway
@@ -2543,7 +2582,7 @@ class DispatchService:
             decided=made.decided,
             why=made.why,
             options=list(dict.fromkeys([*offered, *(x for o in made.options if (x := o.strip()))])),
-            evidence=evidence[:room] + made.evidence,
+            evidence=known + evidence[: max(0, room - len(known))] + made.evidence,
             rule=followed(case, task, step, made.decided),
             by=by,
             at=now(),
@@ -2594,6 +2633,7 @@ class DispatchService:
             self.still_on.forget(case)  # an earlier case may have begun a wait for the same alarm
             self.shelf.declined(self._false(case))  # nor does one come back that was shelved, and is the same alarm
         self.recovery.closed(case.id)
+        self.standing.ended(case)
         had = self._on_it(case) if state is CaseState.CLOSED else None  # before its open steps are cancelled
         owed = had if had and self.lacks_decision(case) else None
         rows = self.db.query(
@@ -2962,6 +3002,8 @@ class DispatchService:
                     raise WorkError("the result doesn't fit the task's form: " + "; ".join(errors))
             if decision is not None:
                 self._decide(case, task, by, decision)
+            elif new := self._overtaken(case, task):
+                raise WorkError(f"decide again, and say why if it stays the same: it isn't safe now. {new.title}: {new.why}")
             elif (asked := self._undecided(case, task)) is not None:
                 choose = f": {', '.join(asked.options)}, or something else and why" if asked.options else ", and why"
                 raise WorkError(f"say what was decided on {task.title!r}{choose}")
@@ -3079,6 +3121,11 @@ class DispatchService:
         """Whether an alert is one of an open case's already, and still on."""
         case = self._case_of(key, member)
         return case is not None and case.state is CaseState.OPEN
+
+    def close_waits(self, key: str, member: str) -> bool:
+        """Whether an alert's close came before its open, and is held for it."""
+        sql = "SELECT 1 AS x FROM dispatch_held WHERE key = ? AND member = ? AND until >= ?"
+        return self.db.one(sql, (key, member, iso(now()))) is not None
 
     def drop_held(self, key: str, member: str) -> bool:
         """Forget a close that came before its open, if one is held."""
@@ -3292,7 +3339,10 @@ class DispatchService:
             self._triaged(case, Triage.DECLINED, by, reason=reason)
             self._decide(case, None, by, self._triage_decision("Not a real problem", reason or "Declined in triage"))
             self._close(case, "declined", CaseState.CANCELLED, by, judged=True)
-            self.shelf.declined(self._false(case))
+            false = self._false(case)
+            self.shelf.declined(false)
+            for source, members in false.items():
+                self.standing.went_off(source, *members)
             # the root was a false alarm, so these were not its consequences: they still need someone
             for r in self._left_after(case):
                 s: dict[str, Any] = loads(r["start"])

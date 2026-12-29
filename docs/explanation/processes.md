@@ -78,6 +78,27 @@ listed and not compared. An option may only skip ahead, so a case can't go round
 Deciding otherwise once the step is done is kept with the case, and doesn't move it. A step it opens can be one that
 [asks Helm for a command](#asking-helm-for-a-command), with Helm's checks and approvals as always.
 
+### What isn't safe now
+
+The option that costs least can be the wrong one, such as starting a compressor again while there is gas in its building. A step says which alarms
+make an option unsafe, by the names of their records, and why:
+
+```yaml
+          unsafe_while:
+            Tow it clear: {lightning: Nobody works on the ramp with lightning near}
+```
+
+While such an alarm is on at the case's site, the open task has `unsafe`: the option, the alarm and why. Seer then leaves the option out of the
+comparison, with those that fall back on it, and Conn shows the reason where the price was. Dispatch takes the option only from a person who says why, and keeps the alarm with the decision. A
+command still goes through Helm.
+
+An alarm counts from when its trigger hears it until that hears it close, whatever became of its case: also when the case was closed, when
+the alarm is shelved or waits to settle, when it only sends a quiet page, and when a person turned its trigger off. One that a person declined doesn't, until
+it goes off again. With no `close` on the trigger, or no such trigger any more, an alarm counts only while it is in an open case. It counts for the whole site it is about, because Dispatch doesn't know
+how far gas or lightning reaches. When one goes on between a decision and the end of the step, the step isn't done before somebody decides again.
+
+Dispatch can't tell a wrong name from an alarm that is quiet, so try each one.
+
 ## Asking Helm for a command
 
 A step can ask Helm to change something, and wait for what comes of it:

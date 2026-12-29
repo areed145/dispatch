@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- An option can be unsafe while an alarm is on (areed145/relay#671): `unsafe_while` on a step's decision names the alarms and why. The open task then has
+  `unsafe`, and such an option is only taken with a reason. Where a hub shows another site's work, update the hub first.
 - A caller can read one project's cases and nothing else (#173): `cases_of: home` on an entry of `http.callers`. It gets that project's cases, what was
   decided on them, and steps given to it there. Any other route is refused, and another project's case isn't there for it.
   A `cases_of` or `exercises` with nothing after it is refused when Dispatch starts, since it would be no limit at all.
