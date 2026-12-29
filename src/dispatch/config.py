@@ -42,6 +42,15 @@ class Http(HttpConfig):
 
 class Config(NodeConfig):
     http: Http = Field(default_factory=Http)
+
+    @model_validator(mode="after")
+    def _practice(self) -> Config:
+        real = {*self.roles, *(p for shifts in self.on_call.rotas.values() for s in shifts for p in s.people)}
+        for c in self.http.callers:
+            if c.exercises and (self.site in c.exercises or c.name in real):
+                what = f"{self.site} is this node's own site" if self.site in c.exercises else "this file gives them a role"
+                raise ValueError(f"{c.name} is for exercises, and {what}, which is real")
+        return self
     # the OpenID Connect provider people sign in with; without it, names in requests are taken as given
     sign_in: SignInConfig | None = None
     processes: dict[str, ProcessConfig] = Field(default_factory=dict)

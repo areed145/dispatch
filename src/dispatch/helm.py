@@ -55,7 +55,7 @@ class Helm:
         self.link = link
         self.transport = transport
         self._http: httpx.AsyncClient | None = None
-        self._keys = False
+        self._fields: set[str] = set()  # what its requests may say
 
     @property
     def configured(self) -> bool:
@@ -92,12 +92,13 @@ class Helm:
             return []
         return list(await self._call("GET", "/commands", params={"state": "pending", "owner": person, "limit": 1000}))
 
-    async def takes_keys(self) -> bool:
-        """Whether this Helm makes one command of asking twice with the same key. An older one takes no notice of it."""
-        if not self._keys:
+    async def takes(self, *fields: str) -> bool:
+        """Whether this Helm knows all of these fields of a request: ``key``, which makes one command of asking twice, and
+        ``exercise``, which refuses a thing that is real. An older one takes no notice of what it doesn't know."""
+        if not self._fields.issuperset(fields):
             schemas = ((await self._call("GET", "/openapi.json")).get("components") or {}).get("schemas") or {}
-            self._keys = "key" in ((schemas.get("CommandIn") or {}).get("properties") or {})
-        return self._keys
+            self._fields = set((schemas.get("CommandIn") or {}).get("properties") or {})
+        return self._fields.issuperset(fields)
 
     async def request(self, **asked: Any) -> dict[str, Any]:
         """Ask for a command, or get the one already asked for with the same ``key``."""

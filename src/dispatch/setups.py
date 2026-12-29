@@ -66,6 +66,19 @@ class SetupPaging(Model):
     events: list[PageRule] = Field(default_factory=list)
 
 
+class NotTheirs(Exception):
+    """A setup that whoever sends it may not touch: they are for exercises, and it is another site's or names what is real."""
+
+
+def words(body: Any) -> set[str]:
+    """Every text and name in a setup, whole: whatever key a role or a person stands under, it is among them."""
+    if isinstance(body, dict):
+        return set(body).union(*map(words, body.values()))
+    if isinstance(body, list):
+        return set[str]().union(*map(words, body))
+    return {body} if isinstance(body, str) else set()
+
+
 class Setup(Model):
     """What one site adds, in the config file's own shape."""
 
