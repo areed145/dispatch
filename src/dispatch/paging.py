@@ -574,7 +574,9 @@ class Paging:
         data: dict[str, Any] = {"site": site, "entities": entities}
         if self.svc.exercise(site) is not None:
             data["exercise"] = site
-        self._add(ref, "event", case=None, person=person, title=title, message=message, data=data, priority=Priority.HIGH)
+        self._add(
+            ref, "event", case=None, person=person, about="visit", title=title, message=message, data=data, priority=Priority.HIGH
+        )
 
     def tell(
         self,

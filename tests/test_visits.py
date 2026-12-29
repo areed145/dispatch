@@ -226,6 +226,7 @@ async def test_an_exercise_keeps_its_own() -> None:
     }  # fmt: skip
     await svc.set_up("northfield", Setup.model_validate(crew), "sol")
     v = await out(svc, "nora")
+    assert v.exercise and (await field())[0].visits.find() == []
     assert (v.site, [x.id for x in svc.visits.find(project="field")], svc.visits.find(project="home")) == (
         "northfield",
         [v.id],
@@ -240,7 +241,10 @@ async def test_an_exercise_keeps_its_own() -> None:
     await rung(svc)
     bus: Any = svc.bus
     pages = [e.data for e in bus.published if e.kind == "work.page.requested"]
-    assert [(p["exercise"], p["quiet"], p["to"]) for p in pages] == [(True, True, ["nora"]), (True, True, ["omar2"])]
+    assert [(p["exercise"], p["quiet"], p["to"], p["about"]) for p in pages] == [
+        (True, True, ["nora"], "visit"),
+        (True, True, ["omar2"], "case"),
+    ]
     await svc.visits.end(v.id, "nora")
     await svc.take_down("northfield", "sol")
 
@@ -280,7 +284,7 @@ async def test_over_http() -> None:
         assert r.status_code == 201 and r.json()["place_name"] == "LT-STATION"
         i = r.json()["id"]
         assert [v["id"] for v in http.get("/visits").json()] == [i]
-        assert http.get("/visits/sites").json() == [{"site": "hub", "every": "1h", "grace": "10m"}]
+        assert http.get("/visits/sites").json() == [{"site": "hub", "every": "1h", "grace": "10m", "exercise": False}]
         case = http.post("/cases", json={"process": "alarm", "title": "Gas", "entities": ["lt-gas"]}).json()
         got = http.get(f"/cases/{case['id']}/visits").json()
         assert [v["person"] for v in got["visits"]] == ["sol"] and got["kept"]

@@ -17,7 +17,7 @@ the one before. Two contractors need two names.
 
 | | What happens |
 |---|---|
-| The check-in is due | They are reminded on their phone |
+| The check-in is due | They are reminded on their phone. The page is about a `visit`, for [the link](https://areed145.github.io/relay/how-to/page-people/) that a tap opens |
 | They check in, or somebody hears from them | The next one is due after `every`, or when they said they would be out if that is sooner |
 | `grace` passes and nobody has heard from them | A case opens about the place, and pages whoever its process names |
 | They are heard from after all, leave, or go elsewhere | The case gets `cleared`, which closes it when its process has that under `close_on` |

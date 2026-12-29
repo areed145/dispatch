@@ -101,6 +101,7 @@ class Visit(BaseModel):
     due: datetime = Field(description="When they check in next")
     late: bool = Field(False, description="That time has passed, or they missed one and nobody has heard from them since")
     missed: datetime | None = Field(None, description="When they were to check in and didn't, until they are heard from")
+    exercise: bool = Field(False, description="The site isn't real")
     can_be_reminded: bool = Field(True, description="Dispatch can page them. It can't when nothing here names them")
     case_id: str | None = Field(None, description="The case about the check-in they missed")
     ended: datetime | None = None
@@ -168,7 +169,9 @@ class Visits:
     def _visit(self, r: dict[str, Any]) -> Visit:
         late = not r["ended"] and (r["missed"] is not None or (parse_time(r["due"]) or now()) < now())
         can = self.svc.paging is not None and r["person"] in self.svc.people()
-        return Visit.model_validate(r | {"late": late, "can_be_reminded": can})
+        return Visit.model_validate(
+            r | {"late": late, "can_be_reminded": can, "exercise": self.svc.exercise(r["site"]) is not None}
+        )
 
     def find(self, *, project: str | None = None, site: str | None = None, ended: bool = False) -> list[Visit]:
         """Who is out, the one whose check-in is due first before the others. With ``ended``, past visits that are kept too."""
@@ -182,7 +185,7 @@ class Visits:
     def sites(self, project: str | None = None) -> list[dict[str, Any]]:
         """The sites that keep visits, each with the longest between two check-ins and how long after one a case opens."""
         return [
-            {"site": s, "every": r.every, "grace": r.grace}
+            {"site": s, "every": r.every, "grace": r.grace, "exercise": self.svc.exercise(s) is not None}
             for s, r in sorted(self.rules.items())
             if project is None or self.svc.project(s) == project
         ]
@@ -197,7 +200,9 @@ class Visits:
         site = str(copied.get("site") or site_of(case))
         ns = self.svc.project(site)
         if copied:  # who is out there is that site's Dispatch's to know
-            return AtCase(kept=False, unsure=f"{site}'s own Dispatch works this case, and what it knows of visits isn't copied")
+            return AtCase(
+                kept=site in self.rules, unsure=f"{site}'s own Dispatch works this case, and what it knows of visits isn't copied"
+            )
         rows = [r for r in self._rows() if self.svc.project(r["site"]) == ns]
         out = AtCase(kept=site in self.rules or bool(rows))
         if not rows:
