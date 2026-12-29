@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS dispatch_notes (
   case_id  TEXT,
   entity   TEXT,
   entity_name TEXT,
+  shelved_id  TEXT,
   text     TEXT NOT NULL,
   by       TEXT NOT NULL,
   at       TEXT NOT NULL,
@@ -74,6 +75,7 @@ class ShiftNote(BaseModel):
     case_title: str | None = None
     entity: str | None = Field(None, description="The Lattice id of the thing it is about, when it is about one and no case")
     entity_name: str | None = Field(None, description="What its writer calls that thing")
+    shelved_id: str | None = Field(None, description="The alarm that is put off until `remind`, when the note is why")
     remind: datetime | None = Field(None, description="When its holder is reminded")
     reminded: datetime | None = Field(None, description="When they were")
     done: datetime | None = None
@@ -207,23 +209,18 @@ class Notes:
                 id=f"note_{new_id()}", text=text, by=by, at=now(), holder=by, case_id=case_id, remind=self._when(remind),
                 entity=entity or None, entity_name=(entity_name or None) if entity else None,
             )  # fmt: skip
-            self.db.execute(
-                "INSERT INTO dispatch_notes (id, case_id, entity, entity_name, text, by, at, holder, remind) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    note.id,
-                    note.case_id,
-                    note.entity,
-                    note.entity_name,
-                    note.text,
-                    note.by,
-                    iso(note.at),
-                    note.holder,
-                    iso(note.remind),
-                ),
-            )
-            self._record("written", note, by)
+            self._insert(note)
         return self.get(note.id)
+
+    def _insert(self, note: ShiftNote) -> None:
+        row = note.model_dump(exclude={"case_title", "reminded", "done", "done_by"}) | {
+            "at": iso(note.at),
+            "remind": iso(note.remind),
+        }
+        self.db.execute(
+            f"INSERT INTO dispatch_notes ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values())
+        )
+        self._record("written", note, note.by)
 
     async def remind(self, note_id: str, by: str, remind: str | None) -> ShiftNote:
         """Say when to be reminded of a note, again or after all, or not to be when ``remind`` is empty. It is ``by``'s then."""
@@ -237,12 +234,31 @@ class Notes:
             self._record("written", self.get(note.id), by)
         return self.get(note.id)
 
+    def why_put_off(self, shelved_id: str, by: str, text: str, until: datetime, entity: str, name: str) -> None:
+        """Keep why an alarm is put off, in the caller's transaction, and remind ``by`` when it is over. It takes the place of
+        what was said before of the same alarm."""
+        self.svc.known(by)
+        self.back(shelved_id, by)
+        note = ShiftNote(
+            id=f"note_{new_id()}", text=text, by=by, at=now(), holder=by, entity=entity, entity_name=name, remind=until,
+            shelved_id=shelved_id,
+        )  # fmt: skip
+        self._insert(note)
+
+    def back(self, shelved_id: str, by: str) -> None:
+        """An alarm isn't put off any more, so nobody needs a reminder of it."""
+        for r in self.db.query("SELECT id FROM dispatch_notes WHERE shelved_id = ? AND done IS NULL", (shelved_id,)):
+            self._done(r["id"], by)
+
+    def _done(self, note_id: str, by: str) -> None:
+        self.db.execute("UPDATE dispatch_notes SET done = ?, done_by = ? WHERE id = ?", (iso(now()), by, note_id))
+        self._record("done", self.get(note_id), by)
+
     async def finish(self, note_id: str, by: str) -> ShiftNote:
         """Nobody needs it any more."""
         with self.db.transaction():
             note = self._open(note_id, by)
-            self.db.execute("UPDATE dispatch_notes SET done = ?, done_by = ? WHERE id = ?", (iso(now()), by, note.id))
-            self._record("done", self.get(note.id), by)
+            self._done(note.id, by)
         return self.get(note.id)
 
     def hand_over(self, notes: list[str], was: str, by: str) -> None:

@@ -36,6 +36,14 @@ When the time is up, or a person returns the alarm sooner, an alarm that is stil
 case it was shelved from. If another open case has the same alarm (`same_as`), it joins that one. A case that is still open rings again from its first level, or tells whoever has its step. Its steps get the time
 it was quiet added.
 
+### Putting an alarm off that has no case
+
+A low alarm often opens no case: a sensor's battery is flat, and one quiet page says so. "Batteries are ordered, tell me on Friday" is then
+said of the alarm itself. `POST /shelved` with an `entity` takes an `until` past `shelving.longest`, up to `deferral.longest`, from whoever may
+defer a repair. Its reason is kept as a [note](cases.md#notes-and-reminders) on that thing, so whoever put it off is reminded when the time is up,
+or whoever took their shift over by then. An alarm that is still on then is heard again as if it had just come in, when it went off while it was
+put off. Returning the alarm sooner also ends the note. While a case is open about the alarm it is refused: put that case's repair off.
+
 Shelving again changes the time and the reason. Alarms under `shelving.never` can't be shelved at all, and one that is added there later is
 back in service at once.
 

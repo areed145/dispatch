@@ -632,9 +632,11 @@ def create_app(
     @app.post("/shelved", status_code=201, summary="Shelve one alarm by its name")
     async def shelve(who: Worker, body: ShelveIn) -> dict[str, Any]:
         """Until then it opens no case and pages nobody. One that is still on then opens its case. Shelving it again changes the
-        time and the reason."""
+        time and the reason. With an `entity` and no case open about it, it can be put off for longer than `shelving.longest`,
+        as a repair can: up to `deferral.longest`, by whoever may defer one. The reason is then a note, which reminds them."""
         by, about = who.named(body.by, "by"), body.model_dump(exclude={"by", "alarm"})
-        return (await call(lambda: svc.shelf.shelve(body.alarm, by, **about))).model_dump(mode="json")
+        roles = svc.roles_of(by, who.roles)
+        return (await call(lambda: svc.shelf.shelve(body.alarm, by, **about, roles=roles))).model_dump(mode="json")
 
     @app.post("/shelved/{shelved_id}/return", summary="Return a shelved alarm to service")
     async def take_back(who: Worker, shelved_id: str, body: Who) -> dict[str, Any]:

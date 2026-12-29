@@ -229,3 +229,40 @@ async def test_a_case_about_the_thing_shows_it_until_it_is_done() -> None:
     assert [n.id for n in svc.notes.of(case)] == [note.id]
     await svc.notes.finish(note.id, "adam")
     assert svc.notes.of(case) == []
+
+
+async def put_off(svc: DispatchService, days: int = 4, **kw: Any) -> Any:
+    about: dict[str, Any] = {"entity": "lt-1", "title": "Bedroom sensor is silent", "reason": "Batteries are ordered"}
+    return await svc.shelf.shelve("sensor-silent", "adam", until=now() + timedelta(days=days), **about | kw)
+
+
+async def test_an_alarm_that_has_no_case_is_put_off_until_a_day() -> None:
+    svc = await node()
+    s = await put_off(svc)
+    [note] = svc.notes.find(entity="lt-1")
+    assert (note.text, note.holder, note.remind, note.shelved_id) == ("Batteries are ordered", "adam", s.until, s.id)
+    [page] = await rang(svc, s.until + MIN)
+    assert page["title"] == "Reminder: Batteries are ordered" and svc.shelf.shelved() == []
+
+
+async def test_returned_or_put_off_again_the_old_reminder_is_gone() -> None:
+    svc = await node()
+    await put_off(svc)
+    s = await put_off(svc, 9, reason="They come next week")
+    assert [n.text for n in svc.notes.find("adam")] == ["They come next week"]
+    await svc.shelf.take_back(s.id, "adam")
+    assert svc.notes.find("adam") == []
+
+
+async def test_who_may_not_put_one_off_for_days() -> None:
+    svc = await node(deferral={"longest": "30d", "approve_by": "owner"})
+    with pytest.raises(WorkError, match="only whoever is owner"):
+        await put_off(svc)
+    svc = await node()
+    for wrong, why in (({"entity": None}, "at most 24h"), ({"days": 91}, "at most 90d")):
+        with pytest.raises(WorkError, match=why):
+            await put_off(svc, **wrong)
+    case = svc.case(await case_of(svc))
+    with pytest.raises(WorkError, match="a case is open about it"):
+        await svc.shelf.shelve("front-door", "adam", until=now() + timedelta(days=4), reason="x", entity=case.entities[0])
+    assert svc.notes.find("adam") == [] and svc.shelf.shelved() == []

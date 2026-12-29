@@ -155,7 +155,7 @@ for a case only when the command was requested with the case's `correlation`, wh
 |---|---|
 | `handover.accept_within` | How long an offered [handover](../explanation/handover.md) may wait before it is escalated (15m) |
 | `handover.escalate_to` | The role paged then, besides the person who offered it. For an [exercise](../how-to/set-up-a-site.md), only when its own setup has that role |
-| `shelving.longest` | How long an alarm may be [shelved](../explanation/shelving.md) (24h) |
+| `shelving.longest` | How long an alarm may be [shelved](../explanation/shelving.md) (24h). An alarm of one thing that has no case can be [put off](../explanation/shelving.md#putting-an-alarm-off-that-has-no-case) for as long as a repair can |
 | `shelving.never` | The alarms, by the name their trigger's `record` reads, that can't be shelved and still ring while a repair is deferred |
 | `deferral.longest` | How long a [repair may be put off](../explanation/shelving.md#deferring-a-repair) (90d) |
 | `deferral.approve_by` | The role whose holder may do that. Any person, without it |

@@ -171,9 +171,9 @@ kinds:
     versions:
       1: {type: object, required: [method, path, body, who, at], properties: {method: {enum: [POST, PATCH]}, path: {type: string}, body: {type: string}, who: {type: object}, at: {type: string}}}
   - kind: work.note.written
-    description: Somebody noted something on a case or on the shift, or changed when they are to be reminded of it
+    description: Somebody noted something on a case, on a thing that has no case or on the shift, or changed when they are to be reminded of it
     versions:
-      1: &note {type: object, required: [note_id, text, by, at, holder], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, note_id: {type: string}, text: {type: string}, by: {type: string, description: "Who wrote it"}, at: {type: string}, holder: {type: string, description: "Whose it is now, and who is reminded"}, case_id: {type: string}, remind: {type: string, description: "When its holder is reminded"}, reminded: {type: string}, done: {type: string}, done_by: {type: string}}}
+      1: &note {type: object, required: [note_id, text, by, at, holder], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, note_id: {type: string}, text: {type: string}, by: {type: string, description: "Who wrote it"}, at: {type: string}, holder: {type: string, description: "Whose it is now, and who is reminded"}, case_id: {type: string}, entity: {type: string, description: "The thing it is about, when it is about one and no case"}, entity_name: {type: string}, shelved_id: {type: string, description: "The alarm that is put off until then, when the note is why"}, remind: {type: string, description: "When its holder is reminded"}, reminded: {type: string}, done: {type: string}, done_by: {type: string}}}
   - kind: work.note.reminded
     description: Its holder was reminded of a note
     versions: {1: *note}
