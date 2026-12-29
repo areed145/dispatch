@@ -54,6 +54,9 @@ record one there.** While somebody is still out, Dispatch refuses a setup that d
 Dispatch follows nobody: there is no position, and a phone sends none. A visit that ended is deleted after `keep`, 30 days unless the site says
 otherwise, with the events Dispatch has of it. Relay keeps those it was sent for as long as its stream does.
 
+At a site that is an exercise, a real person is on the list only on their own word, so nobody made up can have Dispatch remind them. Nobody made up is on a
+real site's list, or can say anything there.
+
 ## What it leaves out
 
 - **A site with a Dispatch of its own** keeps its visits there, and its hub doesn't have a copy.

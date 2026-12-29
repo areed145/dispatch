@@ -249,6 +249,34 @@ async def test_an_exercise_keeps_its_own() -> None:
     await svc.take_down("northfield", "sol")
 
 
+async def test_a_made_up_crew_puts_nobody_real_on_its_list_and_nobody_on_a_real_one() -> None:
+    """A reminder about a made-up place would ring a real phone, and a made-up word says nothing about a real one."""
+    svc, _ = await field()
+    crew = {
+        "namespace": "toy", "exercise": True, "roles": {"nora": ["toy-pumper"], "ned": ["toy-pumper"]}, "taking_part": ["fay"],
+        "visits": {"process": "queue_item"},
+    }  # fmt: skip
+    await svc.set_up("toyfield", Setup.model_validate(crew), "sol")
+    real = await out(svc, "sol", site="hub")
+    for person in ("sol", "SOL", "fay"):
+        with pytest.raises(WorkError, match="is real, and toyfield is an exercise"):
+            await out(svc, person, by="nora", site="toyfield")
+    assert [v.id for v in svc.visits.find()] == [real.id]
+    await svc.visits.end((await out(svc, "ned", by="nora", site="toyfield")).id, "nora")
+    await svc.visits.end((await out(svc, "a made-up welder", by="nora", site="toyfield")).id, "nora")
+    assert (await out(svc, "fay", site="toyfield")).exercise  # who tries it out says so themselves
+    for person in ("nora", "sol"):
+        with pytest.raises(WorkError, match="made up for the exercise"):
+            await out(svc, person, by="nora", site="hub")
+    with pytest.raises(WorkError, match="made up for the exercise"):
+        await out(svc, "nora", by="sol", site="hub")
+    for act in (svc.visits.check_in, svc.visits.end):
+        with pytest.raises(WorkError, match="made up for the exercise"):
+            await act(real.id, "nora")
+    [case_id] = [c for c in await svc.visits.sweep(now() + 71 * MINUTE) if svc.case(c).data["person"] == "sol"]
+    assert (await svc.visits.at_case(case_id)).visits[0].person == "sol"
+
+
 async def test_a_process_that_is_not_there_is_refused() -> None:
     with pytest.raises(ValueError, match="which isn't here"):
         await field(visits=KEEPS | {"process": "nothing"})
