@@ -516,6 +516,7 @@ def expects(decision: Row, option: str) -> str:
         out += [f"else {e['otherwise']}"] if e.get("otherwise") else []
         out += [f"needs {', '.join(e['needs'])}"] if e.get("needs") else []
         out += [f"risk: {e['risk']}"] if e.get("risk") else []
+    out += [f"not while {alarm} is on: {why}" for alarm, why in ((decision.get("unsafe_while") or {}).get(option) or {}).items()]
     opens = decision.get("opens") or {}
     if to := opens.get(option, opens.get("*")):
         out.append(f"opens {to}")

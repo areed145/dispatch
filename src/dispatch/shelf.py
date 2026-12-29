@@ -546,6 +546,15 @@ class Shelf:
             self._changed(before, case.id)
         return self.svc.case_detail(case_id)
 
+    def on(self, alarms: list[str], site: str) -> list[tuple[str, str]]:
+        """Those of some alarms that are on at a site while they are shelved, each with its title."""
+        rows = self.db.query(
+            "SELECT s.alarm, s.title, a.message FROM dispatch_shelved s JOIN dispatch_shelved_alerts a ON a.shelved_id = s.id "
+            f"WHERE s.ended IS NULL AND a.state = 'open' AND s.alarm IN ({', '.join('?' * len(alarms))}) ORDER BY s.at",
+            alarms,
+        )
+        return [(r["alarm"], r["title"]) for r in rows if Envelope.model_validate_json(r["message"]).source.site == site]
+
     @staticmethod
     def _open_members(case: Case) -> list[str]:
         return [m for m, state in (case.data.get("_alerts") or {}).items() if state == "open"]

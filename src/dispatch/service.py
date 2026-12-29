@@ -45,7 +45,21 @@ from .handover import Handovers, HandoverState
 from .helm import Helm
 from .lattice import Lattice, Reach
 from .measures import MOST_DAYS, Measures, measure
-from .models import MOST_LOST, ActorKind, Aside, Case, CaseState, Loss, Priority, Step, StepDecision, Task, TaskState, Triage
+from .models import (
+    MOST_LOST,
+    ActorKind,
+    Aside,
+    Case,
+    CaseState,
+    Loss,
+    Priority,
+    Step,
+    StepDecision,
+    Task,
+    TaskState,
+    Triage,
+    Unsafe,
+)
 from .notes import Notes
 from .oncall import OnCall, Override, Shift, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging, site_of
@@ -1495,6 +1509,7 @@ class DispatchService:
             if t.open:
                 case = cases.get(t.case_id) or cases.setdefault(t.case_id, self.case(t.case_id))
                 t.decision = self._undecided(case, t)
+                t.unsafe = self.unsafe_now(case, t.decision) or None
                 if t.case_id not in quiet:
                     quiet[t.case_id] = self.shelf.aside(case)
                 t.aside = quiet[t.case_id]
@@ -1503,6 +1518,40 @@ class DispatchService:
                 back = self.recovery.of(case) if ends else None
                 t.not_back = [m.name or m.id for m in back.missing] if back and back.missing else None
         return tasks
+
+    def unsafe_now(self, case: Case, decision: StepDecision | None) -> dict[str, list[Unsafe]]:
+        """The options that aren't safe now (areed145/relay#671): an alarm that the step names is on somewhere at the case's
+        site: in any case, on the shelf, or waiting for one to open. One that a person declined was judged not to be real."""
+        rules = (decision.unsafe_while if decision else None) or {}
+        names = sorted({a for alarms in rules.values() for a in alarms})
+        if not names:
+            return {}
+        some, site = ", ".join("?" * len(names)), site_of(case)
+        rows = self.db.query(
+            "SELECT a.alarm, a.title, a.member, a.key, a.case_id, c.state, c.data "
+            "FROM dispatch_alerts a JOIN dispatch_cases c ON c.id = a.case_id "
+            f"WHERE a.alarm IN ({some}) AND COALESCE(a.site, c.site) = ? AND (c.triage IS NULL OR c.triage != 'declined') "
+            "ORDER BY a.at",
+            [*names, site],
+        )
+        # without a close, nobody hears that an alarm is over: then it counts until its case ends
+        told = tuple(f"{t.name}:" for t in self.triggers if isinstance(t, RuleTrigger) and t.cfg.close)
+        rows = [r for r in rows if r["state"] == "open" or (r["key"] or "").startswith(told)]
+        rows = [r for r in rows if (loads(r["data"]).get(ALERTS) or {}).get(r["member"]) == "open"]
+        on = [(r["alarm"], r["title"], r["case_id"]) for r in rows]
+        on += [(alarm, title, None) for alarm, title in (*self.shelf.on(names, site), *self.settling.on(names, site))]
+        return {
+            o: found
+            for o, alarms in rules.items()
+            if (found := [Unsafe(alarm=a, title=t, why=alarms[a], case_id=c) for a, t, c in dict.fromkeys(on) if a in alarms])
+        }
+
+    def _safety_changed(self, alarm: str | None) -> None:
+        """Note the cases with an option that this alarm makes unsafe as changed, so that a hub hears whether it is now."""
+        if alarm:
+            sql = "SELECT id FROM dispatch_cases WHERE state = 'open' AND steps LIKE ? AND steps LIKE ?"
+            for r in self.db.query(sql, ('%"unsafe_while"%', f'%"{alarm}"%')):
+                self.touch(r["id"])
 
     def _ends(self, case: Case, task: Task) -> bool:
         """Whether finishing a task closes its case. A plug-in's process isn't asked: only it knows what asking does."""
@@ -2081,6 +2130,7 @@ class DispatchService:
                 event.model_dump_json() if event else None,
             ),
         )
+        self._safety_changed(alarm if isinstance(alarm, str) else None)
 
     def _if_open(self, case_id: str | None) -> Case | None:
         return self._follow(self.case(case_id)) if case_id else None
@@ -2444,6 +2494,9 @@ class DispatchService:
         offered = step.decision.options if step and step.decision else []
         if not made.why and made.decided not in offered:
             raise WorkError("say why: " + ("it isn't one of the step's own options" if offered else "that is worth keeping"))
+        against = self.unsafe_now(case, step.decision if step else None).get(made.decided, [])
+        if against and not made.why:
+            raise WorkError(f"say why: it isn't safe now. {against[0].title}: {against[0].why}")
         rows = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? ORDER BY created", (case.id,))
         evidence = known_evidence(case, self.alerts_of(case) if alerts is None else alerts, [_task(r) for r in rows])
         room = max(0, MOST_EVIDENCE - len(made.evidence))  # what they point at goes before what the case has anyway
@@ -3024,6 +3077,8 @@ class DispatchService:
             case.data[ENDED_RETIRED] = True
         self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
         self.shelf.forget(case.id, member)
+        was = self.db.one("SELECT alarm FROM dispatch_alerts WHERE case_id = ? AND member = ?", (case.id, member))
+        self._safety_changed(was["alarm"] if was else None)
         over = "open" not in alerts.values() and not self.kept_open(case)
         said = {**data, "member": member}
         if over and self.process_of(case).message(case, name, said).close is not None:

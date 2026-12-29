@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from relay import Envelope, Source
 
 from dispatch.bus import MemoryBus
 from dispatch.config import Config
 from dispatch.console import expects
-from dispatch.db import Database
+from dispatch.db import Database, now
 from dispatch.decisions import DecisionMade
+from dispatch.errors import WorkError
 from dispatch.models import Step, StepDecision
 from dispatch.processes import StepsProcess
 from dispatch.service import DispatchService
@@ -110,3 +113,103 @@ def test_the_console_says_what_is_expected() -> None:
     assert expects(d, TOW) == "takes 1h, 2h at most, costs 3,500 $, works 100% of the time; needs The tow crew"
     assert expects(d, REPAIR).endswith(f"works 50% of the time; else {TOW}; risk: It can fail again; opens repair")
     assert expects(d, ELSE) == "opens inspect"
+
+
+# -- what isn't safe now (areed145/relay#671)
+GAS = {"unsafe_while": {TOW: {"gas": "An engine can set gas off"}, REPAIR: {"gas": "Nobody goes in", "fog": "Nobody sees them"}}}
+ALARM: dict[str, Any] = {"close_on": ["cleared"], "steps": [{"name": "respond", "role": "ops"}]}
+LOUD: dict[str, Any] = {
+    "name": "alarms", "open": "sigint.*.alert.opened", "close": "sigint.*.alert.closed", "process": "alarm",
+    "key": ["data.alert_id"], "feedback": "data.alert_id", "title": "{data[record]} is on", "triage": True,
+}  # fmt: skip
+
+
+async def runway(**trigger: Any) -> tuple[DispatchService, str]:
+    """A step with options that gas makes unsafe, at an airport that hears its own alarms."""
+    steps = [STEPS[0] | {"decision": DECIDES | GAS}, *STEPS[1:]]
+    raw = {"site": "airport", "store": "memory", "processes": {"runway": {"steps": steps}, "alarm": ALARM},
+           "triggers": [LOUD | trigger], "roles": {"ivy": ["ops"]}}  # fmt: skip
+    s = DispatchService(Config.model_validate(raw), Database("memory"), MemoryBus("dispatch", "airport"))
+    await s.connect()
+    return s, (await s.start_case("runway", "Stuck")).id
+
+
+def unsafe(svc: DispatchService, case_id: str) -> dict[str, list[str]]:
+    [task] = svc.case_detail(case_id)["tasks"]
+    return {o: [x["alarm"] for x in xs] for o, xs in (task["unsafe"] or {}).items()}
+
+
+async def alarm(svc: DispatchService, what: str, i: str, record: str = "gas", site: str = "airport") -> None:
+    data = {"alert_id": i, "record": record}
+    env = Envelope(kind=f"sigint.alert.{what}", source=Source(service="sigint", site=site), entities=["ent_1"], data=data)
+    bus: Any = svc.bus
+    await bus.deliver(env)
+
+
+async def test_an_option_is_unsafe_while_its_alarm_is_on_in_any_case_of_the_site() -> None:
+    svc, case = await runway()
+    assert unsafe(svc, case) == {}
+    await alarm(svc, "opened", "g-1")
+    await alarm(svc, "opened", "f-1", "fog")
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas", "fog"]}
+    [task] = svc.case_detail(case)["tasks"]
+    [other] = [c for c in svc.cases() if c.data.get("record") == "gas"]
+    says = {"alarm": "gas", "title": "gas is on", "why": "An engine can set gas off", "case_id": other.id}
+    assert task["unsafe"][TOW] == [says]
+    await alarm(svc, "closed", "g-1")
+    assert unsafe(svc, case) == {REPAIR: ["fog"]}
+
+
+async def test_another_sites_alarm_makes_nothing_unsafe() -> None:
+    svc, case = await runway()
+    await alarm(svc, "opened", "g-1", site="harbor")
+    assert unsafe(svc, case) == {}
+
+
+async def test_an_alarm_whose_case_was_closed_or_shelved_still_counts_and_a_declined_one_doesnt() -> None:
+    svc, case = await runway()
+    await alarm(svc, "opened", "g-1")
+    [gas] = [c for c in svc.cases() if c.data.get("record") == "gas"]
+    await svc.update_case(gas.id, "ivy", close="done")
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+    await alarm(svc, "closed", "g-1")
+    assert unsafe(svc, case) == {}
+    await svc.shelf.shelve("gas", "ivy", until=now() + timedelta(hours=1), reason="Testing the detector")
+    await alarm(svc, "opened", "g-2")
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+    await alarm(svc, "closed", "g-2")
+    assert unsafe(svc, case) == {}
+    await alarm(svc, "opened", "f-1", "fog")
+    [fog] = [c for c in svc.cases() if c.data.get("record") == "fog"]
+    await svc.decline(fog.id, "ivy", "A dirty lens")
+    assert unsafe(svc, case) == {}
+
+
+async def test_an_alarm_that_waits_to_settle_counts() -> None:
+    svc, case = await runway()
+    env = Envelope(kind="sigint.alert.opened", source=Source(service="sigint", site="airport"), entities=["ent_1"],
+                   data={"alert_id": "g-1", "record": "gas", "summary": "Gas at the pump"})  # fmt: skip
+    svc.settling.keep("alarms", "g-1", now() + timedelta(minutes=30), env)
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+
+
+async def test_an_unsafe_option_is_taken_only_with_a_reason() -> None:
+    svc, case = await runway()
+    [task] = svc.case_detail(case)["tasks"]
+    await alarm(svc, "opened", "g-1")
+    with pytest.raises(WorkError, match="say why: it isn't safe now. gas is on: An engine can set gas off"):
+        await svc.complete(task["id"], "ivy", decision=DecisionMade(decided=TOW))
+    with pytest.raises(WorkError, match="isn't safe now"):
+        await svc.decide(case, "ivy", DecisionMade(decided=TOW))
+    await svc.complete(task["id"], "ivy", decision=DecisionMade(decided=TOW, why="I measured by hand, and there is none"))
+    assert svc.case_detail(case)["decisions"][0]["decided"] == TOW
+
+
+async def test_a_hub_hears_that_an_option_became_unsafe(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc, case = await runway()
+    touched: list[str] = []
+    monkeypatch.setattr(svc, "touch", touched.append)
+    await alarm(svc, "opened", "g-1")
+    assert touched == [case]
+    await alarm(svc, "closed", "g-1")
+    assert touched == [case, case]
