@@ -362,11 +362,11 @@ async def test_an_alarm_on_the_shelf_counts_while_its_trigger_is_away() -> None:
 
 
 async def test_an_alarm_doesnt_stay_on_when_its_trigger_loses_its_close() -> None:
-    svc, case = await runway()
+    svc, case = await runway(again=None)
     await alarm(svc, "opened", "g-1")
     [gas] = [c for c in svc.cases() if c.data.get("record") == "gas"]
     await svc.update_case(gas.id, "ivy", close="done")
-    assert unsafe(await another(svc, LOUD | {"close": None}), case) == {}
+    assert unsafe(await another(svc, LOUD | {"close": None, "again": None}), case) == {}
 
 
 async def test_an_alarm_back_from_the_shelf_that_opens_nothing_isnt_kept(monkeypatch: pytest.MonkeyPatch) -> None:
