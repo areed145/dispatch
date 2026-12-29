@@ -78,6 +78,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- An alarm about something that came back less than `back_for` ago joins the case that waits for it, rather than opening its own, and that
+  case doesn't close while it is on (#182).
 - The lake's cold-kitchen steps no longer write out the alarm's limit, which is set in Sigint (#160).
 - A page about a made-up shift handover is marked as an exercise's, like the page about its case (#147), and a late one goes to `escalate_to` only
   when the exercise has that role itself. A handover with any real work in it is a real one.
