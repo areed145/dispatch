@@ -135,6 +135,23 @@ async def test_an_alarm_of_what_came_back_only_a_moment_ago_joins_it_too(field: 
     assert [c.id for c in svc.cases()] == [case]
 
 
+async def test_a_case_whose_steps_are_done_doesnt_close_over_a_late_alarm(field: Field) -> None:
+    svc = await node(field, {"back_within": "4h"})
+    case = await dip(svc, field, *WELLS)
+    await finish(svc, case)
+    field.down = {}
+    await svc.recovery.look(now() - 14 * MIN)
+    await deliver(svc, alarm("a-1", about="W-1"))
+    assert [c.id for c in svc.cases()] == [case] and svc.case_detail(case)["recovery"]["closes"] is None
+    assert await svc.recovery.look(now() + 5 * MIN) == 0 and is_open(svc, case)
+    await svc.recovery.look(now() + 241 * MIN)  # nobody is on it, so somebody is asked
+    [step] = [t for t in svc.case_detail(case)["tasks"] if t["state"] == "ready"]
+    assert step["title"] == "See why an alarm of it is still on"
+    await deliver(svc, alarm("a-1", kind="closed", about="W-1"))
+    await svc.recovery.look(now() + 242 * MIN)
+    assert await svc.recovery.look(now() + 258 * MIN) == 1
+
+
 async def test_an_alarm_of_what_has_been_back_for_long_is_news(field: Field) -> None:
     svc = await node(field)
     await dip(svc, field, *WELLS)

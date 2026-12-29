@@ -56,6 +56,7 @@ it took down is back:
 - Nobody is paged about it while it waits and everything looks well.
 - An alarm of the same trigger about something it waits for joins it, so a well's own alarm an hour later is no second case.
   So does one about something that has been back for less than `back_for`: an alarm can be told minutes after it began.
+  The case doesn't close while such an alarm is on, though its steps are done.
 - When nobody has a step of it and something is still missing after `back_within` (4h), a step opens in the queue that had the last one:
   "See why Hawk 3 isn't back". It opens once.
 - A person can close it sooner and says why: `close_anyway`. Finishing the last step without it leaves the case waiting. Closing it by hand

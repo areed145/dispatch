@@ -144,7 +144,9 @@ class Recoveries:
             back=len(row["things"]) - len(missing),
             missing=missing,
             waiting=waiting,
-            closes=self._closes(row, back_for) if waiting and not missing and not row["trouble"] else None,
+            closes=self._closes(row, back_for)
+            if waiting and not missing and not row["trouble"] and not self._news(case, row)
+            else None,
             back_for_s=back_for.total_seconds(),
             checked=parse_time(row["checked"]),
             trouble=row["trouble"],
@@ -302,7 +304,7 @@ class Recoveries:
             row |= {"things": things, "steady": steady}
             if not row["waits"] or not self._may_close(case, row):
                 return False
-            if steady is None:
+            if steady is None or self._news(case, row):
                 self._ask_why(case, row, at)
                 return False
             closes = self._closes(row, back_for) if others else at  # that its alarms cleared is all there is to know
@@ -337,6 +339,13 @@ class Recoveries:
             return True
         return "open" not in (case.data.get("_alerts") or {}).values() and not self.svc.kept_open(case)
 
+    def _news(self, case: Case, row: dict[str, Any]) -> bool:
+        """Whether an alarm that joined the case while it waits is still on. The case doesn't close over it, though its steps are
+        done: whoever did them hadn't heard of it."""
+        if not row["waits"]:
+            return False
+        return any(a["state"] == "open" and a["at"] and a["at"] >= row["since"] for a in self.svc.alerts_of(case))
+
     def _ask_why(self, case: Case, row: dict[str, Any], at: datetime) -> None:
         """Open a step once a case has waited too long with nobody on it."""
         t = self._trigger(case)
@@ -348,6 +357,8 @@ class Recoveries:
         self.db.execute("UPDATE dispatch_recovery SET asked = ? WHERE case_id = ?", (iso(at), case.id))
         missing = self._missing(row)
         title = "See whether things are back: Sigint can't say"
+        if self._news(case, row):
+            title = "See why an alarm of it is still on"
         if missing:
             title = f"See why {names(missing)} {'is' if len(missing) == 1 else 'are'}n't back"
         self.svc.open_named(case, Step(name=STEP, title=title, role=self.svc.last_queue(case)), "service:dispatch")
