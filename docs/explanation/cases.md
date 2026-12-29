@@ -188,7 +188,8 @@ claimed from there: `o` on the case in the [console](../reference/console.md), `
 that fits it.
 
 A step that names no role is whoever accepted the case's. When they release it, or put it in the queue `default`, and nobody holds that role, it goes to a
-role that somebody holds and pages them: first one that the case's steps went to before, then one of its process.
+role that somebody holds and pages them: first one that the case's steps went to before, then one of its process. The same goes for such a step when it opens and nobody has the case, as when triage was finished without accepting it. When no step of a
+process names a role, there is nobody to choose, so say who has a case like that when you start it.
 
 Anyone may finish a step that someone else has, or hand it to a queue or an agent, so that work goes on while its holder is
 away. The case's history then says who had it. Only a person may finish a person's step: an agent or a service finishes its

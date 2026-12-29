@@ -2443,6 +2443,9 @@ class DispatchService:
                 log.warning("step %s of case %s goes where its process says, not to %r: %s", step.name, case.id, to, why)
             else:
                 assignee, queue = None, to
+        named = queue
+        if assignee is None:
+            queue = self.back_to(case, step.name, queue) or queue
         due = t + parse_duration(step.sla) if step.sla else None
         respond = case.data.get(RESPOND)
         if respond and (not respond.get("steps") or step.name in respond["steps"]):
@@ -2500,7 +2503,9 @@ class DispatchService:
         self.commands.opened(task, case, step, opened)
         if self.paging:
             self.paging.given(task, case, actor)
-            self.paging.waiting(task, case)
+            waits = case.triage is not None and not case.accepted  # a person has to accept it before Helm is asked
+            if queue == named or step.command is None or waits:  # else Helm has it, and they hear if it isn't done
+                self.paging.waiting(task, case, ring=queue != named)
         return task
 
     def case_by_correlation(self, correlation: str | None) -> Case | None:
@@ -2971,12 +2976,20 @@ class DispatchService:
             self.event("released", task, case, person, **({"to_queue": queue} if queue != task.queue else {}))
             if self.paging and (task.assignee is not None or queue != task.queue):  # one nobody had is still being paged
                 self.answered(task, person)  # a page that it is theirs may not have gone out yet
-                self.paging.waiting(self.task(task_id), case, ring=queue != task.queue)
+                back = self.task(task_id)
+                self.paging.waiting(back, case, ring=self.chose(case, back))
         self.page()
         return self.task(task_id)
 
+    def chose(self, case: Case, task: Task) -> bool:
+        """Whether a step waits for a role that neither it nor whoever started its case named, so Dispatch found it (``back_to``)
+        and has to tell them, also when that role has no escalation."""
+        step = self.step_named(case, task.step)
+        given = (self.cfg.default_queue, case.data.get("queue"), case.data.get(TO))
+        return step is not None and not step.role and not step.agent and task.queue not in given
+
     def back_to(self, case: Case, step: str, queue: str | None) -> str | None:
-        """Where a step waits once nobody has it. One that names no role waits in ``default_queue``, and when a page there would
+        """Where a step waits while nobody has it. One that names no role waits in ``default_queue``, and when a page there would
         reach nobody and nobody holds it, it goes to a role that somebody does: one who is on now, or whom its escalation
         reaches, or else one that is held at all. First come those of its own branch, then those the case's steps went to, then
         the rest of its process. Whoever the case says is missing counts for nobody."""
@@ -3001,7 +3014,8 @@ class DispatchService:
         for test in (on, reached, here.known):
             if to := next((q for q in some if test(q)), None):
                 return to
-        log.warning("a step of case %s goes back to %r, and nobody holds that or any role of its process", case.id, queue)
+        if not here.nobody_named:
+            log.warning("step %s of case %s waits in %r: nobody holds that or any role of its process", step, case.id, queue)
         return queue
 
     @staticmethod

@@ -250,6 +250,25 @@ async def test_an_alarm_that_clears_takes_the_command_back(svc: DispatchService,
     assert not svc.db.query("SELECT id FROM dispatch_tasks WHERE asking = 1")
 
 
+@pytest.mark.parametrize("queue", [None, "default", "agent:seer"])
+@pytest.mark.parametrize("paging", [{"batch": "0s"}, {"batch": "0s", "escalation": {"ops": [{"to": "ops"}]}}])
+async def test_a_command_that_wasnt_done_pages_a_role_when_its_step_names_none(
+    helm: FakeHelm, queue: str | None, paging: dict[str, Any]
+) -> None:
+    """dispatch#189: it came back to people in a queue that nobody holds."""
+    steps = [COLD["steps"][0], {"name": "heat", "command": {"action": "climate.set_temperature"}}]
+    svc = node(helm, {"steps": steps}, paging=paging)
+    case_id = await asked(svc, data={"queue": queue} if queue else {})
+    helm.refuses = "too warm"
+    svc.page()
+    before = [p for p in events(svc, "work.page.requested") if p["task_id"] == step(svc, case_id).id]
+    assert before == [] and step(svc, case_id).queue == "ops"  # Helm has it
+    await svc.commands.tick()
+    svc.page()
+    [page] = [p for p in events(svc, "work.page.requested") if p["task_id"] == step(svc, case_id).id]
+    assert page["to"] == ["adam"]
+
+
 async def test_a_person_who_does_it_by_hand_takes_the_command_back(svc: DispatchService, helm: FakeHelm) -> None:
     case_id = await asked(svc)
     await svc.commands.tick()
