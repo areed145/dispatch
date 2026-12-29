@@ -99,7 +99,10 @@ http:
 
 Such a caller sees the cases, steps, handovers, visits and setups of those sites and nothing else, and gets `404` for the id of
 anything else. A route that isn't about one of these is `403`, and so is the MCP server. With `setup` it may only add, change and
-remove those sites, each with `exercise: true` and a namespace of its own, naming only people and roles that nothing real uses.
+remove those sites, each with `exercise: true` and a namespace of its own, naming only people, roles and queues that nothing else here uses. When something else is refused, the answer says only that Dispatch's
+log has the reason, as the reason can name what is real.
+
+An exercise can't be taken away while cases of it are open, as they would be taken for real.
 
 ## What it refuses
 

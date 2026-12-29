@@ -18,8 +18,10 @@ from typing import Annotated, Any, TypeVar
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
+from starlette.routing import Match
 
 from . import __version__
 from .by_project import MOST, ByProject
@@ -37,7 +39,7 @@ from .retrospectives import RetrospectiveRule, RetrospectiveWritten
 from .rules import RuleChange
 from .service import DispatchService
 from .setups import NotTheirs, Setup
-from .sight import Sight
+from .sight import Sight, open_to, quietly
 from .signin import Door, Installer, May, Reader, Worker, may_change, sent_by_hub, sent_on
 from .sites import PASSED
 
@@ -186,6 +188,10 @@ def build_service(cfg: Config) -> DispatchService:
     return DispatchService(cfg, Database(cfg.store), make_bus(cfg))
 
 
+async def _theirs(sight: Sight, case_id: str) -> None:
+    sight.case(case_id)
+
+
 async def call(fn: Callable[[], Awaitable[T]]) -> T:
     try:
         return await fn()
@@ -220,13 +226,18 @@ def _serve_terminal(app: FastAPI, cfg: Config) -> bool:
     return True
 
 
-def _named_in(body: str) -> str | None:
-    """Who a request to change something says it is from."""
+def _said(body: str) -> dict[str, Any]:
     try:
         said = json.loads(body or "{}")
     except ValueError:
-        return None
-    named = (said.get(k) for k in ("by", "actor", "person")) if isinstance(said, dict) else ()
+        return {}
+    return said if isinstance(said, dict) else {}
+
+
+def _named_in(body: str) -> str | None:
+    """Who a request to change something says it is from."""
+    said = _said(body)
+    named = (said.get(k) for k in ("by", "actor", "person"))
     return next((n.strip() for n in named if isinstance(n, str) and n.strip()), None)
 
 
@@ -241,22 +252,35 @@ def _with_sites(app: FastAPI, svc: DispatchService) -> None:
         if site is None:
             return await go(request)
         authorization = request.headers.get("authorization", "")
+        apart = None
         try:
             who = await door.who(authorization)
+            apart = who.name if who.exercises is not None else None
             if May.WORK not in who.may:
                 raise HTTPException(403, f"{who.name or 'this token'} may only read")
             asked = {"method": request.method, "path": request.url.path, "body": (await request.body()).decode()}
-            if who.exercises is not None and not Sight(svc, who.exercises).of(site):
-                raise HTTPException(404, f"nothing of {who.name}'s is there")
+            if who.exercises is not None:
+                sight, into = Sight(svc, who.exercises), _said(asked["body"]).get("into")
+                routes = (r for r in app.routes if r.matches(request.scope)[0] is Match.FULL)
+                open_to(getattr(next(routes, None), "path", None), request.method, who.name)
+                try:
+                    if not sight.of(site):
+                        raise LookupError(f"nothing of {who.name}'s is there")
+                    if into:
+                        sight.case(str(into))
+                except LookupError as e:
+                    raise HTTPException(404, str(e)) from e
             if name := who.name or _named_in(asked["body"]):  # only here is it known who is made up
                 svc.keep_apart(name, site, f"what {site} works")
             status, body = await svc.sites.pass_on(site, asked | {"who": sent_on(door, who, authorization)})
         except HTTPException as e:
-            return JSONResponse({"detail": e.detail}, e.status_code)
+            return quietly(apart, e) if apart else JSONResponse({"detail": e.detail}, e.status_code)
         except Unreachable as e:
             return JSONResponse({"detail": str(e)}, 504 if e.unsure else 503)
         except WorkError as e:
-            return JSONResponse({"detail": str(e)}, 409)
+            return quietly(apart, HTTPException(409, str(e))) if apart else JSONResponse({"detail": str(e)}, 409)
+        if apart and status >= 400:
+            return quietly(apart, HTTPException(status, str(body)))
         return JSONResponse(body, status)
 
     async def do(asked: dict[str, Any]) -> dict[str, Any]:
@@ -303,6 +327,12 @@ def create_app(
     app.state.service = svc
     app.state.door = Door(cfg.http.token, cfg.http.callers, cfg.sign_in, svc.roles_of, transport)
     _with_sites(app, svc)
+
+    @app.exception_handler(HTTPException)
+    async def refused(request: Request, e: HTTPException) -> Response:
+        name = getattr(request.state, "kept_apart", None)
+        return quietly(name, e) if name else await http_exception_handler(request, e)
+
     mount_basics(app, svc.health)
     if not _serve_terminal(app, cfg):
 
@@ -377,11 +407,6 @@ def create_app(
             plan = await call(lambda: svc.set_up(site, body, who.named(by, "by", "api"), dry_run=dry_run, only=who.exercises))
         except NotTheirs as e:
             raise HTTPException(403, str(e)) from e
-        except HTTPException as e:
-            if who.exercises is None:
-                raise
-            log.warning("%s's setup of %s was refused: %s", who.name, site, e.detail)  # why can name what is real
-            raise HTTPException(e.status_code, "this setup doesn't fit what is here already. Dispatch's log says why") from e
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
         return plan.model_dump(mode="json")
@@ -603,6 +628,8 @@ def create_app(
     async def merge(who: Worker, case_id: str, body: MergeIn) -> dict[str, Any]:
         """The same problem as another open case: closes into it, and the source is told it was consequential."""
         by = who.named(body.by, "by")
+        if who.exercises is not None:
+            await call(lambda: _theirs(Sight(svc, who.exercises), body.into))
         return await call(lambda: svc.merge(case_id, body.into, by, roles=svc.roles_of(by, who.roles)))
 
     @app.post("/cases/{case_id}/shelve", summary="Shelve a case's alarms for a while")
@@ -796,12 +823,12 @@ def create_app(
             raise HTTPException(422, "for is needed: the request doesn't say who it is from")
         if who.exercises is not None and svc.exercise_of(person) not in who.exercises:
             raise HTTPException(403, f"{who.name} is for exercises only, and {person} isn't part of one")
-        return await svc.handovers.draft(person)
+        return Sight(svc, who.exercises).handed(await svc.handovers.draft(person))
 
     @app.get("/handovers/{handover_id}", summary="One handover")
     async def handover(who: Reader, handover_id: str) -> dict[str, Any]:
         async def go() -> dict[str, Any]:
-            return svc.handovers.get(handover_id).model_dump(mode="json")
+            return Sight(svc, who.exercises).handed(svc.handovers.get(handover_id).model_dump(mode="json"))
 
         return await call(go)
 
@@ -810,25 +837,25 @@ def create_app(
         """Nothing moves until they accept. 409 when something in it isn't yours or is offered already."""
         by = who.named(body.by, "by")
         h = await call(lambda: svc.handovers.offer(by, person=body.person, role=body.role, note=body.note, scope=body.scope))
-        return h.model_dump(mode="json")
+        return Sight(svc, who.exercises).handed(h.model_dump(mode="json"))
 
     @app.post("/handovers/{handover_id}/accept", summary="Take a handover")
     async def accept_handover(who: Worker, handover_id: str, body: Who) -> dict[str, Any]:
         """Its cases and steps are yours from now, and Helm is asked to move its commands."""
         by = who.named(body.person, "person")
         h = await call(lambda: svc.handovers.accept(handover_id, by, svc.roles_of(by, who.roles)))
-        return h.model_dump(mode="json")
+        return Sight(svc, who.exercises).handed(h.model_dump(mode="json"))
 
     @app.post("/handovers/{handover_id}/decline", summary="Turn a handover down")
     async def decline_handover(who: Worker, handover_id: str, body: DeclineIn) -> dict[str, Any]:
         """Everything stays with the person who offered it, and they are told why."""
         by = who.named(body.by, "by")
         h = await call(lambda: svc.handovers.decline(handover_id, by, body.reason, svc.roles_of(by, who.roles)))
-        return h.model_dump(mode="json")
+        return Sight(svc, who.exercises).handed(h.model_dump(mode="json"))
 
     @app.post("/handovers/{handover_id}/withdraw", summary="Take your own offer back")
     async def withdraw_handover(who: Worker, handover_id: str, body: Who) -> dict[str, Any]:
         h = await call(lambda: svc.handovers.withdraw(handover_id, who.named(body.person, "person")))
-        return h.model_dump(mode="json")
+        return Sight(svc, who.exercises).handed(h.model_dump(mode="json"))
 
     return app

@@ -173,14 +173,16 @@ class Commands:
             self._heard(task_id, got)
 
     async def _ask(self, task: Task, case: Case, c: TaskCommand) -> dict[str, Any]:
-        if not await self.svc.helm.takes_keys():
+        exercise = {"exercise": True} if self.svc.exercise(site_of(case)) is not None else {}
+        if not await self.svc.helm.takes("key"):
             raise HelmRefused("this Helm is too old to be asked safely, because asking again could switch it twice: update it")
+        if not await self.svc.helm.takes("key", *exercise):
+            raise HelmRefused("this Helm is too old to keep an exercise's commands from what is real: update it")
         c.asked = now()  # kept first, each time: from here on Helm may have it, whether or not its answer arrives
         self._keep(task)
         return await self.svc.helm.request(
             target=c.target, action=c.action, params=c.params, reason=c.why, case_id=case.id,
-            correlation=case.correlation, causation=c.cause, key=task.id,
-            **({"exercise": True} if self.svc.exercise(site_of(case)) is not None else {}),
+            correlation=case.correlation, causation=c.cause, key=task.id, **exercise,
         )  # fmt: skip
 
     def _heard(self, task_id: str, got: dict[str, Any]) -> None:

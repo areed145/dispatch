@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
 
 from .models import Case
 from .paging import site_of
@@ -46,21 +47,36 @@ class Sight:
     def of(self, site: str | None) -> bool:
         return self.sites is None or site in self.sites
 
+    def site(self, case_id: str) -> str | None:
+        """The site a case is about, also one that the Dispatch there works."""
+        return self.svc.sites.owner("cases", case_id) or site_of(self.svc.case(case_id))
+
     def case(self, case_id: str) -> None:
         """Nothing, or ``LookupError`` as for one that isn't there. So do the others here."""
-        if not self.of(site_of(self.svc.case(case_id))):
+        if self.sites is not None and not self.of(self.site(case_id)):
             raise LookupError(f"no case {case_id!r}")
 
     def task(self, task_id: str) -> None:
-        t = self.svc.task(task_id)
-        if not self.of(t.copied.site if t.copied else site_of(self.svc.case(t.case_id))):
+        site = self.svc.sites.owner("tasks", task_id) or self.site(self.svc.task(task_id).case_id)
+        if not self.of(site):
             raise LookupError(f"no task {task_id!r}")
 
     def handover(self, handover_id: str) -> None:
         h = self.svc.handovers.get(handover_id)
-        sites: set[str | None] = {site_of(self.svc.case(i)) for i in (*(c.id for c in h.cases), *(t.case_id for t in h.tasks))}
+        sites = {self.site(i) for i in (*(c.id for c in h.cases), *(t.case_id for t in h.tasks))}
         if not all(map(self.of, sites or {self.svc.exercise_of(h.by)})):
             raise LookupError(f"no handover {handover_id!r}")
+
+    def handed(self, h: dict[str, Any]) -> dict[str, Any]:
+        """A handover, or a draft of one, with what is theirs in it. A real person's says what else they have put aside."""
+        if self.sites is None:
+            return h
+        theirs = {"aside": [x for x in h["aside"] if self.of(x.get("site"))]}
+        if "queued" in h:
+            theirs["queued"] = [x for x in h["queued"] if self.of(self.site(x["case_id"]))]
+        if not self.of(self.svc.exercise_of(h["by"])):
+            theirs |= {"commands": [], "problems": []}
+        return h | theirs
 
     def visit(self, visit_id: str) -> None:
         if not any(v.id == visit_id and self.of(v.site) for v in self.svc.visits.find(ended=True)):
@@ -77,16 +93,22 @@ class Sight:
             read *= 4
 
     def role(self, role: str | None) -> bool:
-        """Whether a role is theirs: a setup of one of their sites' projects has it, and nothing real does."""
-        return self.sites is None or (
-            role is not None and role not in self.svc.real_names() and any(self.svc.has_role(s, role) for s in self.sites)
-        )
+        """Whether a role is theirs: a setup of one of their sites' projects has it, and nothing else does."""
+        if self.sites is None:
+            return True
+        return role is not None and any(self.svc.has_role(s, role) for s in self.sites) and (
+            role not in self.svc.others_names(self.sites))
+
+
+def open_to(route: str | None, method: str, name: str | None) -> None:
+    """Refuse a caller for exercises a route that isn't for it."""
+    if route not in ROUTES.get(method, ()):
+        raise HTTPException(403, f"{name} is for exercises only, and this isn't part of one")
 
 
 def fence(request: Request, name: str | None, sight: Sight) -> None:
     """Refuse a caller for exercises a route that isn't for it, and what isn't its own on one that is."""
-    if getattr(request.scope.get("route"), "path", None) not in ROUTES.get(request.method, ()):
-        raise HTTPException(403, f"{name} is for exercises only, and this isn't part of one")
+    open_to(getattr(request.scope.get("route"), "path", None), request.method, name)
     ids = request.path_params
     looks = {"case_id": sight.case, "task_id": sight.task, "handover_id": sight.handover, "visit_id": sight.visit}
     try:
@@ -97,3 +119,12 @@ def fence(request: Request, name: str | None, sight: Sight) -> None:
         raise HTTPException(404, str(e)) from e
     if request.method == "GET" and "site" in ids and not sight.of(ids["site"]):
         raise HTTPException(404, f"no setup for site {ids['site']!r}")
+    request.state.kept_apart = name
+
+
+def quietly(name: str, e: HTTPException) -> JSONResponse:
+    """A refusal for a caller for exercises. Why can name what is real, such as everybody who has a role, so the log has it."""
+    if e.status_code == 403:  # these name only what they sent
+        return JSONResponse({"detail": e.detail}, e.status_code)
+    log.warning("%s was refused (%s): %s", name, e.status_code, e.detail)
+    return JSONResponse({"detail": "That can't be done as things are. Dispatch's log says why"}, e.status_code)

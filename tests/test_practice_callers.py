@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -9,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from dispatch.app import create_app
+from dispatch.db import now
 from dispatch.models import Case
 from dispatch.service import DispatchService, WorkError
 from dispatch.setups import Setup
@@ -16,6 +18,7 @@ from dispatch.sight import ROUTES
 
 from .test_made_up_people import CREW, step
 from .test_projects import FIELD, alarm, deliver, node
+from .test_sites import pair
 
 CALLERS: list[dict[str, Any]] = [
     {"name": "service:practice", "token": "p", "may": ["setup"], "exercises": ["field"]},
@@ -97,8 +100,8 @@ async def test_it_sets_up_only_its_own_exercise() -> None:
         ("field", CREW | {"roles": {"adam": ["pumper"]}}, "adam can be real"),
         ("field", CREW | {"roles": {"carl": ["pumper"]}}, "carl can be real"),
         ("field", CREW | {"taking_part": ["dana"]}, "dana can be real"),
-        ("field", CREW | {"roles": {"nora": ["on-call"]}}, "on-call is somebody's"),
-        ("field", CREW | {"paging": paging | {"escalation": {"pumper": [{"to": "on-call"}]}}}, "on-call is somebody's"),
+        ("field", CREW | {"roles": {"nora": ["on-call"]}}, "on-call is somebody else's"),
+        ("field", CREW | {"paging": paging | {"escalation": {"pumper": [{"to": "on-call"}]}}}, "on-call is somebody else's"),
     ):
         for dry in ("", "?dry_run=true"):
             r = ask(svc, "PUT", f"/api/setups/{site}{dry}", "p", **body)
@@ -124,3 +127,80 @@ async def test_the_file_doesnt_call_somebody_real_and_made_up() -> None:
     for caller in ({"name": "adam"}, {"name": "zoe", "exercises": ["lake"]}):
         with pytest.raises(ValueError, match="which is real"):
             await node(http={"callers": [{"token": "x", "exercises": ["field"]} | caller]})
+
+
+async def test_a_handover_says_nothing_of_what_is_put_aside_elsewhere() -> None:
+    svc, house, field = await both()
+    until = now() + timedelta(hours=1)
+    await svc.shelf.shelve_case(house.id, "adam", until=until, reason="waiting for a part")
+    assert "waiting for a part" not in (r := ask(svc, "GET", "/handovers/draft?for=nora", "n")).text and r.status_code == 200
+    await svc.claim(step(svc, field).id, "nora")
+    offered = ask(svc, "POST", "/handovers", "n", by="nora", person="omar", note={"summary": "Look at it"})
+    assert offered.status_code == 201 and "waiting for a part" not in offered.text
+    r = ask(svc, "GET", f"/handovers/{offered.json()['id']}", "m")
+    assert r.status_code == 200 and r.json()["aside"] == []
+    assert "waiting for a part" in ask(svc, "GET", f"/handovers/{offered.json()['id']}", "c").text
+
+
+async def test_a_refusal_names_nothing_that_is_real() -> None:
+    svc, house, field = await both()
+    mine = step(svc, field).id
+    await svc.claim(mine, "nora")
+    for path, body in (
+        (f"/cases/{field.id}/merge", {"by": "nora", "into": house.id}),
+        (f"/tasks/{mine}/handoff", {"by": "nora", "person": "zzz"}),
+        (f"/tasks/{mine}/handoff", {"by": "nora", "queue": "zzz"}),
+        ("/handovers", {"by": "nora", "person": "zzz"}),
+        ("/handovers", {"by": "nora", "role": "zzz"}),
+        ("/visits", {"by": "nora", "place": "x", "until": (now() + timedelta(hours=1)).isoformat()}),
+    ):
+        r = ask(svc, "POST", path, "n", **body)
+        assert r.status_code in (404, 409) and "log says why" in r.text, (path, r.text)
+        if "zzz" in body.values():
+            assert "zzz" in ask(svc, "POST", path, "c", **body | {"by": "carl"}).text or path == "/handovers"
+    assert (r := ask(svc, "DELETE", "/api/setups/field", "p")).status_code == 409 and "log says why" in r.text
+
+
+@pytest.mark.parametrize("queue", ["default", "plumber", "night"])
+async def test_it_cant_take_a_queue_that_real_work_waits_in(queue: str) -> None:
+    steps = {"type": "steps", "steps": [{"name": "fix", "title": "Fix it", "role": "plumber"}]}
+    svc = await node(http={"callers": CALLERS}, processes={"leak": steps}, handover={"escalate_to": "night"})
+    for body in (CREW | {"roles": {"nora": [queue]}}, CREW | {"paging": {"escalation": {queue: [{"to": "pumper"}]}}}):
+        r = ask(svc, "PUT", "/api/setups/field", "p", **body)
+        assert r.status_code == 403 and f"{queue} is somebody else's" in r.text
+
+
+async def test_one_exercise_is_kept_from_another() -> None:
+    svc, _, _ = await both()
+    await svc.set_up("rig", Setup.model_validate({"namespace": "rig", "exercise": True, "roles": {"zed": ["driller"]}}), "adam")
+    for body in (CREW | {"namespace": "rig"}, CREW | {"roles": {"nora": ["driller"]}}):
+        r = ask(svc, "PUT", "/api/setups/field", "p", **body)
+        assert r.status_code == 403, r.text
+    assert ask(svc, "GET", "/api/on-call?role=driller", "n").status_code == 403
+
+
+async def test_an_exercise_isnt_taken_away_while_its_cases_are_open() -> None:
+    svc = await node(http={"callers": CALLERS})
+    await svc.set_up("field", Setup.model_validate(CREW), "adam")
+    await deliver(svc, alarm("f-1", "field", record="well-down"))
+    [case] = svc.cases()
+    with pytest.raises(WorkError, match="would be taken for real"):
+        await svc.take_down("field", "adam")
+    assert case.exercise
+    await deliver(svc, alarm("f-1", "field", kind="sigint.alert.closed", record="well-down"))
+    await svc.take_down("field", "adam")
+
+
+async def test_a_hub_passes_on_only_what_it_may_do() -> None:
+    crew = {"namespace": "field", "exercise": True, "roles": {"nora": ["pumper"]}}
+    calls = [c | {"exercises": ["hewie"]} if "exercises" in c else c for c in CALLERS]
+    async with pair(hub={"http": {"callers": calls}}) as p:
+        await p.hub.set_up("hewie", Setup.model_validate(crew), "adam")
+        await p.alert()
+        [copy] = await p.copied()
+        at = {"Authorization": "Bearer n"}
+        assert (await p.api.get(f"/cases/{copy['id']}", headers=at)).status_code == 200
+        r = await p.api.post(f"/cases/{copy['id']}/message", headers=at, json={"name": "cleared", "by": "nora"})
+        assert r.status_code == 403 and "for exercises only" in r.text
+        r = await p.api.post(f"/cases/{copy['id']}/merge", headers=at, json={"into": "case_1", "by": "nora"})
+        assert r.status_code == 404
