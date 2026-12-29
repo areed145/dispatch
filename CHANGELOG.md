@@ -83,6 +83,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A step that is handed back reaches somebody who can be paged (#188). One that names no role went to the queue `default`, and where nobody holds that nobody was paged. It now goes to a
+  role that somebody holds, first one that the case's steps went to before, and pages them. So does a step that is put in `default` by name.
 - An alarm about something that came back less than `back_for` ago joins the case that waits for it, rather than opening its own, and that
   case doesn't close while it is on (#182).
 - The lake's cold-kitchen steps no longer write out the alarm's limit, which is set in Sigint (#160).

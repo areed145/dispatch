@@ -2963,15 +2963,46 @@ class DispatchService:
             self.theirs_too(person, case)
             if task.assignee not in (person, None):
                 raise WorkError(f"task {task_id} is {task.assignee}'s to release")
+            queue = self.back_to(case, task.step, task.queue)
             self.db.execute(
-                "UPDATE dispatch_tasks SET state = 'ready', assignee = NULL, updated = ? WHERE id = ?", (iso(now()), task_id)
+                "UPDATE dispatch_tasks SET state = 'ready', assignee = NULL, queue = ?, updated = ? WHERE id = ?",
+                (queue, iso(now()), task_id),
             )
-            self.event("released", task, case, person)
-            if self.paging and task.assignee is not None:  # one nobody had is still being paged
+            self.event("released", task, case, person, **({"to_queue": queue} if queue != task.queue else {}))
+            if self.paging and (task.assignee is not None or queue != task.queue):  # one nobody had is still being paged
                 self.answered(task, person)  # a page that it is theirs may not have gone out yet
-                self.paging.waiting(self.task(task_id), case)
+                self.paging.waiting(self.task(task_id), case, ring=queue != task.queue)
         self.page()
         return self.task(task_id)
+
+    def back_to(self, case: Case, step: str, queue: str | None) -> str | None:
+        """Where a step waits once nobody has it. One that names no role waits in ``default_queue``, and when a page there would
+        reach nobody and nobody holds it, it goes to a role that somebody does: one who is on now, or whom its escalation
+        reaches, or else one that is held at all. First come those of its own branch, then those the case's steps went to, then
+        the rest of its process. Whoever the case says is missing counts for nobody."""
+        here, t, missing = self._here(self.cfg), now(), str(case.data.get("_not_heard") or "")
+
+        def on(q: str) -> bool:
+            return any(p != missing for p in self.on_call(q, t).people)
+
+        def reached(q: str) -> bool:
+            return self.paging is not None and self.paging.reaches(q, missing, t)
+
+        if queue != self.cfg.default_queue or here.known(queue) or on(queue) or reached(queue):
+            return queue
+        described = self.processes.get(case.process).describe().get("steps") or [] if case.process in self.processes else []
+        steps = [x for x in described if isinstance(x, dict)]
+        branch = next((x.get("branch") for x in steps if x.get("name") == step), None)
+        team = [x for x in steps if branch and x.get("branch") == branch]
+        went = [h["data"].get("queue") for h in self.outbox.history(case.id) if h["kind"] == "work.task.created"]
+        roles = [x.get(k) for some in (team, steps) for k in ("role", "escalate_to") for x in some]
+        named = dict.fromkeys([*roles[: 2 * len(team)], *went, *roles])
+        some = [str(q) for q in named if q and q != queue and not q.startswith("agent:")]
+        for test in (on, reached, here.known):
+            if to := next((q for q in some if test(q)), None):
+                return to
+        log.warning("a step of case %s goes back to %r, and nobody holds that or any role of its process", case.id, queue)
+        return queue
 
     @staticmethod
     def _from_another(task: Task, by: str) -> dict[str, str]:
@@ -3011,13 +3042,14 @@ class DispatchService:
                 if new_queue.startswith("agent:") and self._undecided(case, task) is not None:
                     raise WorkError(f"only a person decides, and {task.title!r} waits for a decision")
                 self.known_queue(new_queue, task.queue, case.data.get("queue"))
+                moved, new_queue = new_queue, self.back_to(case, task.step, new_queue) or new_queue
                 self.db.execute(
                     "UPDATE dispatch_tasks SET state = 'ready', assignee = NULL, queue = ?, updated = ? WHERE id = ?",
                     (new_queue, iso(now()), task_id),
                 )
                 self.handed_off(task, by, to_person=None, to_queue=new_queue, **({"summary": note} if note else {}))
                 if self.paging:
-                    self.paging.waiting(self.task(task_id), case)
+                    self.paging.waiting(self.task(task_id), case, ring=new_queue != moved)
         self.page()
         return self.task(task_id)
 

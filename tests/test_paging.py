@@ -318,10 +318,66 @@ async def test_a_step_nobody_was_paged_for_rings_its_role_until_someone_takes_it
 
 async def test_a_released_step_that_waits_where_nobody_looks_rings_whoever_is_on_call() -> None:
     s, step = await _accepted()
-    await s.release(step, "kate")  # it has no role, so it waits in `default`, which nobody holds
+    await s.release(step, "kate")
+    s.db.execute("UPDATE dispatch_tasks SET queue = 'default'")  # as a release before #188 left it, where nobody looks
+    s.db.execute("DELETE FROM dispatch_pages WHERE state = 'waiting'")
     n = len(pages(s))
     await deliver(s, alert(*GAS_ALARM, **GAS))
     assert [p["to"] for p in rung(s, n)] == [["adam"], ["adam"], ["sue"]]
+
+
+@pytest.mark.parametrize("by_name", [False, True])
+async def test_a_step_without_a_role_goes_back_to_whom_the_case_went_to_and_pages_them(by_name: bool) -> None:
+    """dispatch#188: it waited in `default`, which nobody holds, and nobody was paged."""
+    s, step = await _accepted()
+    n = len(pages(s))
+    back = await (s.handoff(step, "kate", queue="default") if by_name else s.release(step, "kate"))
+    assert (back.queue, back.assignee) == ("on-call", None)
+    s.page(after(seconds=31))
+    assert [(p["to"], p["reason"]) for p in pages(s)[n:]] == [(["adam"], "new")]
+    s.page(after(minutes=6))
+    s.page(after(minutes=12))
+    assert pages(s)[-1]["to"] == ["sue"]  # and it climbs like any other
+    [told] = s.db.query("SELECT data FROM dispatch_events WHERE kind IN ('work.task.released', 'work.task.handed_off')")
+    assert json.loads(told["data"])["to_queue"] == "on-call"
+
+
+async def test_a_step_goes_back_to_a_role_that_somebody_holds() -> None:
+    roles: dict[str, Any] = {"roles": {"kate": ["owner"]}, "on_call": {}}  # nobody is on call any more
+    s, step = await _accepted(**roles)
+    n = len(pages(s))
+    assert (await s.release(step, "kate")).queue == "owner"  # who the process escalates to
+    s.page(after(seconds=31))
+    assert [p["to"] for p in pages(s)[n:]] == [["kate"]]  # though that role has no escalation of its own
+
+    s, step = await _accepted(roles={**ROLES, "ben": ["default"]})
+    assert (await s.release(step, "kate")).queue == "default"  # somebody looks there
+
+    s, step = await _accepted(**looks({"name": "look", "role": "on-call"}, {"name": "fix", "role": "owner"}))
+    assert (await s.release(step, "sue")).queue == "owner"  # a team's own step stays its own
+
+    s, step = await _accepted(paging={"escalation": PAGING["escalation"] | {"default": [{"to": "owner"}]}})
+    assert (await s.release(step, "kate")).queue == "default"  # its escalation reaches somebody
+    s.page(after(seconds=31))
+    assert pages(s)[-1]["to"] == ["sue"]
+
+    s, step = await _accepted(paging={"escalation": {}})
+    [case] = s.cases()
+    data = json.dumps(s.case(case.id).data | {"_not_heard": "adam"})
+    s.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (data, case.id))
+    assert (await s.release(step, "kate")).queue == "owner"  # adam is on call, and is who the case is looking for
+
+    steps = [{"name": "look", "role": "on-call"}, {"name": "pump", "role": "owner", "branch": "a"},
+             {"name": "valve", "branch": "b"}, {"name": "test", "role": "fitter", "branch": "b"}, {"name": "end"}]  # fmt: skip
+    s = await _svc(**looks(*steps), roles=ROLES | {"ben": ["fitter"]})
+    await deliver(s, alert("opened", "a-0", "ent_ROOT", priority="high"))
+    [case] = s.cases()
+    await s.accept(case.id, "kate")
+    [valve] = [t for t in s.open_tasks(s.case(case.id)) if t.step == "valve"]
+    assert (await s.release(valve.id, "kate")).queue == "fitter"  # its own team's, not the other's
+
+    s, step = await _accepted(roles={}, on_call={})
+    assert (await s.release(step, "kate")).queue == "default"  # there is nobody to choose
 
 
 async def test_no_page_rule_or_bad_row_keeps_the_others_from_going() -> None:
@@ -906,13 +962,14 @@ async def test_a_page_about_your_step_that_has_not_gone_out_never_does(does: str
     before = len(pages(s))
     step = await step_of(s, case.id)
     if does == "release":
+        s.cfg.on_call.rotas["on-call"][0].people = ["kate"]  # who hears that it is theirs to take now (#188)
         await s.release(step, "adam")
     elif does == "claim":
         await s.claim(step, "adam")
     else:
         await deliver(s, alert("closed", "a-1"))
     s.page(after(minutes=1))
-    assert pages(s)[before:] == []
+    assert [p["to"] for p in pages(s)[before:]] == ([["kate"]] if does == "release" else [])
 
 
 async def test_a_later_step_of_an_alarm_that_came_on_time_is_told_at_once() -> None:
@@ -971,6 +1028,7 @@ async def test_a_page_about_your_step_leaves_the_phone_once_it_isnt_yours_to_do(
     if how in ("complete", "another"):
         await s.complete(step, "adam" if how == "complete" else "sue")
     elif how == "release":
+        s.cfg.on_call.rotas["on-call"][0].people = ["kate"]  # who it goes to now (#188)
         await s.release(step, "adam")
     elif how == "hand on":
         await s.handoff(step, "adam", queue="owner")
