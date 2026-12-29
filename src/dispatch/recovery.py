@@ -144,7 +144,9 @@ class Recoveries:
             back=len(row["things"]) - len(missing),
             missing=missing,
             waiting=waiting,
-            closes=self._closes(row, back_for) if waiting and not missing and not row["trouble"] else None,
+            closes=self._closes(row, back_for)
+            if waiting and not missing and not row["trouble"] and not self._news(case, row)
+            else None,
             back_for_s=back_for.total_seconds(),
             checked=parse_time(row["checked"]),
             trouble=row["trouble"],
@@ -171,19 +173,23 @@ class Recoveries:
         return [f"can't tell whether things are back, so cases that wait for them stay open: {self._said}"]
 
     def waits_for(self, group: Group) -> Case | None:
-        """The open case of a trigger that waits for something an alert of it is about."""
+        """The open case of a trigger that waits for something an alert of it is about. A thing that has been back for less
+        than ``back_for`` still counts: its alarm can be told minutes after it began, and it can go down again."""
         for r in self.db.query("SELECT case_id, things FROM dispatch_recovery ORDER BY case_id DESC"):
-            things = loads(r["things"])
-            if any(e in things and not things[e]["back"] for e in group.about):
-                case = self.svc.case(r["case_id"])
-                mine = self._trigger(case)
-                if case.state is CaseState.OPEN and mine and mine.name == group.trigger:
-                    return case if self.svc.shelf.due_in(case.id) is None else None  # as for a knock-on
+            if not (its := [x for e, x in loads(r["things"]).items() if e in group.about]):
+                continue
+            case = self.svc.case(r["case_id"])
+            mine, back_for = self._trigger(case), self._back_for(case)
+            if case.state is not CaseState.OPEN or mine is None or back_for is None or mine.name != group.trigger:
+                continue
+            if any(not x["back"] or now() - datetime.fromisoformat(x["back"]) < back_for for x in its):
+                return case if self.svc.shelf.due_in(case.id) is None else None  # as for a knock-on
         return None
 
     # -- waiting instead of closing --------------------------------------------------------------------------------
     def _wait(self, case: Case, how: dict[str, Any]) -> None:
         self._begin(case.id)
+        how = how | {"known": self._on(case)}  # alarms that go on, as whoever did the last step knew
         self.db.execute(
             "UPDATE dispatch_recovery SET waits = ?, since = ?, asked = NULL WHERE case_id = ?", (dumps(how), iso(now()), case.id)
         )
@@ -297,9 +303,12 @@ class Recoveries:
             if (things, steady, None) != (row["things"], row["steady"], row["trouble"]):
                 self.svc.touch(case.id)  # a hub has a copy of the case, and hears of this
             row |= {"things": things, "steady": steady}
+            if row["waits"] and (known := [m for m in row["waits"]["known"] if m in self._on(case)]) != row["waits"]["known"]:
+                row["waits"] |= {"known": known}  # one that cleared is news when it goes off again
+                self.db.execute("UPDATE dispatch_recovery SET waits = ? WHERE case_id = ?", (dumps(row["waits"]), case.id))
             if not row["waits"] or not self._may_close(case, row):
                 return False
-            if steady is None:
+            if steady is None or self._news(case, row):
                 self._ask_why(case, row, at)
                 return False
             closes = self._closes(row, back_for) if others else at  # that its alarms cleared is all there is to know
@@ -334,6 +343,15 @@ class Recoveries:
             return True
         return "open" not in (case.data.get("_alerts") or {}).values() and not self.svc.kept_open(case)
 
+    def _news(self, case: Case, row: dict[str, Any]) -> bool:
+        """Whether an alarm that went off while the case waits is still on. The case doesn't close over it, though its steps are
+        done: whoever did them hadn't heard of it."""
+        return bool(row["waits"]) and any(m not in row["waits"]["known"] for m in self._on(case))
+
+    @staticmethod
+    def _on(case: Case) -> list[str]:
+        return [m for m, state in (case.data.get("_alerts") or {}).items() if state == "open"]
+
     def _ask_why(self, case: Case, row: dict[str, Any], at: datetime) -> None:
         """Open a step once a case has waited too long with nobody on it."""
         t = self._trigger(case)
@@ -345,6 +363,8 @@ class Recoveries:
         self.db.execute("UPDATE dispatch_recovery SET asked = ? WHERE case_id = ?", (iso(at), case.id))
         missing = self._missing(row)
         title = "See whether things are back: Sigint can't say"
+        if self._news(case, row):
+            title = "See why an alarm of it is still on"
         if missing:
             title = f"See why {names(missing)} {'is' if len(missing) == 1 else 'are'}n't back"
         self.svc.open_named(case, Step(name=STEP, title=title, role=self.svc.last_queue(case)), "service:dispatch")

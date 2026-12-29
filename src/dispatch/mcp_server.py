@@ -48,7 +48,7 @@ def build_server(svc: DispatchService) -> Any:
     class Callers(TokenVerifier):
         async def verify_token(self, token: str) -> AccessToken | None:
             who = door.caller(token)
-            if who is None or who.name is None or who.exercises is not None:  # one for exercises has the HTTP API only
+            if who is None or who.name is None or who.exercises is not None or who.cases_of is not None:  # HTTP only
                 return None
             return AccessToken(token=token, client_id=who.name, scopes=[str(m) for m in who.may])
 

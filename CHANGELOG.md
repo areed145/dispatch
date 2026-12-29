@@ -9,6 +9,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 - An option can be unsafe while an alarm is on (areed145/relay#671): `unsafe_while` on a step's decision names the alarms and why. The open task then has
   `unsafe`, and such an option is only taken with a reason. Where a hub shows another site's work, update the hub first.
+- A caller can read one project's cases and nothing else (#173): `cases_of: home` on an entry of `http.callers`. It gets that project's cases, what was
+  decided on them, and steps given to it there. Any other route is refused, and another project's case isn't there for it.
+  A `cases_of` or `exercises` with nothing after it is refused when Dispatch starts, since it would be no limit at all.
 - A caller can be for exercises only (#174): `exercises: [site, ...]` on an entry of `http.callers`. It sees and works what is at those sites, and may
   set up only those. A command that a case of an exercise asks for says `exercise: true`, which needs Helm's #103, so update Helm first.
   An exercise isn't taken away while its cases are open. What an exercise's site says on Relay about another project opens, clears and pages nothing.
@@ -77,6 +80,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- An alarm about something that came back less than `back_for` ago joins the case that waits for it, rather than opening its own, and that
+  case doesn't close while it is on (#182).
 - The lake's cold-kitchen steps no longer write out the alarm's limit, which is set in Sigint (#160).
 - A page about a made-up shift handover is marked as an exercise's, like the page about its case (#147), and a late one goes to `escalate_to` only
   when the exercise has that role itself. A handover with any real work in it is a real one.
