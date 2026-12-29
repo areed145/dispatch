@@ -24,6 +24,9 @@ on_call:
   rotas:
     on-call: [{people: [adam]}]     # add a person and `every: 7d, since: ...` to take turns
 
+notes:
+  night: "22:00-07:00"              # a reminder waits until this is over, unless its person chose the time
+
 # Who is told that work waits, and how often while nobody answers. Relay's pager only knows each person's phone.
 paging:
   escalation:

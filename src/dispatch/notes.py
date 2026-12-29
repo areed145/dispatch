@@ -5,24 +5,26 @@ nothing to forget either. A note has whoever keeps it (its ``holder``), first th
 someone says it is done. One about a case also shows on the case, and is over with it. One about a thing ("batteries are
 ordered, look again on Friday") needs no case, and shows on every open case about that thing.
 
-With a time on it, its holder is reminded then, once, by a page. A shift's handover lists its person's notes, and accepting
-it makes them the next person's, so a reminder reaches whoever is there by then.
+With a time on it, its holder is reminded then, once, by a page. Where the site says when its night is
+(``notes: {night: "22:00-07:00"}``), a reminder that nobody chose a time for waits until that is over. A shift's
+handover lists its person's notes, and accepting it makes them the next person's, so a reminder reaches whoever is there
+by then.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timedelta, tzinfo
+from datetime import datetime, time, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from relay import new_id
 
 from .db import iso, now
 from .errors import WorkError
 from .models import ActorKind, Case, CaseState
-from .settings import parse_duration
+from .settings import Model, parse_duration
 
 if TYPE_CHECKING:
     from .service import DispatchService
@@ -31,6 +33,8 @@ log = logging.getLogger("dispatch.notes")
 
 LONG = 1000  # characters in one
 LONGEST = timedelta(days=90)  # until its reminder
+SOON = timedelta(hours=3)  # whoever says a while no longer than this is still up then
+LATE = timedelta(minutes=10)  # after its time, a reminder isn't at the time that somebody chose any more
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_notes (
   id       TEXT PRIMARY KEY,
@@ -55,12 +59,44 @@ CREATE INDEX IF NOT EXISTS dispatch_notes_remind ON dispatch_notes (remind)
 CLOCK = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DAY = re.compile(rf"(tomorrow|({'|'.join(DAYS)})[a-z]*)(?:\s+(\S+))?", re.IGNORECASE)
+DATE = re.compile(r"\d{4}-\d\d-\d\d")
 MORNING = "9:00"  # when a day is given without a time
 # there until it is done. One about a case that ended is over with it, unless its holder still wants to be reminded
 OPEN = (
     "done IS NULL AND (case_id IS NULL OR (remind IS NOT NULL AND reminded IS NULL) "
     "OR EXISTS (SELECT 1 FROM dispatch_cases c WHERE c.id = dispatch_notes.case_id AND c.state = 'open'))"
 )
+
+
+class NotesConfig(Model):
+    """How this site keeps notes."""
+
+    night: str | None = Field(None, description="When a reminder that nobody chose a time for waits, such as 22:00-07:00")
+
+    @field_validator("night")
+    @classmethod
+    def _night(cls, v: str | None) -> str | None:
+        if v is not None:
+            clocks = [CLOCK.fullmatch(c.strip()) for c in v.split("-")]
+            if len(clocks) != 2 or not all(clocks) or len(set(map(_time, v.split("-")))) != 2:
+                raise ValueError(f"{v!r} must be two times of day like 22:00-07:00")
+        return v
+
+    def morning(self, at: datetime, tz: tzinfo) -> datetime:
+        """``at``, or when the night that it is in is over."""
+        if self.night is None:
+            return at
+        starts, ends = map(_time, self.night.split("-"))
+        local = at.astimezone(tz)
+        clock = local.time().replace(tzinfo=None)
+        if not (starts <= clock < ends if starts < ends else clock >= starts or clock < ends):
+            return at
+        day = local.date() + timedelta(days=1 if clock >= ends else 0)
+        return datetime.combine(day, ends, tzinfo=tz)
+
+
+def _time(clock: str) -> time:
+    return time.fromisoformat(clock.strip().zfill(5))
 
 
 class ShiftNote(BaseModel):
@@ -82,10 +118,12 @@ class ShiftNote(BaseModel):
     done_by: str | None = None
 
 
-def when(text: str, at: datetime, tz: tzinfo) -> datetime:
+def when(text: str, at: datetime, tz: tzinfo, notes: NotesConfig | None = None) -> datetime:
     """When to remind: after a while (``20m``), when the site's clock next says so (``15:00``), on a
-    day (``tomorrow``, ``Friday 14:00``; at nine without a time), or at a time in full."""
+    day (``tomorrow``, ``Friday 14:00``; at nine without a time), or at a time in full. A day without a time, and
+    a while of more than :data:`SOON`, don't end in the site's night."""
     text = text.strip()
+    chosen = True
     if clock := CLOCK.fullmatch(text):
         local = at.astimezone(tz)
         then = local.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
@@ -95,12 +133,16 @@ def when(text: str, at: datetime, tz: tzinfo) -> datetime:
         ahead = (DAYS.index(day[2].lower()) - local.weekday()) % 7 if day[2] else 1
         then = (local + timedelta(days=ahead)).replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
         then = then if then > local else then + timedelta(days=7)
+        chosen = day[3] is not None
     else:
         try:
-            then = at + parse_duration(text)
+            then = at + (ahead_by := parse_duration(text))
+            chosen = ahead_by <= SOON
         except ValueError:
             try:
                 then = datetime.fromisoformat(text)
+                if DATE.fullmatch(text):
+                    then, chosen = datetime.combine(then, _time(MORNING)), False
             except ValueError:
                 raise WorkError(f"{text!r} is no time to be reminded: say 20m, 15:00, Friday or a date and time") from None
             then = then if then.tzinfo else then.replace(tzinfo=tz)
@@ -108,7 +150,7 @@ def when(text: str, at: datetime, tz: tzinfo) -> datetime:
         raise WorkError("a reminder is for later: that time has passed")
     if then > at + LONGEST:
         raise WorkError(f"a reminder is at most {LONGEST.days} days ahead")
-    return then
+    return then if chosen or notes is None else notes.morning(then, tz)
 
 
 class Notes:
@@ -167,7 +209,7 @@ class Notes:
 
     # -- changes ----------------------------------------------------------------------------------------------------
     def _when(self, remind: str | None) -> datetime | None:
-        return when(remind, now(), self.svc.cfg.on_call.tz) if remind and remind.strip() else None
+        return when(remind, now(), self.svc.cfg.on_call.tz, self.svc.cfg.notes) if remind and remind.strip() else None
 
     def _a_person(self, by: str) -> None:
         if ActorKind.of(by) is not ActorKind.PERSON:
@@ -271,9 +313,12 @@ class Notes:
 
     # -- time -------------------------------------------------------------------------------------------------------
     def sweep(self, at: datetime) -> int:
-        """Remind of what is due, each once; of how many."""
+        """Remind of what is due, each once; of how many. At night one that is late, as Dispatch was down at its time, waits."""
+        asleep = self.svc.cfg.notes.morning(at, self.svc.cfg.on_call.tz) > at
         rows = self.db.query(
-            "SELECT id FROM dispatch_notes WHERE remind <= ? AND reminded IS NULL AND done IS NULL ORDER BY remind", (iso(at),)
+            "SELECT id FROM dispatch_notes WHERE remind <= ? AND remind >= ? AND reminded IS NULL AND done IS NULL "
+            "ORDER BY remind",
+            (iso(at), iso(at - LATE) if asleep else ""),
         )
         return sum(self._due(r["id"], at) for r in rows)
 

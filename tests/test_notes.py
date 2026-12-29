@@ -14,7 +14,7 @@ from textual.widgets import Input
 from dispatch.app import create_app
 from dispatch.db import now
 from dispatch.errors import WorkError
-from dispatch.notes import when
+from dispatch.notes import NotesConfig, when
 from dispatch.service import DispatchService
 from dispatch.tui import Ask, DispatchConsole, Server
 
@@ -50,6 +50,7 @@ async def rang(svc: DispatchService, at: datetime) -> list[dict[str, Any]]:
         ("fri 14:00", "2027-01-01T20:00:00+00:00"),
         ("Monday 14:00", "2027-01-04T20:00:00+00:00"),  # today, half an hour ago
         ("2026-12-30T08:00", "2026-12-30T14:00:00+00:00"),
+        ("2026-12-30", "2026-12-30T15:00:00+00:00"),  # at nine, as nobody means midnight
         ("2026-12-30T08:00:00Z", "2026-12-30T08:00:00+00:00"),
     ],
 )
@@ -62,6 +63,71 @@ def test_when_to_remind(said: str, then: str) -> None:
 def test_what_is_no_time_to_remind(said: str) -> None:
     with pytest.raises(WorkError, match="remind"):
         when(said, datetime(2026, 12, 28, 20, 30, tzinfo=UTC), ZoneInfo("America/Chicago"))
+
+
+@pytest.mark.parametrize(
+    ("said", "then"),
+    [
+        ("12h", "2026-12-29T13:00:00+00:00"),  # half past two in the morning, so at seven
+        ("8h", "2026-12-29T13:00:00+00:00"),  # half past ten in the evening
+        ("7h", "2026-12-29T03:30:00+00:00"),  # half past nine in the evening
+        ("3:00", "2026-12-29T09:00:00+00:00"),  # chosen
+        ("2026-12-29T03:00", "2026-12-29T09:00:00+00:00"),
+        ("tomorrow", "2026-12-29T15:00:00+00:00"),
+    ],
+)
+def test_a_reminder_waits_for_the_morning_unless_its_time_was_chosen(said: str, then: str) -> None:
+    at, tz = datetime(2026, 12, 28, 20, 30, tzinfo=UTC), ZoneInfo("America/Chicago")
+    assert when(said, at, tz, NotesConfig(night="22:00-07:00")) == datetime.fromisoformat(then)
+
+
+@pytest.mark.parametrize("said", ["tomorrow", "2026-12-29"])
+def test_a_day_without_a_time_waits_for_a_late_morning(said: str) -> None:
+    at, tz = datetime(2026, 12, 28, 20, 30, tzinfo=UTC), ZoneInfo("America/Chicago")
+    assert when(said, at, tz, NotesConfig(night="22:00-10:00")) == datetime(2026, 12, 29, 16, tzinfo=UTC)
+
+
+def test_the_longest_while_may_end_in_the_morning_after() -> None:
+    at, tz = datetime(2026, 12, 29, 8, 0, tzinfo=UTC), ZoneInfo("America/Chicago")
+    assert when("90d", at, tz, NotesConfig(night="22:00-07:00")).astimezone(tz).hour == 7
+
+
+def test_a_short_while_at_night_is_meant() -> None:
+    at, tz = datetime(2026, 12, 29, 8, 0, tzinfo=UTC), ZoneInfo("America/Chicago")
+    assert when("20m", at, tz, NotesConfig(night="22:00-07:00")) == at + 20 * MIN
+
+
+@pytest.mark.parametrize(
+    ("night", "clock", "then"),
+    [
+        ("22:00-07:00", "06:59", "07:00"),
+        ("22:00-07:00", "07:00", "07:00"),
+        ("0:00-6:30", "00:00", "06:30"),
+        (None, "03:00", "03:00"),
+    ],
+)
+def test_when_the_night_is_over(night: str | None, clock: str, then: str) -> None:
+    tz = ZoneInfo("America/Chicago")
+    at = datetime.fromisoformat(f"2026-12-29T{clock}").replace(tzinfo=tz)
+    assert NotesConfig(night=night).morning(at, tz) == datetime.fromisoformat(f"2026-12-29T{then}").replace(tzinfo=tz)
+
+
+@pytest.mark.parametrize("night", ["22:00", "22:00-", "ten to seven", "22:00-22:00", "22:00-25:00"])
+def test_what_is_no_night(night: str) -> None:
+    with pytest.raises(ValueError, match="two times of day"):
+        NotesConfig(night=night)
+
+
+async def test_a_reminder_that_is_late_waits_for_the_morning_too() -> None:
+    svc = await node(notes={"night": "22:00-07:00"}, on_call={"timezone": "America/Chicago"})
+    tz = ZoneInfo("America/Chicago")
+    day = (now().astimezone(tz) + timedelta(days=2)).replace(minute=0, second=0, microsecond=0)
+    await svc.notes.write("adam", "Close the gate", remind=day.replace(hour=3).isoformat())
+    await svc.notes.write("adam", "Call the plumber", remind=day.replace(hour=1).isoformat())
+    [chosen] = await rang(svc, day.replace(hour=3))  # Dispatch was down at one
+    assert chosen["title"] == "Reminder: Close the gate"
+    assert len(await rang(svc, day.replace(hour=6))) == 1
+    assert len(await rang(svc, day.replace(hour=7))) == 2
 
 
 async def test_a_note_on_a_case_reminds_its_writer_once() -> None:
