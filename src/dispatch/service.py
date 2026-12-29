@@ -1424,6 +1424,7 @@ class DispatchService:
         wrong += self._lost_words()
         wrong += self._lost_steps()
         wrong += self.visits.wrong()
+        wrong += self.recovery.wrong()
         if not self.helm.configured:
             wrong += [
                 f"process {p.name!r} asks Helm for {s.command.action} at step {s.name!r}, and helm.url isn't set"

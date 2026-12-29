@@ -36,6 +36,7 @@ log = logging.getLogger("dispatch.recovery")
 STEP = "not-back"
 LONG = 500  # characters in a reason
 SHOWN = 3  # names in a sentence
+LASTED = timedelta(minutes=10)  # that Sigint can't say, before Dispatch isn't healthy
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_recovery (
   case_id TEXT PRIMARY KEY,
@@ -86,6 +87,8 @@ class Recoveries:
         self.db = svc.db
         self.db.script(DDL)
         self._said: str | None = None
+        self._down: datetime | None = None  # since when Sigint can't say
+        self._slow: set[str] = set()  # the cases that it didn't answer about in time, which are asked about last
 
     # -- which cases ---------------------------------------------------------------------------------------------
     def _trigger(self, case: Case) -> RuleTrigger | None:
@@ -153,9 +156,19 @@ class Recoveries:
         return max(since, steady) + back_for if since and steady else None
 
     def quiet(self, case: Case) -> bool:
-        """Whether a case is open only to see that everything stays back, so that nobody needs to be paged about it."""
+        """Whether a case is open only to see that everything stays back, so that nobody needs to be paged about it. Not when an
+        alarm of it is on, or when Sigint hasn't said how things are: then nobody knows that they are well."""
         row = self._row(case.id)
-        return bool(row and row["waits"] and not self._missing(row) and self._trigger(case) and self._may_close(case, row))
+        if not row or not row["waits"] or not row["checked"] or row["trouble"] or self._missing(row):
+            return False
+        on = "open" in (case.data.get("_alerts") or {}).values()
+        return not on and self._trigger(case) is not None and self._may_close(case, row)
+
+    def wrong(self) -> list[str]:
+        """What keeps cases waiting, once that has lasted."""
+        if self._down is None or now() - self._down < LASTED:
+            return []
+        return [f"can't tell whether things are back, so cases that wait for them stay open: {self._said}"]
 
     def waits_for(self, group: Group) -> Case | None:
         """The open case of a trigger that waits for something an alert of it is about."""
@@ -187,11 +200,13 @@ class Recoveries:
         return True
 
     def done(self, case: Case, outcome: str, actor: str) -> bool:
-        """The last step of a case is done. True when it waits instead of closing: something isn't back, or its alarm cleared
-        only a moment ago."""
-        if self._back_for(case) is None or (row := self._row(case.id)) is None:
+        """The last step of a case is done. True when it waits instead of closing: something isn't back, nobody knows yet, or its
+        alarm cleared only a moment ago."""
+        if self._back_for(case) is None:
             return False
-        if not self._missing(row) and not (row["waits"] and self._may_close(case, row)):
+        row = self._row(case.id)
+        known = row is not None and row["checked"] and not row["trouble"]
+        if row and known and not self._missing(row) and not (row["waits"] and self._may_close(case, row)):
             return False
         self._wait(case, {"close": outcome, "actor": actor})
         return True
@@ -214,6 +229,10 @@ class Recoveries:
             raise WorkError(f"a reason is at most {LONG} characters")
         return {"by": by, "reason": why, "missing": [m.model_dump(mode="json") for m in missing]} if missing else None
 
+    def put_off(self, case_id: str) -> None:
+        """Its repair was put off, so a person has it: it doesn't close by itself when that is over."""
+        self.db.execute("UPDATE dispatch_recovery SET waits = NULL WHERE case_id = ?", (case_id,))
+
     def closed(self, case_id: str) -> None:
         self.db.execute("DELETE FROM dispatch_recovery WHERE case_id = ?", (case_id,))
 
@@ -222,15 +241,19 @@ class Recoveries:
         """Ask how things are for every open case that will wait for them, and close those that are over; how many."""
         if not self.svc.sigint.configured or not any(isinstance(t, RuleTrigger) and t.cfg.back_for for t in self.svc.triggers):
             return 0
-        over = 0
-        for r in self.db.query("SELECT id FROM dispatch_cases WHERE state = 'open' ORDER BY opened"):
-            case = self.svc.case(r["id"])
+        over, late = 0, None
+        ids = [r["id"] for r in self.db.query("SELECT id FROM dispatch_cases WHERE state = 'open' ORDER BY opened")]
+        for case in map(self.svc.case, sorted(ids, key=lambda i: i in self._slow)):
             if self._trigger(case) is None:
                 continue
             try:
+                if late:  # nor would it answer about the others, and what they looked like before doesn't count
+                    raise SigintDown(late)
                 seen, trouble = await self.svc.sigint.recovery(self._reached(case), self._began(case)), None
-                self._said = None
+                self._said = self._down = None
+                self._slow.discard(case.id)
             except SigintDown as e:
+                self._down = self._down or now()
                 seen, trouble = [], str(e)
                 if self._said != trouble:
                     log.warning("can't tell whether things are back, asking again: %s", trouble)
@@ -239,8 +262,10 @@ class Recoveries:
                 over += self._judge(case.id, seen, trouble, at or now())
             except Exception:
                 log.exception("case %s couldn't be judged by what is back", case.id)
-            if trouble and "did not answer" in trouble:
-                break  # nor would it for the others
+            if trouble and not late and "did not answer" in trouble:
+                late = trouble
+                self._slow.add(case.id)
+        self._slow &= set(ids)
         if over:
             self.svc.page()
         return over
@@ -256,9 +281,13 @@ class Recoveries:
                 self.db.execute("UPDATE dispatch_recovery SET trouble = ?, steady = NULL WHERE case_id = ?", (trouble, case.id))
                 if trouble != row["trouble"]:
                     self.svc.touch(case.id)
+                if row["waits"] and self._may_close(case, row):
+                    self._ask_why(case, row, at)
                 return False
             things = self._now(row["things"], seen, at)
-            steady = None if any(not x["back"] for x in things.values()) else row["steady"] or iso(at)
+            looked = parse_time(row["checked"])
+            steady = row["steady"] if looked and at - looked <= 2 * back_for else None  # nobody looked in between
+            steady = None if any(not x["back"] for x in things.values()) else steady or iso(at)
             # once there were others there are, though their own alarms joined the case since
             others = int(bool({x.entity for x in seen} - set(self._about(case)) or row["checked"] and row["others"]))
             self.db.execute(
@@ -273,7 +302,7 @@ class Recoveries:
             if steady is None:
                 self._ask_why(case, row, at)
                 return False
-            closes = self._closes(row, back_for)
+            closes = self._closes(row, back_for) if others else at  # that its alarms cleared is all there is to know
             if closes is None or closes > at:
                 return False
             how = row["waits"]
@@ -315,5 +344,7 @@ class Recoveries:
             return
         self.db.execute("UPDATE dispatch_recovery SET asked = ? WHERE case_id = ?", (iso(at), case.id))
         missing = self._missing(row)
-        title = f"See why {names(missing)} {'is' if len(missing) == 1 else 'are'}n't back"
+        title = "See whether things are back: Sigint can't say"
+        if missing:
+            title = f"See why {names(missing)} {'is' if len(missing) == 1 else 'are'}n't back"
         self.svc.open_named(case, Step(name=STEP, title=title, role=self.svc.last_queue(case)), "service:dispatch")

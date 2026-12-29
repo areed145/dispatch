@@ -152,6 +152,7 @@ class ShelveIn(ShelveCaseIn):
     entity: str | None = Field(None, description="Only when it is about this thing. Left out: wherever it goes off")
     title: str = Field("", description="What it is called in lists. Its name, when left out")
     entity_name: str = Field("", max_length=200, description="What to call that thing in the reminder")
+    put_off: bool = Field(False, description="Keep the reason as a note on that thing, and remind of it when the time is up")
     site: str | None = Field(None, description="Only at this site. Refused when another Dispatch works its cases")
 
 
@@ -691,7 +692,8 @@ def create_app(
     async def shelve(who: Worker, body: ShelveIn) -> dict[str, Any]:
         """Until then it opens no case and pages nobody. One that is still on then opens its case. Shelving it again changes the
         time and the reason. With an `entity` and no case open about it, it can be put off for longer than `shelving.longest`,
-        as a repair can: up to `deferral.longest`, by whoever may defer one. The reason is then a note, which reminds them."""
+        as a repair can: up to `deferral.longest`, by whoever may defer one. The reason is then a note, which reminds them,
+        as with `put_off` for a shorter time."""
         by, about = who.named(body.by, "by"), body.model_dump(exclude={"by", "alarm"})
         roles = svc.roles_of(by, who.roles)
         return (await call(lambda: svc.shelf.shelve(body.alarm, by, **about, roles=roles))).model_dump(mode="json")

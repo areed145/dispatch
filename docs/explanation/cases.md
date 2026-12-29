@@ -61,7 +61,7 @@ it took down is back:
   without it is refused, and an agent can't say it.
 
 Not waited for: what was down before the trouble, what no limit in Sigint watches, and what is being worked on. If Sigint watches nothing beyond what the
-alarms are about, the case closes when they clear, as without the setting. While Sigint can't answer, the case waits, and says so.
+alarms are about, the case closes when they clear, as without the setting. While Sigint can't answer, the case waits, says so, and pages as any open case does. After ten minutes of that Dispatch says that it isn't healthy.
 [Why it works this way](decisions/0008-a-case-waits-until-things-are-back.md).
 
 ## Notes and reminders

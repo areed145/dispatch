@@ -475,21 +475,26 @@ class Shelf:
         entity: str | None = None,
         title: str = "",
         entity_name: str = "",
+        put_off: bool = False,
         site: str | None = None,
         roles: Iterable[str] | None = None,
     ) -> Shelved:
         """Shelve one alarm by its name: everywhere it goes off, or only on ``entity``, and only at ``site`` when that is given.
         A site that another Dispatch works is refused, because that one opens its cases.
 
-        For longer than ``shelving.longest`` it is *put off*, like a repair and by its rules: on one thing only, and while no
-        case is open about it. Its reason is a note on that thing, so ``by`` is reminded when it is over."""
+        For longer than ``shelving.longest``, or when ``put_off`` says so, it is *put off*, like a repair and by its rules: on
+        one thing only, and while no case is open about it. Its reason is a note on that thing, so ``by`` is reminded when it
+        is over."""
         self._a_person(by, "shelving an alarm")
         if site and self.svc.sites.works(site):
             raise WorkError(f"{site}'s own Dispatch opens its cases: shelve this alarm from one of its cases, or at {site}")
         why = _said("a reason", reason, "say why it is shelved")
         name = _said("an alarm's name", alarm, "say which alarm")
-        long = bool(entity) and until.tzinfo is not None and until > now() + self._shelf_longest()
-        end = self._put_off_end(until, by, roles) if long else self._shelf_end(until)
+        if put_off and not entity:
+            raise WorkError("say which thing: an alarm is put off on one thing only")
+        far = bool(entity) and until.tzinfo is not None and until > now() + self._shelf_longest()
+        long = put_off or far
+        end = self._put_off_end(until, by, roles) if far else self._shelf_end(until)
         where = f"{name} at {site}" if site else f"{name} at every site, with no site named,"
         self.svc.keep_apart(by, site or None, where)
         for s in self._active():
@@ -601,6 +606,7 @@ class Shelf:
             if case.triage is Triage.PENDING:
                 raise WorkError("accept the case first: deferring its repair says that the fault is real")
             before = self._quiet_now()
+            self.svc.recovery.put_off(case.id)
             t, ref = now(), f"deferral_{new_id()}"
             old = self.db.one("SELECT * FROM dispatch_deferrals WHERE case_id = ? AND ended IS NULL", (case.id,))
             steps = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed')", (case.id,))

@@ -12,12 +12,12 @@ from fastapi.testclient import TestClient
 from textual.widgets import Input
 
 from dispatch.app import create_app
-from dispatch.db import now
+from dispatch.db import dumps, now
 from dispatch.errors import WorkError
 from dispatch.lattice import Lattice, LatticeLink
 from dispatch.models import CaseState
 from dispatch.service import DispatchService
-from dispatch.sigint import Sigint, SigintLink
+from dispatch.sigint import Sigint, SigintDown, SigintLink
 from dispatch.tui import Ask, DispatchConsole, Server
 
 from .test_recipients import ALARMS, deliver, pages, went_off
@@ -117,10 +117,10 @@ async def test_an_alarm_of_what_it_waits_for_joins_it(field: Field) -> None:
     assert [c.id for c in svc.cases()] == [case] and svc.case(case).occurrences == 6
     field.down = {}
     await svc.recovery.look(now() + 60 * MIN)
-    assert await svc.recovery.look(now() + 90 * MIN) == 0  # their alarms are still on
+    assert await svc.recovery.look(now() + 80 * MIN) == 0  # their alarms are still on
     await deliver(svc, *(alarm(f"a-{w}", kind="closed", about=w) for w in WELLS))
-    assert is_open(svc, case) and await svc.recovery.look(now() + 20 * MIN) == 0
-    assert await svc.recovery.look(now() + 120 * MIN) == 1
+    assert is_open(svc, case) and await svc.recovery.look(now() + 61 * MIN) == 0
+    assert await svc.recovery.look(now() + 80 * MIN) == 1
     await deliver(svc, alarm("later", about="W-1"))  # it is over, so this is news
     assert len(svc.cases()) == 2
 
@@ -308,3 +308,77 @@ async def test_the_console_names_them_and_asks_why_it_closes(field: Field) -> No
         assert svc.case_detail(case)["close_anyway"]["reason"] == "Shut in for the month"
         await pick(app, p, "cases", case)
         assert "adam closed it before w-1, w-2 were back: Shut in for the month" in shown(app, "#cases-detail")
+
+
+async def test_a_page_isnt_held_back_while_sigint_cant_say(field: Field) -> None:
+    svc = await node(field, {"back_within": "1h"})
+    field.says = 404  # an older one, say
+    await deliver(svc, alarm())
+    await svc.recovery.look()
+    await deliver(svc, alarm(kind="closed"))
+    [case] = svc.cases()
+    assert not svc.recovery.quiet(case) and is_open(svc, case.id)
+    assert svc.recovery.wrong() == []  # it may be a restart
+    svc.recovery._down = now() - 11 * MIN
+    assert "can't tell whether things are back" in svc.recovery.wrong()[0]
+    field.says = 200
+    await svc.recovery.look()
+    assert svc.recovery.wrong() == []
+
+
+async def test_one_case_that_sigint_is_slow_about_doesnt_starve_the_others(field: Field) -> None:
+    svc = await node(field, {"impact": None})
+    await deliver(svc, alarm(), alarm("other", about="W-1"))
+    first, other = sorted(svc.cases(), key=lambda c: c.opened)
+    real, asked = svc.sigint.recovery, []
+
+    async def slow(entities: list[str], since: Any) -> Any:
+        asked.append(entities[0])
+        if entities[0] == first.entities[0]:
+            raise SigintDown("Sigint did not answer: ReadTimeout")
+        return await real(entities, since)
+
+    svc.sigint.recovery = slow  # type: ignore[method-assign]
+    await svc.recovery.look()
+    assert asked == [first.entities[0]]  # nor would it answer about the other
+    detail = [svc.case_detail(c.id)["recovery"]["trouble"] for c in (first, other)]
+    assert all("did not answer" in t for t in detail)
+    await svc.recovery.look()
+    assert asked[1:] == [other.entities[0], first.entities[0]] and svc.case_detail(other.id)["recovery"]["trouble"] is None
+
+
+async def test_what_nobody_looked_at_for_long_is_counted_afresh(field: Field) -> None:
+    svc = await node(field)
+    case = await dip(svc, field)
+    assert await svc.recovery.look(now() + 120 * MIN) == 0 and is_open(svc, case)
+    assert await svc.recovery.look(now() + 134 * MIN) == 0
+    assert await svc.recovery.look(now() + 136 * MIN) == 1
+
+
+async def test_the_last_step_waits_when_nobody_has_looked_yet(field: Field) -> None:
+    svc = await node(field)
+    await deliver(svc, alarm())
+    [case] = svc.cases()
+    await finish(svc, case.id)
+    assert is_open(svc, case.id)
+
+
+async def test_a_repair_that_was_put_off_doesnt_close_under_the_person(field: Field) -> None:
+    svc = await node(field)
+    case = await dip(svc, field)
+    await svc.shelf.defer(case, "adam", due=now() + timedelta(days=3), reason="The part is on order")
+    await svc.shelf.resume(case, "adam")
+    await svc.recovery.look()
+    for m in (10, 20, 30):
+        await svc.recovery.look(now() + m * MIN)
+    assert is_open(svc, case)
+
+
+async def test_a_new_alarm_on_a_waiting_case_rings(field: Field) -> None:
+    svc = await node(field)
+    case = await dip(svc, field)
+    assert svc.recovery.quiet(svc.case(case))
+    svc.db.execute(
+        "UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(svc.case(case).data | {"_alerts": {"x": "open"}}), case)
+    )
+    assert not svc.recovery.quiet(svc.case(case))

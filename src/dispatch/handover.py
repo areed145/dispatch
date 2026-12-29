@@ -171,6 +171,7 @@ class Handover(BaseModel):
     escalated: bool = False
     settled: datetime | None = None
     settled_by: str | None = None
+    whole: bool = Field(False, description="Whether it is everything the person had, and not a part that they picked")
     written: bool = Field(False, description="Whether a person put something in the note, beside the first draft of it")
 
     @property
@@ -396,6 +397,7 @@ class Handovers:
             commands=[c for c in commands if c.id not in offered],
             aside=self._aside(),
             notes=self._notes(by, scope),
+            whole=scope is None,
             problems=problems + [f"{what} isn't included: it is already offered to {h.to}" for what, h in already],
             offered=t,
             due=t + parse_duration(self.cfg.accept_within),
@@ -574,6 +576,11 @@ class Handovers:
             said = f"{h.by} to {by}" + (f": {h.note.summary}" if h.note.summary else "")
             task = self.svc.task(step.id).model_copy(update={"assignee": step.holder})  # who had it until now
             self.svc.handed_off(task, h.by, to_person=by, to_queue=task.queue, handover_id=h.id, summary=said)
+        # with what they noted since the offer, on those cases or on the shift when all of it goes
+        have = {n.id for n in h.notes}
+        for n in self.svc.notes.held(h.by):
+            if n.id not in have and n.at >= h.offered and (n.case_id in in_cases if n.case_id else h.whole):
+                h.notes.append(HandedNote(**n.model_dump(include=set(HandedNote.model_fields))))
         self.svc.notes.hand_over([n.id for n in h.notes], h.by, by)
         if h.task_id and h.task_id not in taken:
             raise WorkError(f"the step in handover {h.id} is finished, or someone else has it now")

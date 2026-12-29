@@ -295,6 +295,9 @@ class Notes:
             return False
 
     def _record(self, event: str, note: ShiftNote, actor: str) -> None:
+        if note.entity:  # its open cases show it, and a hub has copies of them
+            for about in self.svc.cases(state=CaseState.OPEN, entity=note.entity):
+                self.svc.touch(about.id)
         case = self.svc.case(note.case_id) if note.case_id else None
         said = note.model_dump(mode="json", exclude={"id", "case_title"}, exclude_none=True)
         self.svc.outbox.record(

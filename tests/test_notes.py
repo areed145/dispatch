@@ -95,16 +95,16 @@ async def test_a_reminder_goes_to_whoever_took_the_shift_over() -> None:
     ]
     offer = await svc.handovers.offer("adam", person="sam")
     assert "2 notes" in offer.size()
-    later = await svc.notes.write("adam", "Mine still", remind="25m")
+    later = await svc.notes.write("adam", "Tell them this too", remind="25m")
     assert svc.notes.get(shift.id).holder == "adam"  # until it is accepted
     await svc.handovers.accept(offer.id, "sam")
-    assert [svc.notes.get(n.id).holder for n in (on_case, shift, later, done)] == ["sam", "sam", "adam", "adam"]
+    assert [svc.notes.get(n.id).holder for n in (on_case, shift, later, done)] == ["sam", "sam", "sam", "adam"]
     pages_ = {p["note_id"]: p for p in await rang(svc, now() + 31 * MIN)}
-    assert {i: p["to"] for i, p in pages_.items()} == {on_case.id: ["sam"], shift.id: ["sam"], later.id: ["adam"]}
+    assert {i: p["to"] for i, p in pages_.items()} == {on_case.id: ["sam"], shift.id: ["sam"], later.id: ["sam"]}
     assert pages_[shift.id]["about"] == "note" and "adam wrote it at" in pages_[shift.id]["message"]
-    assert [n.id for n in svc.notes.held("sam")] == [on_case.id, shift.id]
+    assert [n.id for n in svc.notes.held("sam")] == [on_case.id, shift.id, later.id]
     [event] = await kinds(svc, "work.handover.accepted")
-    assert event["notes"] == [on_case.id, shift.id]
+    assert event["notes"] == [on_case.id, shift.id, later.id]
 
 
 async def test_a_note_is_over_with_its_case_unless_it_still_reminds() -> None:
@@ -233,7 +233,7 @@ async def test_a_case_about_the_thing_shows_it_until_it_is_done() -> None:
 
 async def put_off(svc: DispatchService, days: int = 4, **kw: Any) -> Any:
     about: dict[str, Any] = {"entity": "lt-1", "title": "Bedroom sensor is silent", "reason": "Batteries are ordered"}
-    return await svc.shelf.shelve("sensor-silent", "adam", until=now() + timedelta(days=days), **about | kw)
+    return await svc.shelf.shelve("sensor-silent", "adam", **{"until": now() + timedelta(days=days)} | about | kw)
 
 
 async def test_an_alarm_that_has_no_case_is_put_off_until_a_day() -> None:
@@ -266,3 +266,20 @@ async def test_who_may_not_put_one_off_for_days() -> None:
     with pytest.raises(WorkError, match="a case is open about it"):
         await svc.shelf.shelve("front-door", "adam", until=now() + timedelta(days=4), reason="x", entity=case.entities[0])
     assert svc.notes.find("adam") == [] and svc.shelf.shelved() == []
+
+
+async def test_one_put_off_until_tomorrow_reminds_too() -> None:
+    svc = await node()
+    await put_off(svc, 0, until=now() + timedelta(hours=23), put_off=True)
+    assert [n.text for n in svc.notes.find("adam")] == ["Batteries are ordered"]
+    with pytest.raises(WorkError, match="which thing"):
+        await put_off(svc, entity=None, put_off=True)
+
+
+async def test_what_is_noted_after_the_offer_goes_with_the_shift() -> None:
+    svc = await node()
+    await svc.notes.write("adam", "Water is off")
+    h = await svc.handovers.offer("adam", person="sam")
+    await svc.notes.write("adam", "One more thing", remind="20m")
+    await svc.handovers.accept(h.id, "sam")
+    assert [n.text for n in svc.notes.held("sam")] == ["Water is off", "One more thing"] and svc.notes.held("adam") == []
