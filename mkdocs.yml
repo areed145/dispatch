@@ -105,6 +105,7 @@ nav:
       - Triggers: explanation/triggers.md
       - Handover: explanation/handover.md
       - Living with a known fault: explanation/shelving.md
+      - Who is out there: explanation/visits.md
       - On call and paging: explanation/paging.md
       - Several sites: explanation/sites.md
       - Measures: explanation/measures.md
@@ -115,7 +116,8 @@ nav:
           - 4. What is set aside comes back: explanation/decisions/0004-what-is-set-aside-comes-back.md
           - 5. A retired thing closes no case: explanation/decisions/0005-a-retired-thing-closes-no-case.md
           - 6. An alarm that is still on is heard again: explanation/decisions/0006-an-alarm-still-on-is-heard-again.md
-          - 7. A case waits until things are back: explanation/decisions/0007-a-case-waits-until-things-are-back.md
+          - 7. Where people are is what they say: explanation/decisions/0007-where-people-are-is-what-they-say.md
+          - 8. A case waits until things are back: explanation/decisions/0008-a-case-waits-until-things-are-back.md
   - Project:
       - project/index.md
       - Plan: project/plan.md

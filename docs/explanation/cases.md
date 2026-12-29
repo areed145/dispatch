@@ -62,7 +62,7 @@ it took down is back:
 
 Not waited for: what was down before the trouble, what no limit in Sigint watches, and what is being worked on. If Sigint watches nothing beyond what the
 alarms are about, the case closes when they clear, as without the setting. While Sigint can't answer, the case waits, and says so.
-[Why it works this way](decisions/0007-a-case-waits-until-things-are-back.md).
+[Why it works this way](decisions/0008-a-case-waits-until-things-are-back.md).
 
 ## Notes and reminders
 

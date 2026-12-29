@@ -159,6 +159,12 @@ for a case only when the command was requested with the case's `correlation`, wh
 | `shelving.never` | The alarms, by the name their trigger's `record` reads, that can't be shelved and still ring while a repair is deferred |
 | `deferral.longest` | How long a [repair may be put off](../explanation/shelving.md#deferring-a-repair) (90d) |
 | `deferral.approve_by` | The role whose holder may do that. Any person, without it |
+| `visits.process` | The process that works a [missed check-in](../explanation/visits.md). A site without `visits` keeps none. A site's setup takes the same keys |
+| `visits.every` | The longest between two check-ins (1h). `null` asks only at the end |
+| `visits.grace` | How long after a check-in was due, and its reminder, a case opens (10m) |
+| `visits.priority` | That case's priority (urgent) |
+| `visits.hierarchy` | The hierarchy in Lattice that says what is at a place. Needed where it has several |
+| `visits.keep` | How long a visit that ended is kept (30d) |
 | `helm.url` | Helm's address, so a handover holds the commands waiting on someone and a step can [ask for a command](../explanation/processes.md#asking-helm-for-a-command). Without it, a handover holds none and such a step is left to a person |
 | `helm.token` | Dispatch's own token there, normally `${ENV_VAR}`. It needs to be allowed to request commands, never to approve them |
 | `helm.name` | What Helm calls Dispatch (`service:dispatch`): the name of the caller that token belongs to |

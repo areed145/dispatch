@@ -378,9 +378,11 @@ class Paging:
 
     def waiting(self, task: Task, case: Case) -> None:
         """A task is waiting in a queue: page it when the queue has an escalation, or a person said that this one goes there."""
-        if task.assignee is None and (task.queue in self.cfg.escalation or (task.queue and task.queue == case.data.get("_to"))):
+        asked = task.queue and (task.queue == case.data.get("_to") or "_not_heard" in case.data)
+        if task.assignee is None and not str(task.queue).startswith("agent:") and (task.queue in self.cfg.escalation or asked):
             published = parse_time((case.data.get("_source") or {}).get("sent"))
-            self._add(task.id, "new", case=case, task=task, queue=task.queue, priority=task.priority, published=published)
+            self._add(task.id, "new", case=case, task=task, queue=task.queue, priority=task.priority, published=published,
+                      data=self._cannot(case))  # fmt: skip
 
     def overdue(self, task: Task, case: Case) -> None:
         """A task ran past its SLA: tell the queue it is in now, or the person who has it."""
@@ -389,7 +391,28 @@ class Paging:
             if not task.assignee.startswith("agent:"):
                 self._add(task.id, "overdue", case=case, task=task, person=task.assignee, priority=task.priority)
         elif task.queue and not task.queue.startswith("agent:"):
-            self._add(task.id, "overdue", case=case, task=task, queue=task.queue, priority=task.priority)
+            self._add(
+                task.id, "overdue", case=case, task=task, queue=task.queue, priority=task.priority, data=self._cannot(case)
+            )
+
+    def reaches(self, queue: str, but: str, at: datetime) -> bool:
+        """Whether a page to a queue would ring somebody now, other than one person."""
+        return any(p != but for level in self.levels(queue) for p in self.svc.on_call(level.to, at).people)
+
+    def about(self, case: Case) -> bool:
+        """Whether anybody was or will be told of a case."""
+        return self.db.one("SELECT id FROM dispatch_pages WHERE case_id = ?", (case.id,)) is not None
+
+    def missing(self, case: Case, queue: str) -> None:
+        """Nobody's step says that somebody is missing, such as while an agent has it: a role hears all the same."""
+        message = "Nobody has heard from them. Tap to respond."
+        self._add(f"missing:{case.id}", "event", case=case, queue=queue, title=case.title, message=message,
+                  data=self._cannot(case), priority=case.priority)  # fmt: skip
+
+    @staticmethod
+    def _cannot(case: Case) -> dict[str, Any]:
+        """Whoever a case says is missing doesn't answer the page about it, even while they are on call."""
+        return {"not_to": who} if (who := case.data.get("_not_heard")) else {}
 
     def reprioritized(self, case: Case, priority: Priority) -> None:
         """A case's page is as urgent as the case is now."""
@@ -529,7 +552,7 @@ class Paging:
             afresh=True,
         )
 
-    def remind(self, note: ShiftNote, case: Case | None) -> None:
+    def remind_of(self, note: ShiftNote, case: Case | None) -> None:
         """What its holder wanted to be reminded of, or took over with a shift."""
         whose = "You" if note.by == note.holder else note.by
         what = case.title if case else note.entity_name
@@ -569,6 +592,15 @@ class Paging:
                 "WHERE case_id = ? AND state = 'sent' AND id LIKE ?",
                 (by, iso(now()), case_id, f"{RAISED}%"),
             )
+
+    def remind(self, ref: str, person: str, site: str, title: str, message: str, *, entities: list[str]) -> None:
+        """Ask one person to say something, such as that they are safe. It is about a place, not a case."""
+        data: dict[str, Any] = {"site": site, "entities": entities}
+        if self.svc.exercise(site) is not None:
+            data["exercise"] = site
+        self._add(
+            ref, "event", case=None, person=person, about="visit", title=title, message=message, data=data, priority=Priority.HIGH
+        )
 
     def tell(
         self,
@@ -816,7 +848,8 @@ class Paging:
                 continue
             r["to"], r["role"], r["rung"] = to
             r["why"] = "cleared" if r["state"] == "clearing" else r["reason"]
-            if r["why"] in ("new", "overdue") and r["rung"] > 0:
+            passed_over = not r["sent"] and loads(r["data"]).get("not_to")  # it is the first page, only not to who is missing
+            if r["why"] in ("new", "overdue") and r["rung"] > 0 and not passed_over:
                 r["why"] = "unanswered"
             # one says one thing, replaces a page, or is somebody's own step, which is in no triage queue
             if r["reason"] == "event" or _own_step(r) or (r["why"] == "cleared" and r["tag"]):

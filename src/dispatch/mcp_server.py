@@ -193,6 +193,18 @@ def build_server(svc: DispatchService) -> Any:
         or what one person has. Writing notes is for people."""
         return [n.model_dump(mode="json") for n in svc.notes.find(person)]
 
+    @mcp.tool(annotations={"readOnlyHint": True})
+    def list_visits(site: str | None = None) -> list[dict[str, Any]]:
+        """Who has said that they are out at a place: where, until when, when they check in next and whether that is late. It
+        holds only what people said, so never conclude from it that nobody is at a place.
+        Saying that somebody is safe is for people."""
+        return [v.model_dump(mode="json") for v in svc.visits.find(site=site)]
+
+    @mcp.tool(annotations={"readOnlyHint": True})
+    async def who_is_at_case(case_id: str) -> dict[str, Any]:
+        """Who has said that they are where a case is, or at something it affects. unsure says why somebody may be missing."""
+        return (await svc.visits.at_case(case_id)).model_dump(mode="json")
+
     @mcp.tool
     def triage_queue() -> list[dict[str, Any]]:
         """Open cases waiting in triage (accept, decline or merge), oldest first."""

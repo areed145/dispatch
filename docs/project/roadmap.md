@@ -11,11 +11,12 @@ Dispatch's work is tracked in Relay's milestones for [phase 3](https://github.co
 | Cases, tasks, queues, claims, hand-offs, forms | Built, tested |
 | On call, pages, handovers | Built, tested |
 | Processes changed on a screen, and steps of their own for an alarm | Built, tested |
-| An alarm still on after its case was closed is heard again | Built, tested; not installed at the lake |
+| An alarm still on after its case was closed is heard again | Built, tested |
+| Decisions kept on a case | Built, tested |
+| Retrospectives on big cases | Built, tested |
+| Visits: who is out at a place, and a case for a missed check-in | Built, tested |
 | A case waits until what it took down is back | Built, tested; off unless a trigger asks |
-| Notes and reminders on a case or the shift | Built, tested; not installed at the lake |
-| Decisions kept on a case | Built, tested; not installed at the lake |
-| Retrospectives on big cases | Built, tested; not installed at the lake |
+| Notes and reminders on a case, a thing or the shift | Built, tested |
 | `steps` process type, `task` and `queue_item` built in | Built, tested |
 | `rule` triggers with dedupe keys, open and close patterns | Built, tested, including over a real NATS |
 | SLAs and escalation sweep | Built, tested |
@@ -23,7 +24,7 @@ Dispatch's work is tracked in Relay's milestones for [phase 3](https://github.co
 | HTTP API, MCP server, CLI (`serve`, `mcp`, `demo`, `check`), console | Built, tested; the console is a terminal one, also in the browser |
 | SQLite and Postgres storage | SQLite tested; Postgres written against the same SQL, not yet run in CI |
 | BPMN process type | Not started |
-| Running at the houses | On at the lake house since December 22, 2026, for the lake's alarms, and to say when Hewie goes quiet |
+| Running at the houses | On at the lake house since December 22, 2026. [Where each piece stands](https://areed145.github.io/relay/ops-os/roadmap/#where-each-piece-stands) has what is on there |
 
 ## Next steps
 

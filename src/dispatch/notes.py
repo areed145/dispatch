@@ -288,7 +288,7 @@ class Notes:
                 note = self.get(note_id)
                 self._record("reminded", note, "sla")
                 if self.svc.paging:
-                    self.svc.paging.remind(note, self.svc.case(note.case_id) if note.case_id else None)
+                    self.svc.paging.remind_of(note, self.svc.case(note.case_id) if note.case_id else None)
             return True
         except Exception:
             log.exception("nobody could be reminded of note %s", note_id)

@@ -1,4 +1,4 @@
-# 7. A case waits until things are back
+# 8. A case waits until things are back
 
 Proposed December 2026. Issue: [relay#578](https://github.com/areed145/relay/issues/578).
 

@@ -181,6 +181,25 @@ class DeferIn(BaseModel):
     limits: list[str] = Field(default_factory=list, description="What must or must not be done meanwhile")
 
 
+class VisitIn(BaseModel):
+    by: str | None = Named
+    person: str | None = Field(None, description="Who is out there, when it isn't whoever says so")
+    place: str = Field(description="The place: its id in Lattice, or another reference Lattice knows it by")
+    site: str | None = Field(None, description="Needed when several sites here keep visits")
+    until: datetime = Field(description="When they mean to be out, with an offset")
+    every: str | None = Field(None, description="The longest between two check-ins. The site's when left out", examples=["30m"])
+    note: str = Field("", description="Such as what they are there for")
+
+
+class CheckInIn(BaseModel):
+    by: str | None = Named
+    until: datetime | None = Field(None, description="When they mean to be out now, if that changed")
+
+
+class VisitEndIn(BaseModel):
+    by: str | None = Named
+
+
 class OverrideIn(BaseModel):
     role: str = Field(examples=["on-call"])
     person: str
@@ -617,6 +636,44 @@ def create_app(
     async def resume(who: Worker, case_id: str, body: Who) -> dict[str, Any]:
         """Its alarms are back in service, and its steps have the time they had left."""
         return await call(lambda: svc.shelf.resume(case_id, who.named(body.person, "person")))
+
+    @app.get("/visits", summary="Who has said that they are out at a place")
+    async def visits(
+        who: Reader, site: str | None = None, project: Project = None, ended: bool = False
+    ) -> list[dict[str, Any]]:
+        """The one whose check-in is due first before the others; ``late`` when that has passed, with the ``case_id`` once one
+        opened. ``ended`` adds past ones that are still kept. It holds what people said, so nobody listed
+        doesn't mean nobody there."""
+        return [v.model_dump(mode="json") for v in svc.visits.find(project=project, site=site, ended=ended)]
+
+    @app.get("/visits/sites", summary="The sites that keep visits")
+    async def visit_sites(who: Reader, project: Project = None) -> list[dict[str, Any]]:
+        """Each with ``every``, the longest between two check-ins, and ``grace``, how long after one was due a case opens."""
+        return svc.visits.sites(project)
+
+    @app.get("/cases/{case_id}/visits", summary="Who has said that they are where a case is")
+    async def case_visits(who: Reader, case_id: str) -> dict[str, Any]:
+        """``visits``, each ``because`` they are ``there`` or at something it ``affected``, and ``near`` what they and the case
+        are both at. ``kept`` is whether the site keeps visits, and ``unsure`` why somebody may be missing from the list."""
+        return (await call(lambda: svc.visits.at_case(case_id))).model_dump(mode="json")
+
+    @app.post("/visits", status_code=201, summary="Say that somebody is out at a place")
+    async def start_visit(who: Worker, body: VisitIn) -> dict[str, Any]:
+        """It ends the one they had elsewhere. 404 for a place that Lattice doesn't know, and 409 where a site keeps no visits,
+        for check-ins further apart than it allows, and when an agent asks."""
+        by, said = who.named(body.by, "by"), body.model_dump(exclude={"by"})
+        return (await call(lambda: svc.visits.start(by, **said))).model_dump(mode="json")
+
+    @app.post("/visits/{visit_id}/check-in", summary="Say that somebody who is out was heard from")
+    async def check_in(who: Worker, visit_id: str, body: CheckInIn) -> dict[str, Any]:
+        """It clears the case about a check-in they missed."""
+        by = who.named(body.by, "by")
+        return (await call(lambda: svc.visits.check_in(visit_id, by, until=body.until))).model_dump(mode="json")
+
+    @app.post("/visits/{visit_id}/end", summary="Say that somebody is out of there")
+    async def end_visit(who: Worker, visit_id: str, body: VisitEndIn) -> dict[str, Any]:
+        by = who.named(body.by, "by")
+        return (await call(lambda: svc.visits.end(visit_id, by))).model_dump(mode="json")
 
     @app.get("/deferrals", summary="The repairs that are put off")
     async def deferrals(who: Reader, ended: bool = False) -> list[dict[str, Any]]:
