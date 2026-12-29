@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from dispatch.app import create_app
 from dispatch.db import now
 from dispatch.models import Case
+from dispatch.recipients import RecipientRule
 from dispatch.service import DispatchService, WorkError
 from dispatch.setups import Setup
 from dispatch.sight import ROUTES
@@ -170,6 +171,17 @@ async def test_it_cant_take_a_queue_that_real_work_waits_in(queue: str) -> None:
         assert r.status_code == 403 and f"{queue} is somebody else's" in r.text
 
 
+async def test_it_cant_take_a_role_that_a_person_sent_a_real_alarm_to() -> None:
+    svc, _, _ = await both()
+    lake = {"roles": {"dana": ["medic"], "adam": ["ops"]}}
+    await svc.set_up("hewie", Setup.model_validate(lake), "adam")
+    trigger = svc.triggers_for(None)[0]["name"]
+    await svc.set_recipient("pump-off", RecipientRule(trigger=trigger, to="medic"), "adam")
+    await svc.take_down("hewie", "adam")
+    r = ask(svc, "PUT", "/api/setups/field", "p", **CREW | {"roles": {"nora": ["medic"]}})
+    assert r.status_code == 403 and "medic is somebody else's" in r.text
+
+
 async def test_one_exercise_is_kept_from_another() -> None:
     svc, _, _ = await both()
     await svc.set_up("rig", Setup.model_validate({"namespace": "rig", "exercise": True, "roles": {"zed": ["driller"]}}), "adam")
@@ -203,4 +215,7 @@ async def test_a_hub_passes_on_only_what_it_may_do() -> None:
         r = await p.api.post(f"/cases/{copy['id']}/message", headers=at, json={"name": "cleared", "by": "nora"})
         assert r.status_code == 403 and "for exercises only" in r.text
         r = await p.api.post(f"/cases/{copy['id']}/merge", headers=at, json={"into": "case_1", "by": "nora"})
+        assert r.status_code == 404
+        said = b"\xef\xbb\xbf" + b'{"into": "case_1", "by": "nora"}'
+        r = await p.api.post(f"/cases/{copy['id']}/merge", headers=at | {"Content-Type": "application/json"}, content=said)
         assert r.status_code == 404

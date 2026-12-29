@@ -604,14 +604,21 @@ class DispatchService:
         for t in cfg.triggers:
             areas = (t.get("areas") or {}).get("roles") or {}
             out |= {str(q) for q in (t.get("queue"), *areas.values()) if q}
+            if t.get("type", "rule") != "rule":  # only the plug-in knows which of its options is a role
+                out |= set[str]().union(*map(words, t.values()))
         if cfg.paging:
             levels = [x.to for rungs in cfg.paging.escalation.values() for x in rungs]
             out |= {*cfg.paging.escalation, *levels, *(r.to for r in cfg.paging.events if r.to)}
-        waiting = self.db.query(
-            "SELECT c.*, t.queue AS waits_for FROM dispatch_tasks t JOIN dispatch_cases c ON c.id = t.case_id "
-            "WHERE t.state IN ('ready', 'claimed')"
-        )
-        return out | {r["waits_for"] for r in waiting if r["waits_for"] and site_of(_case(r)) not in only}
+        told: list[tuple[str, str | None]] = [(rule_id("trigger", r.rule.trigger), r.rule.to) for r in self.recipients.all()]
+        told += [(rule, k.change.to) for rule, k in self.rule_changes.all().items() if k.change]
+        out |= {to for rule, to in told if to and self._sites.get(rule, file.site) not in only}
+        for r in self.db.query("SELECT * FROM dispatch_cases WHERE state = 'open'"):  # by the steps it opened with
+            if site_of(_case(r)) not in only:
+                later = (loads(r["steps"]) or {}).get("steps") or [] if r["steps"] else []
+                now_at = self.db.query("SELECT queue, escalate_to FROM dispatch_tasks WHERE case_id = ?", (r["id"],))
+                out |= {s[k] for s in later for k in ("role", "escalate_to") if s.get(k)}
+                out |= {t[k] for t in now_at for k in ("queue", "escalate_to") if t[k]}
+        return out
 
     def _for_exercise(self, site: str, only: list[str] | None, wanted: Setup | None = None) -> None:
         """Refuse whoever is for exercises, ``only`` at some sites, anything but the setup of an exercise at one of those. It

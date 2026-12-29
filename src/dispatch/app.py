@@ -260,6 +260,10 @@ def _with_sites(app: FastAPI, svc: DispatchService) -> None:
                 raise HTTPException(403, f"{who.name or 'this token'} may only read")
             asked = {"method": request.method, "path": request.url.path, "body": (await request.body()).decode()}
             if who.exercises is not None:
+                try:  # as the site will read it, whatever it is encoded in
+                    asked["body"] = json.dumps(json.loads(await request.body() or b"{}"))
+                except ValueError as e:
+                    raise HTTPException(422, "the body isn't JSON") from e
                 sight, into = Sight(svc, who.exercises), _said(asked["body"]).get("into")
                 routes = (r for r in app.routes if r.matches(request.scope)[0] is Match.FULL)
                 open_to(getattr(next(routes, None), "path", None), request.method, who.name)
