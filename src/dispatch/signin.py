@@ -26,7 +26,7 @@ from pydantic import Field, field_validator, model_validator
 from .id_token import Provider, ProviderDown, SignInError, roles_in, same
 from .models import ActorKind
 from .settings import Model, env
-from .sight import Sight, fence
+from .sight import Sight, fence, reads_cases
 
 log = logging.getLogger("dispatch.signin")
 
@@ -47,6 +47,8 @@ class Caller(Model):
     may: list[May] | None = Field(None, description="Default: [work]. [] may only read; setup is only ever given by name")
     exercises: list[str] | None = Field(None, min_length=1, description="The sites of exercises it is for, and the only ones "
                                               "it may see or do anything at. Default: any site, real ones too")
+    cases_of: str | None = Field(None, description="A project, by its namespace in Lattice. It may read that project's cases and "
+                                 "what was decided on them, and nothing else")
 
     @field_validator("name")
     @classmethod
@@ -66,12 +68,26 @@ class Caller(Model):
             raise ValueError(f"{self.name} is an agent, and an agent may not change who hears about what")
         return self
 
+    @model_validator(mode="after")
+    def _limited_as_it_says(self) -> Caller:
+        for limit in ("exercises", "cases_of"):  # with nothing after it, it would be no limit at all
+            if limit in self.model_fields_set and getattr(self, limit) is None:
+                raise ValueError(f"{limit} of {self.name} is empty: say what it is for, or leave it out")
+        if self.cases_of is None:
+            return self
+        if not self.cases_of.strip():
+            raise ValueError(f"cases_of of {self.name} needs a project")
+        if self.may or self.exercises:
+            raise ValueError(f"{self.name} has cases_of, so it only reads: leave out exercises, and may or give it []")
+        return self
+
     @property
     def kind(self) -> ActorKind:
         return ActorKind.of(self.name)
 
     def actor(self, roles: list[str]) -> Actor:
-        return Actor(self.name, self.kind, roles, frozenset([May.WORK] if self.may is None else self.may), self.exercises)
+        may = [] if self.cases_of else [May.WORK] if self.may is None else self.may
+        return Actor(self.name, self.kind, roles, frozenset(may), self.exercises, self.cases_of)
 
 
 class SignInConfig(Model):
@@ -97,6 +113,7 @@ class Actor:
     roles: list[str] | None
     may: frozenset[May]
     exercises: list[str] | None = None  # the only sites it may see or do anything at
+    cases_of: str | None = None  # the project whose cases it may read, and nothing else
 
     def named(self, given: str | None, field: str, default: str = "") -> str:
         """The name to record. A verified caller is itself and can't act as anyone else."""
@@ -222,6 +239,8 @@ def _needs(may: May | None = None) -> Callable[[Request], Awaitable[Actor]]:
         who = await door.who(request.headers.get("authorization", ""))
         if who.exercises is not None:
             fence(request, who.name, Sight(request.app.state.service, who.exercises))
+        if who.cases_of is not None:
+            reads_cases(request, who.name, Sight(request.app.state.service, None, who.cases_of))
         if may is not None and may not in who.may:
             if who.name is None:
                 raise HTTPException(403, "the shared token may only read once sign-in is on: sign in, or use your own token")
