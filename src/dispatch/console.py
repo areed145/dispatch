@@ -471,7 +471,8 @@ def expects(decision: Row, option: str) -> str:
         out += [f"else {e['otherwise']}"] if e.get("otherwise") else []
         out += [f"needs {', '.join(e['needs'])}"] if e.get("needs") else []
         out += [f"risk: {e['risk']}"] if e.get("risk") else []
-    if to := (decision.get("opens") or {}).get(option):
+    opens = decision.get("opens") or {}
+    if to := opens.get(option, opens.get("*")):
         out.append(f"opens {to}")
     return "; ".join(out)
 

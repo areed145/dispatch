@@ -62,6 +62,14 @@ async def test_the_last_thing_they_said_opens_the_step(svc: DispatchService) -> 
     assert [t["step"] for t in seen["tasks"] if t["state"] == "ready"] == ["repair"]
 
 
+def test_own_words_open_the_step_for_anything_else() -> None:
+    steps = [STEPS[0] | {"decision": DECIDES | {"opens": {REPAIR: "repair", "*": "inspect"}}}, *STEPS[1:]]
+    process = StepsProcess("runway", steps)
+    for said, opened in ((REPAIR, "repair"), (TOW, "inspect"), ("Push it with a bulldozer", "inspect")):
+        got = process.chosen("look", said)
+        assert got is not None and [s.name for s in got.steps] == [opened]
+
+
 def test_a_step_without_estimates_is_kept_as_before() -> None:
     assert StepDecision(options=[TOW]).model_dump() == {"options": [TOW]}
     again = Step.model_validate(Step.model_validate(STEPS[0]).model_dump(mode="json", exclude_none=True))

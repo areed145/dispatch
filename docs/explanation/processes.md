@@ -70,11 +70,12 @@ A step can say what the site expects of its options, so that a person sees them 
 | `costs` | What doing it costs, beside what is lost meanwhile |
 | `works` | How often it works, from 0 to 1. Below 1 it needs `otherwise`: the option that follows |
 | `needs`, `risk` | What has to be there first, and what could go wrong that the cost doesn't show. Both are only words |
-| `opens` | The later step that an option opens. Left out: the next one |
+| `opens` | The later step that an option opens. `"*"` is for every other option, and for what a person says in their own words. Left out: the next one |
 
 Dispatch keeps the numbers and adds nothing up. Seer works out the comparison (`GET /cases/{id}/options` there), and Conn shows it. The
 site writes the estimates down beforehand, and they are only as good as that. An option without one, such as *Something else*, is
-listed and not compared. An option may only skip ahead, so a case can't go round in a circle. A step it opens can be one that
+listed and not compared. An option may only skip ahead, so a case can't go round in a circle.
+Deciding otherwise once the step is done is kept with the case, and doesn't move it. A step it opens can be one that
 [asks Helm for a command](#asking-helm-for-a-command), with Helm's checks and approvals as always.
 
 ## Asking Helm for a command

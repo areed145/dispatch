@@ -147,13 +147,13 @@ class StepDecision(BaseModel):
     )
     opens: dict[str, str] | None = Field(
         None,
-        description="The later step that an option opens, by its words; the next one when left out",
+        description="The later step that an option opens, by its words, or by `*` for anything else; the next one when left out",
     )
 
     @model_validator(mode="after")
     def _of_its_options(self) -> StepDecision:
         for what, names in (("estimates", self.estimates or {}), ("opens", self.opens or {})):
-            if unknown := [n for n in names if n not in self.options]:
+            if unknown := [n for n in names if n not in self.options and (what, n) != ("opens", "*")]:
                 raise ValueError(f"{what} names {unknown[0]!r}, which isn't one of the step's options")
         for name in self.estimates or {}:
             seen = [name]

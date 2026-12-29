@@ -119,7 +119,8 @@ class StepsProcess:
         """What opens for the option a person chose at a step. None when that is simply the next step."""
         by = {s.name: s for s in self.steps}
         asked = by[step].decision if step in by else None
-        to = ((asked.opens if asked else None) or {}).get(decided)
+        opens = (asked.opens if asked else None) or {}
+        to = opens.get(decided, opens.get("*"))
         return NextSteps(steps=[by[to]]) if to else None
 
     def message(self, case: Case, name: str, data: dict[str, Any]) -> NextSteps:
