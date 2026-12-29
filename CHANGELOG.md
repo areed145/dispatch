@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Several teams can work one case at the same time (areed145/relay#579): a `branch` on a step. Branches that stand together open together, each step with its own
+  queue, time limit, page and escalation, and the step after them waits for all of them. An open task says which other teams' steps the case waits for (`beside`).
+  Where a hub shows another site's work, update the hub first.
 - An option can be unsafe while an alarm is on (areed145/relay#671): `unsafe_while` on a step's decision names the alarms and why. The open task then has
   `unsafe`, and such an option is only taken with a reason. Where a hub shows another site's work, update the hub first.
 - A caller can read one project's cases and nothing else (#173): `cases_of: home` on an entry of `http.callers`. It gets that project's cases, what was

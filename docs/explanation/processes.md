@@ -26,6 +26,36 @@ processes:
 A step goes to exactly one of `role` (a queue), `person` or `agent` (the `agent:<name>` queue). With none, it goes to
 the case's `queue`, or to `default_queue`.
 
+## Several teams at once
+
+Give a step a `branch`, and it is one team's part of the case. Branches that stand together open at the same time, and the next step waits for all of
+them:
+
+```yaml
+  storm:
+    steps:
+      - {name: triage, title: Accept or decline it, role: ops}
+      - {name: hold, title: Hold the ramp, role: ops}
+      - {name: airlines, title: Call the airlines, role: ops, sla: 20m, branch: airlines}
+      - {name: park, title: Tie down what is parked, role: tow, sla: 30m, escalate_to: manager, branch: ramp}
+      - {name: chocks, title: Look at the chocks again, role: tow, branch: ramp}
+      - {name: power, title: Start the standby power, role: techops, branch: power}
+      - {name: resume, title: Send the ramp out again, role: ops}
+```
+
+Here `airlines`, `park` and `power` open together. `chocks` opens when `park` is done, whatever the others do, and `resume` when all three branches are.
+
+- **Each step is a task like any other.** It waits in its own queue, [pages](paging.md) its own team, and has its own time limit and escalation.
+- **Each says what else is open** (`beside`): the other teams' steps, which the case waits for as well.
+- **A branch keeps to itself.** An option's `opens` and a command's `otherwise` go only to a step of the same branch, and a command in one can't `close` the
+  case. An option before the branches can go past all of them, or name the first of them, which opens all.
+- **What ends the case ends every branch**: its alarm clearing, with `close_on`, or a person closing it. The open steps are cancelled.
+- **A decision on the case**, rather than on a step, counts for the step of whoever made it.
+- **The first step of a trigger with `triage: true` has no branch**, since one person accepts the case.
+- Two groups of branches need a step without one between them.
+
+[Why it works this way](decisions/0009-teams-work-side-by-side-in-branches.md).
+
 ## Asking for a decision
 
 A step where a person makes a choice can ask what they [decided](cases.md#decisions), and list what was agreed to choose from:

@@ -334,8 +334,9 @@ class Sites:
     def notes(self) -> list[ShiftNote]:
         return [n for n, _ in self._noted()]
 
-    def step_of(self, correlation: str | None) -> dict[str, Any] | None:
-        """The open case at a site that a chain of messages is about, with the ``step`` a person has or can take."""
+    def step_of(self, correlation: str | None, by: str | None = None, command: str | None = None) -> dict[str, Any] | None:
+        """The open case at a site that a chain of messages is about, with the ``step`` a person has or can take: of several
+        teams' steps the one that asked for a ``command``, else ``by``'s own, else the newest."""
         if not self.names or not correlation:
             return None
         body = next((b for b in self._bodies(state="open") if b["correlation"] == correlation), None)
@@ -343,6 +344,8 @@ class Sites:
             return None
         steps = [t for t in body["tasks"] if t["state"] in ("ready", "claimed")]
         mine = [t for t in steps if not str(t["assignee"] or t["queue"] or "").startswith("agent:")]
+        mine.sort(key=lambda t: by is not None and t["assignee"] == by)
+        mine.sort(key=lambda t: command is not None and (t.get("command") or {}).get("id") == command)
         return body | {"step": mine[-1] if mine else None}
 
     def cases(

@@ -238,6 +238,19 @@ class Step(BaseModel):
     form: dict[str, Any] | None = None
     decision: StepDecision | None = None
     command: StepCommand | None = None
+    branch: str | None = Field(
+        None,
+        max_length=60,
+        description="One team's part of the case. Branches that stand together open at the same time, each has its own steps in "
+        "order, and the step after them waits for all of them",
+    )
+
+    @field_validator("branch")
+    @classmethod
+    def _branch(cls, v: str | None) -> str | None:
+        if v is not None and (not v.strip() or not v.isprintable()):
+            raise ValueError("a branch needs a name, or leave it out")
+        return v.strip() if v is not None else None
 
     @model_validator(mode="after")
     def _decides(self) -> Step:
@@ -331,6 +344,7 @@ class Task(BaseModel):
     still_on: StillOn | None = None  # set while finishing it would close the case with alarms still on
     not_back: list[str] | None = None  # what isn't back yet, on a task whose end would close the case if it were
     command: TaskCommand | None = None
+    beside: list[str] | None = None  # the other teams' steps that are open now, which the case waits for as well
     copied: Copied | None = None
     created: datetime
     updated: datetime

@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .db import Database, dumps, iso, loads, now
 from .models import Step
-from .processes import StepsProcess, dead_ends
+from .processes import StepsProcess, dead_ends, together
 from .settings import TOKEN, Model, parse_duration
 from .triggers import RuleTrigger, Trigger
 
@@ -252,6 +252,10 @@ def problems(steps: list[Step], site: StepsProcess, starts: list[dict[str, Any]]
         said = steps[-1].title or steps[-1].name
         out.append((steps[-1].name, f"a person has to say what was decided before the case closes, so {said!r} can't be last"))
     for t in starts:
+        if t["triage"] and steps[0].branch:
+            out.append(
+                (steps[0].name, f"{t['trigger']} opens its cases for one person to accept, so the first step has no branch")
+            )
         if t["triage"] and steps[0].agent:
             out.append(
                 (steps[0].name, f"{t['trigger']} opens its cases for a person to accept, so the first step can't be an agent's")
@@ -267,6 +271,8 @@ def warnings(steps: list[Step], starts: list[dict[str, Any]], here: Here) -> lis
     out: list[str] = []
     for i, s in enumerate(steps):
         said = s.title or s.name
+        if s.branch and len({steps[k].branch for k in together(steps, i)}) == 1 and i == together(steps, i).start:
+            out.append(f"{s.branch!r} is the only branch where {said!r} stands, so nothing opens at the same time as it")
         timed = any(t["timed"] is not None and (not t["timed"] or s.name in t["timed"]) for t in starts)
         if s.escalate_to and not s.sla and not timed:
             out.append(f"{said!r} has no time limit, so it never goes to {s.escalate_to!r}")

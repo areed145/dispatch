@@ -327,6 +327,8 @@ def case_view(c: Row) -> RenderableType:
         for t in c["tasks"]:
             when = due(t.get("due")) if t.get("state") in ("ready", "claimed") else cell("updated", t.get("updated"))
             said = Text.assemble((str(t.get("title")), INK), (f"  {holder(t)}  ", DIM), when)
+            if t.get("beside"):
+                said.append(f"  the case also waits for: {', '.join(t['beside'])}", style=DIM)
             if t.get("result"):
                 said.append(f"  {compact(t['result'])}", style=DIM)
             steps.append((str(t.get("state")), said))
@@ -527,7 +529,7 @@ def process_view(p: Row) -> RenderableType:
     out: list[RenderableType] = [Text(str(p.get("description") or p.get("name")), style=INK)]
     for i, s in enumerate(p.get("steps") or [], 1):
         who = s.get("person") or s.get("agent") or (f"{s['role']} queue" if s.get("role") else "the case's queue")
-        rows = [("who", str(who))]
+        rows = [("who", str(who))] + ([("branch", f"{s['branch']}, beside the others")] if s.get("branch") else [])
         rows += [(k, str(s[v])) for k, v in (("time", "sla"), ("then to", "escalate_to")) if s.get(v)]
         if s.get("form"):
             rows.append(("form", ", ".join(s["form"].get("properties") or {})))

@@ -113,12 +113,12 @@ OPEN_STATES = "('waiting', 'sent')"
 RAISED = "raised_"  # starts the id of a page about a knock-on more urgent than its case, which no rule can name
 
 TEMPLATES: dict[str, dict[str, str]] = {
-    "new": {"title": "{title}", "message": "{urgency}{situation}. Tap to respond."},
+    "new": {"title": "{title}", "message": "{part}{urgency}{situation}. Tap to respond."},
     "new_many": {"title": "{count} new cases at {site}", "message": "{titles}"},
     "step": {"title": "For you: {task}", "message": "{urgency}{title}. {situation}."},  # a step that is one person's
     "unanswered": {
         "title": "Unanswered: {title}",
-        "message": "{urgency}{situation}. Nobody has answered.",
+        "message": "{part}{urgency}{situation}. Nobody has answered.",
     },
     "unanswered_many": {"title": "{count} unanswered cases at {site}", "message": "{titles}"},
     "overdue": {"title": "Overdue: {title}", "message": "{task} was due at {due}."},
@@ -452,14 +452,18 @@ class Paging:
         )
 
     def _on_it(self, r: dict[str, Any], at: datetime) -> tuple[list[str], str | None]:
-        """Who a raised page goes to: whoever has the case's step, else everyone paged about it and not answered yet (not
+        """Who a raised page goes to: whoever has the case's step, or theirs and whoever accepted it while several
+        teams have one, else everyone paged about it and not answered yet (not
         when it rings ``afresh``: that was before the case was set aside, maybe weeks ago), else the first role that someone
         holds now, which then climbs its levels like any other: the one the step waits for, where the alarm would have gone
         by itself, then those of the process."""
         case = self.svc.case(r["case_id"])
-        task = self.svc.open_step(case)
-        if task and task.assignee:
-            return [task.assignee], None
+        steps_now = self.svc.peoples_steps(case)
+        task = next(iter(steps_now), None)
+        if have := [t.assignee for t in steps_now if t.assignee]:
+            owner = case.data.get("assignee") if len(steps_now) > 1 else None
+            person = owner and ActorKind.of(owner) is ActorKind.PERSON
+            return list(dict.fromkeys([*([str(owner)] if person else []), *have])), None
         if task is None and (has := case.data.get("assignee")):  # an agent has the step
             return [has], None
         asked = self.db.query(
@@ -519,14 +523,15 @@ class Paging:
     def back(self, case: Case, was: Aside, at: datetime, by: str) -> None:
         """A case isn't quiet any more and is still open: whoever has its step is told, unless they did it, and a page that
         nobody answered rings from its first level again."""
-        task = self.svc.open_step(case)
-        person = task.assignee if task else case.data.get("assignee")
-        if person and ActorKind.of(person) is ActorKind.PERSON:
+        steps = self.svc.peoples_steps(case)
+        have = [t.assignee for t in steps if t.assignee] if steps else [case.data.get("assignee")]
+        people = list(dict.fromkeys(p for p in have if p and ActorKind.of(p) is ActorKind.PERSON))
+        for person in people:
             what = "put its repair off" if was.kind == "deferred" else "shelved its alarm"
             ended = f"{by} returned it early. " if ActorKind.of(by) is ActorKind.PERSON else ""
             if person != by:
                 self._add(
-                    f"back:{was.id}:{case.id}",
+                    f"back:{was.id}:{case.id}" + (f":{person}" if len(people) > 1 else ""),
                     "event",
                     case=case,
                     person=person,
@@ -534,6 +539,7 @@ class Paging:
                     message=f"{ended}{was.by} {what} until {self._clock(was.until)}: {was.reason}",
                     priority=case.priority,
                 )
+        if people and all(t.assignee for t in steps):
             return
         self.db.execute(
             "UPDATE dispatch_pages SET state = 'waiting', level = 0, next_at = ? WHERE case_id = ? AND state = 'sent' "
@@ -583,15 +589,24 @@ class Paging:
             priority=case.priority,
         )
 
-    def taken(self, case_id: str, by: str) -> None:
+    def taken(self, task: Task, by: str) -> None:
         """A person took the case or its step, so the raised pages that rang a role climb no further. One that hasn't gone
-        out yet still does, to them."""
-        if ActorKind.of(by) is ActorKind.PERSON:
-            self.db.execute(
-                "UPDATE dispatch_pages SET state = 'answered', by = ?, settled = ?, next_at = NULL "
-                "WHERE case_id = ? AND state = 'sent' AND id LIKE ?",
-                (by, iso(now()), case_id, f"{RAISED}%"),
-            )
+        out yet still does, to them. One that rang another team, which has a step of its own open, still climbs."""
+        if ActorKind.of(by) is not ActorKind.PERSON:
+            return
+        others = {
+            t.queue for t in self.svc.peoples_steps(self.svc.case(task.case_id)) if t.id != task.id and t.assignee is None
+        } - {task.queue}
+        rows = self.db.query(
+            "SELECT id, queue FROM dispatch_pages WHERE case_id = ? AND state = 'sent' AND id LIKE ?",
+            (task.case_id, f"{RAISED}%"),
+        )
+        for r in rows:
+            if r["queue"] is None or r["queue"] not in others:
+                self.db.execute(
+                    "UPDATE dispatch_pages SET state = 'answered', by = ?, settled = ?, next_at = NULL WHERE id = ?",
+                    (by, iso(now()), r["id"]),
+                )
 
     def remind(self, ref: str, person: str, site: str, title: str, message: str, *, entities: list[str]) -> None:
         """Ask one person to say something, such as that they are safe. It is about a place, not a case."""
@@ -706,7 +721,7 @@ class Paging:
             return True
         over = iso(now() + self.settle)
         for r in self.db.query("SELECT * FROM dispatch_pages WHERE tag = ? AND state IN ('sent', 'told')", (tag,)):
-            if data.get("count", 1) == 1 and r["id"] != data.get("page_id"):
+            if data.get("count", 1) == 1 and r["id"] != data.get("page_id") and not str(tag).startswith("pages_"):
                 continue  # another page about the same case, which arrived; one about several has a tag of its own
             if r["state"] == "told" and not self._still_theirs(r):
                 continue
@@ -753,7 +768,9 @@ class Paging:
         if self.db.one(f"SELECT id FROM dispatch_pages WHERE {open_or_same}", (ref, env.id)):
             return  # the same message again, or more of what someone was already told
         case = self.svc.case_by_correlation(env.correlation)
-        task = self.svc.open_step(case) if case else None
+        # of several teams' steps, the one whose command it is, or that of whoever asked for it
+        asked, command = (str(x) if (x := lookup(env, f"data.{k}")) else None for k in ("requested_by", "command_id"))
+        task = self.svc.open_step(case, asked, command) if case else None
         words = _Safe(
             site=self.svc.site_about(env),
             kind=env.kind,
@@ -780,7 +797,8 @@ class Paging:
             about["exercise"] = site
         if isinstance(alarm := lookup(env, "data.record"), str) and alarm:
             about["alarm"] = alarm  # a person can shelve it
-        if case is None and not rule.to and (there := self.svc.sites.step_of(env.correlation)):  # a site works that case
+        there = self.svc.sites.step_of(env.correlation, asked, command) if case is None and not rule.to else None
+        if there:  # a site works that case
             step = there["step"] or {}
             words["title"] = there["title"]
             person = step.get("assignee") or (None if step else there["data"].get("assignee"))
@@ -999,7 +1017,12 @@ class Paging:
                 return str(tag)
         if len(rows) > 1:
             return f"pages_{new_id()}"
-        return str(rows[0]["ref"] if rows[0]["reason"] == "event" else rows[0]["case_id"])
+        r = rows[0]
+        if r["reason"] == "event":
+            return str(r["ref"])
+        if any(x["task_id"] != r["task_id"] for x in self._on(str(r["case_id"]))):  # another team's page about this case
+            return str(r["task_id"])
+        return str(r["case_id"])
 
     def _take_off(self, tag: str, at: datetime) -> int:
         """Take a page off the phone of whoever had the step it was about, or say what is left when it was about several."""
@@ -1074,6 +1097,7 @@ class Paging:
             "until": self._clock(case.closed or at),
             "knock_ons": more,
             "task": task.title,
+            "part": f"{task.title}. " if self.svc.has_branch(case, task) else "",  # which team's part of the case it is
             "due": self._clock(task.due),
             "process": case.process,
         }
@@ -1088,7 +1112,7 @@ class Paging:
             "reason": why,
             "about": first["about"],
             "at": iso(at),
-            "count": len(rows),
+            "count": len({r["case_id"] or r["id"] for r in rows}),
             "priority": min((Priority(r["priority"]) for r in rows), key=lambda p: p.rank).value,
         }
         if first["reason"] == "event":
@@ -1101,16 +1125,22 @@ class Paging:
         values = dict(words[0])
         if len(rows) == 1:
             out |= {"case_id": first["case_id"], "task_id": first["task_id"]}
+        elif out["count"] == 1:  # one person has several teams' parts of a case, which is one case to open
+            out["case_id"] = first["case_id"]
+            values["part"] = "".join(dict.fromkeys(w["part"] for w in words))
+            values["task"] = " and ".join(dict.fromkeys(w["task"] for w in words))
         else:
+            cases = [r["case_id"] for r in rows]
+            words = [w for i, w in enumerate(words) if cases[i] not in cases[:i]]  # each case once
             sites = list(dict.fromkeys(w["site"] for w in words))
-            rest = len(rows) - LISTED
+            rest = len(words) - LISTED
             values |= {
-                "count": len(rows),
+                "count": len(words),
                 "site": " and ".join(sites) if len(sites) < 3 else f"{len(sites)} sites",
                 "titles": "; ".join(w["title"] for w in words[:LISTED]) + (f"; and {rest} more" if rest > 0 else ""),
             }
-            out |= {"about": "triage", "cases": [r["case_id"] for r in rows]}
-        name = "step" if _own_step(first) else why if len(rows) == 1 else f"{why}_many"
+            out |= {"about": "triage", "cases": list(dict.fromkeys(cases))}
+        name = "step" if _own_step(first) else why if out["count"] == 1 else f"{why}_many"
         for part in ("title", "message"):
             standard = TEMPLATES[name][part].format_map(_Safe(values))
             template = getattr(self.cfg.templates.get(name), part, None)

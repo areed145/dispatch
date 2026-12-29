@@ -5,7 +5,8 @@ What Dispatch doesn't cover yet, and the questions still open. Gaps that span pi
 
 ## Not covered yet
 
-- **Only straight-line processes.** The `steps` type has no gateways, timers or called processes; that waits on BPMN
+- **No gateways, timers or called processes.** The `steps` type goes in a line, with [branches](../explanation/processes.md#several-teams-at-once)
+  that all open. Leaving one out by a rule waits on BPMN
   ([relay#16](https://github.com/areed145/relay/issues/16)).
 - **Roles are config unless people sign in.** With `sign_in` on, they come from a person's groups; without it, from `roles:`
   ([relay#35](https://github.com/areed145/relay/issues/35)).

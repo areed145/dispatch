@@ -209,7 +209,7 @@ class Commands:
         if c is None or not self._ours(task.id):
             return
         case, by, result = svc.case(task.case_id), svc.cfg.helm.name, self.came_of(task)
-        if svc.process_of(case).advance(case, task, result).close is not None and svc.lacks_decision(case):
+        if svc.advance(svc.process_of(case), case, task, result).close is not None and svc.lacks_decision(case):
             svc.mark_task(task, case, f"{c.action} is done. Say what was decided, to close the case.", by)
             self._page_again(task.id, case)
             return
