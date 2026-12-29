@@ -301,6 +301,8 @@ class Visits:
         self._said_by(person, site)
         if by == person:  # somebody else may say it of a contractor, whom nothing here names
             self.svc.known(person)
+        elif self.svc.exercise(site) is not None and person in self.svc.people() and self.svc.exercise_of(person) is None:
+            raise WorkError(f"{person} is real, and {site} is an exercise: only they can say that they take part")
         end = self._until(until)
         longest = parse_duration(rule.every) if rule.every else None
         try:

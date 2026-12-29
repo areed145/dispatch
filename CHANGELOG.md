@@ -14,6 +14,7 @@ versions follow [Semantic Versioning](https://semver.org/).
   They are reminded when a check-in is due, and one that is missed opens a case that pages somebody else. `GET /cases/{id}/visits` lists who has said that they are
   where a case is. `GET /visits`, `/visits/sites`, `POST /visits`, `/visits/{id}/check-in` and `/end`, the MCP tools `list_visits` and `who_is_at_case`, and
   `visits` in the config or a site's setup, without which a site keeps none.
+  At a site that is an exercise, nobody else can say that a real person is out, so no reminder about it rings their phone.
 - An alarm that is still on when a person closes its case is heard again (#153). After `again` on its trigger, an hour unless the site says
   otherwise, it opens a case and pages, and the two cases name each other (`again_of`, `again_as`). `still_on` on a case, and on the task whose end closes
   it, says so beforehand, and the console offers to set the case aside instead. `stay_closed` with a reason closes it for good.
