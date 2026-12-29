@@ -393,6 +393,7 @@ class DispatchService:
         self._use(self._running(sound))
         self._keep_steps()
         self.standing.catch_up()
+        self.standing.tidy()
         for site, why in self.left_out.items():
             log.error("%s's setup is left out: %s", site, why)
         self._tasks: list[asyncio.Task[None]] = []
@@ -1273,6 +1274,7 @@ class DispatchService:
 
     async def _put_to_work(self, run: Running) -> None:
         self._use(run)
+        self.standing.tidy()
         if self._reading.is_set():  # else connect() subscribes what is there by then
             await self._subscribe()
 
@@ -2494,7 +2496,7 @@ class DispatchService:
             decided=made.decided,
             why=made.why,
             options=list(dict.fromkeys([*offered, *(x for o in made.options if (x := o.strip()))])),
-            evidence=(known + evidence)[:room] + made.evidence,
+            evidence=known + evidence[: max(0, room - len(known))] + made.evidence,
             rule=followed(case, task, step, made.decided),
             by=by,
             at=now(),

@@ -4,13 +4,15 @@ An option of a decision can be unsafe while an alarm is on, so Dispatch has to k
 when it is shelved, when it waits to settle, and when it only sends a quiet page or its trigger is turned off. A case can't
 say all that, so each trigger's alarms are kept here from their open to their close, with the site they are about.
 
-Not on: one that a person declined, until it goes off again. One whose trigger has no ``close`` counts until its case ends,
-since nobody hears that it is over.
+Not on: one that a person declined, until it goes off again. One whose trigger has no ``close``, or is gone, counts only
+while it is in an open case, since nobody hears that it is over.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+
+from relay import Envelope
 
 from .db import iso, loads, now
 from .models import Case, StepDecision, Unsafe
@@ -20,6 +22,7 @@ from .triggers import RuleTrigger
 if TYPE_CHECKING:
     from .service import DispatchService
 
+ROWS = "FROM dispatch_standing WHERE source = ? AND member = ?"
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_standing (
   source TEXT NOT NULL,
@@ -41,7 +44,8 @@ class StandingAlarms:
         self.db.script(DDL)
 
     def catch_up(self) -> None:
-        """Once, on a database from before this was kept: the alarms that its open cases say are on."""
+        """Once, on a database from before this was kept: the alarms that its open cases say are on, and those that wait on the
+        shelf, to settle or for their case to open again."""
         if self.db.one("SELECT 1 AS x FROM dispatch_standing LIMIT 1"):
             return
         rows = self.db.query(
@@ -51,12 +55,31 @@ class StandingAlarms:
         cases: dict[str, Case] = {}
         for r in rows:
             case = cases.get(r["cid"]) or cases.setdefault(r["cid"], self.svc.case(r["cid"]))
-            if (source := self._source(r["key"])) and (case.data.get("_alerts") or {}).get(r["member"]) == "open":
+            source = next((t.name for t in self.svc.triggers if (r["key"] or "").startswith(f"{t.name}:")), None)
+            if source and (case.data.get("_alerts") or {}).get(r["member"]) == "open":
                 self._put(source, r["member"], r["alarm"], site_of(case), r["title"])
+        triggers = {t.name: t for t in self.svc.triggers if isinstance(t, RuleTrigger)}
+        for table in ("dispatch_shelved_alerts WHERE state IN ('open', 'giving')", "dispatch_settling", "dispatch_still_on"):
+            for r in self.db.query(f"SELECT source, message FROM {table}"):
+                if r["source"] in triggers:
+                    triggers[r["source"]].stands(Envelope.model_validate_json(r["message"]), self.svc)
 
-    def _source(self, key: str | None) -> str | None:
-        """The trigger an alert came by."""
-        return next((t.name for t in self.svc.triggers if (key or "").startswith(f"{t.name}:")), None)
+    def tidy(self) -> None:
+        """The triggers changed. Nobody would say that an alarm of one that is gone is over, so it counts until its case ends."""
+        rows = self.db.query("SELECT DISTINCT source, member FROM dispatch_standing")
+        if gone := [r for r in rows if r["source"] not in {t.name for t in self.svc.triggers}]:
+            with self.db.transaction():
+                for r in gone:
+                    if not self._in_a_case(r["source"], r["member"]):
+                        self.went_off(r["source"], r["member"])
+
+    def _in_a_case(self, source: str, member: str) -> bool:
+        rows = self.db.query(
+            "SELECT a.key FROM dispatch_alerts a JOIN dispatch_cases c ON c.id = a.case_id "
+            "WHERE c.state = 'open' AND a.member = ?",
+            (member,),
+        )
+        return any((r["key"] or "").startswith(f"{source}:") for r in rows)
 
     def _put(self, source: str, member: str, alarm: str, site: str, title: str) -> bool:
         return bool(
@@ -73,19 +96,29 @@ class StandingAlarms:
                 if self._put(source, member, alarm, site, title):
                     self._changed({alarm})
 
-    def went_off(self, source: str, *members: str) -> None:
-        """They cleared, or a person said that they were no problem."""
+    def went_off(self, source: str, *members: str, alarm: object = None) -> list[str]:
+        """They cleared, or a person said that they were no problem. Only ``alarm``, when that is one that is on: two can share
+        an alert. Returns the alarms that were on."""
+        gone: list[str] = []
         with self.db.transaction():
-            sql = "DELETE FROM dispatch_standing WHERE source = ? AND member = ? RETURNING alarm"
-            self._changed({r["alarm"] for m in members for r in self.db.query(sql, (source, m))})
+            for m in members:
+                on = [r["alarm"] for r in self.db.query(f"SELECT alarm {ROWS}", (source, m))]
+                over = [a for a in on if a == alarm] or on
+                for a in over:
+                    self.db.execute(f"DELETE {ROWS} AND alarm = ?", (source, m, a))
+                gone += over
+            self._changed(set(gone))
+        return gone
 
     def ended(self, case: Case) -> None:
-        """A case ended. Nobody would say that an alarm of it is over when its trigger has no close."""
-        deaf = {t.name for t in self.svc.triggers if isinstance(t, RuleTrigger) and not t.cfg.close}
-        if deaf:
+        """A case ended. Nobody would say that an alarm of it is over when its trigger has no close, or is gone."""
+        hears = {t.name for t in self.svc.triggers if not isinstance(t, RuleTrigger) or t.cfg.close}
+        rows = self.db.query("SELECT DISTINCT source FROM dispatch_standing")
+        if sources := [r["source"] for r in rows if r["source"] not in hears]:
             for r in self.db.query("SELECT key, member FROM dispatch_alerts WHERE case_id = ?", (case.id,)):
-                if (source := self._source(r["key"])) in deaf and source:
-                    self.went_off(source, r["member"])
+                for source in sources:
+                    if (r["key"] or "").startswith(f"{source}:"):
+                        self.went_off(source, r["member"])
 
     def _changed(self, alarms: set[str]) -> None:
         """Note the cases with an option that one of them makes unsafe as changed, so that a hub hears whether it is now."""
@@ -104,14 +137,12 @@ class StandingAlarms:
         if not names:
             return {}
         rows = self.db.query(
-            f"SELECT source, alarm, title FROM dispatch_standing WHERE site = ? AND alarm IN ({', '.join('?' * len(names))}) "
+            f"SELECT DISTINCT alarm, title FROM dispatch_standing WHERE site = ? AND alarm IN ({', '.join('?' * len(names))}) "
             "ORDER BY alarm, title",
             [site_of(case), *names],
         )
-        heard = {t.name for t in self.svc.triggers}  # nobody would say that an alarm of a trigger that is gone is over
-        on = list(dict.fromkeys((r["alarm"], r["title"]) for r in rows if r["source"] in heard))
         return {
             option: found
             for option, whys in rules.items()
-            if (found := [Unsafe(alarm=alarm, title=title, why=whys[alarm]) for alarm, title in on if alarm in whys])
+            if (found := [Unsafe(alarm=r["alarm"], title=r["title"], why=whys[r["alarm"]]) for r in rows if r["alarm"] in whys])
         }

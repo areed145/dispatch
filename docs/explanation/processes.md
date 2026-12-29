@@ -94,7 +94,7 @@ command still goes through Helm.
 
 An alarm counts from when its trigger hears it until that hears it close, whatever became of its case: also when the case was closed, when
 the alarm is shelved or waits to settle, when it only sends a quiet page, and when a person turned its trigger off. One that a person declined doesn't, until
-it goes off again. With no `close` on the trigger, an alarm counts until its case ends. It counts for the whole site it is about, because Dispatch doesn't know
+it goes off again. With no `close` on the trigger, or no such trigger any more, an alarm counts only while it is in an open case. It counts for the whole site it is about, because Dispatch doesn't know
 how far gas or lightning reaches. When one goes on between a decision and the end of the step, the step isn't done before somebody decides again.
 
 Dispatch can't tell a wrong name from an alarm that is quiet, so try each one.

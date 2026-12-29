@@ -13,10 +13,11 @@ from dispatch.bus import MemoryBus
 from dispatch.config import Config
 from dispatch.console import expects
 from dispatch.db import Database, now
-from dispatch.decisions import DecisionMade
+from dispatch.decisions import MOST, DecisionEvidence, DecisionMade
 from dispatch.errors import WorkError
 from dispatch.models import Step, StepDecision
 from dispatch.processes import StepsProcess
+from dispatch.recipients import RecipientRule
 from dispatch.service import DispatchService
 
 TOW, REPAIR, ELSE = "Tow it clear", "Repair it where it stands", "Something else"
@@ -192,6 +193,8 @@ async def test_two_alarms_with_one_id_both_count() -> None:
     await alarm(svc, "opened", "x-1")
     assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["fog", "gas"]}
     await alarm(svc, "closed", "x-1")
+    assert unsafe(svc, case) == {REPAIR: ["fog"]}, "its close names which one is over"
+    await alarm(svc, "closed", "x-1", "fog")
     assert unsafe(svc, case) == {}
 
 
@@ -290,3 +293,60 @@ async def test_a_hub_hears_it_of_an_alarm_on_the_shelf_too(monkeypatch: pytest.M
     await alarm(svc, "opened", "g-1")
     await alarm(svc, "closed", "g-1")
     assert touched == [case, case]
+
+
+async def another(svc: DispatchService, *triggers: dict[str, Any], **extra: Any) -> DispatchService:
+    """The same database, started again with other triggers."""
+    raw = svc.file.model_dump(mode="json", exclude_unset=True) | {"triggers": list(triggers)} | extra
+    s = DispatchService(Config.model_validate(raw), svc.db, MemoryBus("dispatch", "airport"))
+    await s.connect()
+    return s
+
+
+async def test_what_waits_somewhere_is_known_after_an_update_too() -> None:
+    svc, case = await runway(again="1h")
+    await svc.shelf.shelve("gas", "ivy", until=now() + timedelta(hours=1), reason="Testing the detector")
+    await alarm(svc, "opened", "g-1")
+    await alarm(svc, "opened", "f-1", "fog")
+    [fog] = [c for c in svc.cases() if c.data.get("record") == "fog"]
+    await svc.update_case(fog.id, "ivy", close="done")
+    svc.db.execute("DELETE FROM dispatch_standing")  # as before Dispatch kept them
+    svc.standing.catch_up()
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["fog", "gas"]}
+
+
+async def test_an_alarm_that_pages_quietly_counts_each_time() -> None:
+    svc, case = await runway()
+    svc = await another(svc, LOUD, paging={"batch": "0s", "escalation": {"ops": [{"to": "ops"}]}})
+    await svc.set_recipient("gas", RecipientRule(trigger="alarms", to="ops", quiet=True), "ivy")
+    for _ in range(2):
+        await alarm(svc, "opened", "g-1")
+        assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+        await alarm(svc, "closed", "g-1")
+        assert unsafe(svc, case) == {}
+
+
+async def test_an_alarm_that_nobody_could_end_isnt_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc, case = await runway(close=None)
+    monkeypatch.setattr(svc, "is_off", lambda kind, name: True)
+    await alarm(svc, "opened", "g-1")
+    assert unsafe(svc, case) == {}
+
+
+async def test_an_alarm_of_a_trigger_that_is_gone_counts_until_its_case_ends() -> None:
+    svc, case = await runway()
+    await alarm(svc, "opened", "g-1")
+    [gas] = [c for c in svc.cases() if c.data.get("record") == "gas"]
+    svc = await another(svc, LOUD | {"name": "renamed"})
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["gas"]}
+    await svc.update_case(gas.id, "ivy", close="done")
+    assert unsafe(await another(svc, LOUD), case) == {}, "and it isn't on again when the trigger is back"
+
+
+async def test_what_was_not_safe_is_kept_beside_much_evidence() -> None:
+    svc, case = await runway()
+    [task] = svc.case_detail(case)["tasks"]
+    await alarm(svc, "opened", "g-1")
+    much = [DecisionEvidence(kind="note", source="ivy", ref=str(i), text="Seen") for i in range(MOST)]
+    await svc.decide(case, "ivy", DecisionMade(decided=TOW, why="I measured by hand", evidence=much))
+    await svc.complete(task["id"], "ivy")
