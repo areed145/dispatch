@@ -136,6 +136,20 @@ class HandedAside(BaseModel):
     site: str | None = None
 
 
+class HandedNote(BaseModel):
+    """A note of the person leaving, which is the next person's once they accept, with its reminder."""
+
+    id: str
+    text: str
+    by: str
+    at: datetime
+    remind: datetime | None = None
+    case_id: str | None = None
+    case_title: str | None = None
+    entity: str | None = None
+    entity_name: str | None = None
+
+
 class Handover(BaseModel):
     id: str
     state: HandoverState = HandoverState.OFFERED
@@ -148,6 +162,7 @@ class Handover(BaseModel):
     tasks: list[HandedTask] = Field(default_factory=list)
     commands: list[HandedCommand] = Field(default_factory=list)
     aside: list[HandedAside] = Field(default_factory=list, description="What was shelved or deferred when it was offered")
+    notes: list[HandedNote] = Field(default_factory=list, description="What the person leaving noted and isn't done yet")
     problems: list[str] = Field(default_factory=list, description="What it could not list, for the next person to check")
     skipped: list[str] = Field(default_factory=list, description="What had already ended or gone elsewhere when accepted")
     reason: str = Field("", description="Why it was declined")
@@ -156,6 +171,7 @@ class Handover(BaseModel):
     escalated: bool = False
     settled: datetime | None = None
     settled_by: str | None = None
+    whole: bool = Field(False, description="Whether it is everything the person had, and not a part that they picked")
     written: bool = Field(False, description="Whether a person put something in the note, beside the first draft of it")
 
     @property
@@ -173,6 +189,7 @@ class Handover(BaseModel):
     def size(self) -> str:
         """Its scope in a few words, such as ``2 cases, 1 step and 1 command``."""
         n = [(len(self.cases), "case"), (len(self.tasks), "step"), (len(self.commands), "command")]
+        n.append((len(self.notes), "note"))
         parts = [f"{i} {what}{'s' if i > 1 else ''}" for i, what in n if i]
         return " and ".join(x for x in (", ".join(parts[:-1]), *parts[-1:]) if x) or "nothing open"
 
@@ -188,7 +205,7 @@ def drafted(h: Handover) -> str:
     ]
     lines += [f"{ts[0].case_title}: " + "; ".join(t.title for t in ts) for ts in by_case.values()]
     lines += [f"Waiting for approval: {c.action}" + (f" ({c.reason})" if c.reason else "") for c in h.commands]
-    return "\n".join(lines) or "Nothing open."
+    return "\n".join(lines) or ("Nothing open but my notes." if h.notes else "Nothing open.")
 
 
 # Columns of their own; everything else is in ``body``.
@@ -338,7 +355,7 @@ class Handovers:
             queued = [self._item(t).model_dump(mode="json") | {"queue": t.queue} for t in waiting]
             to = self._next(person)
         h.note.summary = drafted(h)
-        out = h.model_dump(mode="json", include={"by", "note", "cases", "tasks", "commands", "aside", "problems"})
+        out = h.model_dump(mode="json", include={"by", "note", "cases", "tasks", "commands", "aside", "notes", "problems"})
         return out | {"next": to, "queued": queued}
 
     # -- offering ----------------------------------------------------------------------------------------------
@@ -379,10 +396,18 @@ class Handovers:
             tasks=[self._item(x) for x in tasks if x.id not in offered],
             commands=[c for c in commands if c.id not in offered],
             aside=self._aside(),
+            notes=self._notes(by, scope),
+            whole=scope is None,
             problems=problems + [f"{what} isn't included: it is already offered to {h.to}" for what, h in already],
             offered=t,
             due=t + parse_duration(self.cfg.accept_within),
         )
+
+    def _notes(self, by: str, scope: Scope | None) -> list[HandedNote]:
+        """What ``by`` noted: all of it, or what is about the cases in ``scope``."""
+        kept = self.svc.notes.held(by)
+        fields = set(HandedNote.model_fields)
+        return [HandedNote(**n.model_dump(include=fields)) for n in kept if scope is None or n.case_id in scope.cases]
 
     def _aside(self) -> list[HandedAside]:
         """What won't ring for the next person: every deferral, and every shelved alarm that isn't part of one."""
@@ -488,7 +513,7 @@ class Handovers:
 
     def _apart(self, h: Handover, person: str) -> None:
         """Refuse a handover of anything real to somebody who is made up for an exercise."""
-        ids = dict.fromkeys([*(c.id for c in h.cases), *(t.case_id for t in h.tasks)])
+        ids = dict.fromkeys([*(c.id for c in h.cases), *(t.case_id for t in h.tasks), *(n.case_id for n in h.notes if n.case_id)])
         self.svc.theirs_too(person, *(self.svc.case(i) for i in ids))
 
     def _for(self, h: Handover, by: str, what: str, roles: Iterable[str] | None) -> None:
@@ -551,6 +576,12 @@ class Handovers:
             said = f"{h.by} to {by}" + (f": {h.note.summary}" if h.note.summary else "")
             task = self.svc.task(step.id).model_copy(update={"assignee": step.holder})  # who had it until now
             self.svc.handed_off(task, h.by, to_person=by, to_queue=task.queue, handover_id=h.id, summary=said)
+        # with what they noted since the offer, on those cases or on the shift when all of it goes
+        have = {n.id for n in h.notes}
+        for n in self.svc.notes.held(h.by):
+            if n.id not in have and n.at >= h.offered and (n.case_id in in_cases if n.case_id else h.whole):
+                h.notes.append(HandedNote(**n.model_dump(include=set(HandedNote.model_fields))))
+        self.svc.notes.hand_over([n.id for n in h.notes], h.by, by)
         if h.task_id and h.task_id not in taken:
             raise WorkError(f"the step in handover {h.id} is finished, or someone else has it now")
         h.skipped = [i for i in [*(c.id for c in h.cases), *(x.id for x in h.tasks)] if i not in taken]
@@ -689,6 +720,7 @@ class Handovers:
             "cases": [c.id for c in h.cases],
             "tasks": [t.id for t in h.tasks],
             "commands": [c.id for c in h.commands],
+            "notes": [n.id for n in h.notes],
             "summary": f"{h.by} to {h.settled_by if h.state is HandoverState.ACCEPTED else h.to}: {h.size()}",
             "accepted_by": h.settled_by if h.state is HandoverState.ACCEPTED else None,
             "reason": h.reason or None,

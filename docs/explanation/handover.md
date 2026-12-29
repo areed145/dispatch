@@ -22,6 +22,7 @@ flowchart LR
 | **Scope** | The open cases they answer for, the steps assigned to them, and the commands in Helm that wait for approval and are theirs. All of it, unless they pick |
 | **Note** | `summary`, what to `watch`, and anything `unusual`. The summary is drafted from the scope, to put right |
 | **Set aside** | Every alarm that is [shelved and every repair that is deferred](shelving.md) when it is offered, whoever did it, with the reason, the limits and until when. It moves nothing: it says what won't ring |
+| **Notes** | What the person leaving [noted](cases.md#notes-and-reminders) on a case or on the shift, and isn't done. The next person has them from then on, with their reminders. With a picked scope, only those on its cases. One written after the offer goes along |
 
 `GET /handovers/draft?for=kim` lists it all before anything is offered, with who comes on next by the rota, and what
 waits in kim's roles' queues. Queues need no handing over: they belong to [whoever is on call](paging.md).

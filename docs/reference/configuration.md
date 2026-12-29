@@ -92,6 +92,12 @@ Lattice namespace the site's entities are in, and the node's own [project](../ho
 case waits for each answer. After a failure Dispatch doesn't ask that question for a minute: cases open without an impact, and go
 where their process says.
 
+## Sigint
+
+`sigint.url` lets a case wait [until everything is back](../explanation/cases.md#until-everything-is-back), for the triggers with `back_for`.
+`token` is Dispatch's bearer token there (one that may only read is enough), and `timeout` the seconds to wait for an answer (20):
+Sigint reads the historian for it. Without the address such a trigger's cases close when their alarms clear, and `/healthz` says so.
+
 ## Sites
 
 [Several sites](../explanation/sites.md) says how a hub and its sites share the work. Both need `relay.enabled`.
@@ -150,7 +156,7 @@ for a case only when the command was requested with the case's `correlation`, wh
 |---|---|
 | `handover.accept_within` | How long an offered [handover](../explanation/handover.md) may wait before it is escalated (15m) |
 | `handover.escalate_to` | The role paged then, besides the person who offered it. For an [exercise](../how-to/set-up-a-site.md), only when its own setup has that role |
-| `shelving.longest` | How long an alarm may be [shelved](../explanation/shelving.md) (24h) |
+| `shelving.longest` | How long an alarm may be [shelved](../explanation/shelving.md) (24h). An alarm of one thing that has no case can be [put off](../explanation/shelving.md#putting-an-alarm-off-that-has-no-case) for as long as a repair can |
 | `shelving.never` | The alarms, by the name their trigger's `record` reads, that can't be shelved and still ring while a repair is deferred |
 | `deferral.longest` | How long a [repair may be put off](../explanation/shelving.md#deferring-a-repair) (90d) |
 | `deferral.approve_by` | The role whose holder may do that. Any person, without it |

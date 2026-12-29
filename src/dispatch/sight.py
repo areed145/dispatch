@@ -75,7 +75,7 @@ class Sight:
         if "queued" in h:
             theirs["queued"] = [x for x in h["queued"] if self.of(self.site(x["case_id"]))]
         if not self.of(self.svc.exercise_of(h["by"])):
-            theirs |= {"commands": [], "problems": []}
+            theirs |= {"commands": [], "problems": [], "notes": []}
         return h | theirs
 
     def visit(self, visit_id: str) -> None:

@@ -28,6 +28,7 @@ claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
 | `list_visits` | [Who has said that they are out at a place](../explanation/visits.md), and whose check-in is late. Saying that somebody is safe is for people |
 | `who_is_at_case` | Who has said that they are where a case is, and why somebody may be missing from that |
 | `list_handovers` | [Handovers](../explanation/handover.md) with their notes. Offering and accepting are for people, over HTTP |
+| `list_notes` | What people [noted](../explanation/cases.md#notes-and-reminders) on a case, on a thing or on the shift and isn't done, all or one person's. Writing them is for people |
 | `triage_queue` | Open cases waiting in triage, oldest first |
 | `accept_case`, `decline_case`, `merge_case` | Triage a case. Only a person may, so these are refused; a person does it over HTTP |
 

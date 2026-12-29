@@ -9,7 +9,8 @@ A person *defers* a case whose fault can't be repaired now: until a due date, wi
 meanwhile. Its alarms are shelved for as long, and its steps are due when the deferral is. On that day they escalate.
 
     shelving:
-      longest: 24h             # an alarm can't be shelved for longer than this; a repair that takes longer is deferred
+      longest: 24h             # an alarm can't be shelved for longer than this; a repair that takes longer is deferred, and
+                               # an alarm of one thing that has no case is put off, as a deferral would be
       never: [gas-high]        # alarms, by the name their trigger's ``record`` gives them, that can't be shelved at all
     deferral:
       longest: 90d
@@ -473,26 +474,55 @@ class Shelf:
         reason: str,
         entity: str | None = None,
         title: str = "",
+        entity_name: str = "",
+        put_off: bool = False,
         site: str | None = None,
+        roles: Iterable[str] | None = None,
     ) -> Shelved:
         """Shelve one alarm by its name: everywhere it goes off, or only on ``entity``, and only at ``site`` when that is given.
-        A site that another Dispatch works is refused, because that one opens its cases."""
+        A site that another Dispatch works is refused, because that one opens its cases.
+
+        For longer than ``shelving.longest``, or when ``put_off`` says so, it is *put off*, like a repair and by its rules: on
+        one thing only, and while no case is open about it. Its reason is a note on that thing, so ``by`` is reminded when it
+        is over."""
         self._a_person(by, "shelving an alarm")
         if site and self.svc.sites.works(site):
             raise WorkError(f"{site}'s own Dispatch opens its cases: shelve this alarm from one of its cases, or at {site}")
         why = _said("a reason", reason, "say why it is shelved")
         name = _said("an alarm's name", alarm, "say which alarm")
-        end = self._shelf_end(until)
+        if put_off and not entity:
+            raise WorkError("say which thing: an alarm is put off on one thing only")
+        far = bool(entity) and until.tzinfo is not None and until > now() + self._shelf_longest()
+        long = put_off or far
+        end = self._put_off_end(until, by, roles) if far else self._shelf_end(until)
         where = f"{name} at {site}" if site else f"{name} at every site, with no site named,"
         self.svc.keep_apart(by, site or None, where)
         for s in self._active():
             if s["deferral_id"] and (s["alarm"], s["entity"]) == (name, entity) and site in (None, s["site"]):
                 raise WorkError(f"{s['title']} is out of service already, until its deferred repair is due: resume that instead")
         with self.db.transaction():
+            for case in self.svc.cases(state=CaseState.OPEN, entity=entity) if long else []:
+                if any((alarm, thing) == (name, entity) for alarm, thing, *_ in self._alarms(case)):
+                    raise WorkError(f"a case is open about it: put its repair off there instead ({case.title}, {case.id})")
             before = self._quiet_now()
             ref = self._put(name, entity or None, site or None, title.strip()[:LONG] or name, by, end, why)
             self._changed(before)
+            if long and entity:
+                self.svc.notes.why_put_off(ref, by, why, end, entity, (entity_name or title).strip()[:LONG] or name)
+            else:
+                self.svc.notes.back(ref, by)  # what it was put off for before
         return self._one(ref)
+
+    def _shelf_longest(self) -> timedelta:
+        return parse_duration(self.svc.cfg.shelving.longest) + timedelta(minutes=5)  # as _until allows
+
+    def _put_off_end(self, until: datetime, by: str, roles: Iterable[str] | None) -> datetime:
+        cfg = self.svc.cfg.deferral
+        if not self._may_defer(by, roles):
+            raise WorkError(
+                f"only whoever is {cfg.approve_by} may put an alarm off for longer than {self.svc.cfg.shelving.longest}"
+            )
+        return _until(until, cfg.longest, "putting an alarm off", "")
 
     def _shelf_end(self, until: datetime) -> datetime:
         return _until(until, self.svc.cfg.shelving.longest, "shelving", ". To live with a fault for longer, defer its repair")
@@ -532,7 +562,10 @@ class Shelf:
                 raise WorkError(f"{s.title} is out of service for a deferred repair: resume that instead")
             same = "alarm = ? AND COALESCE(entity, '*') = ? AND COALESCE(site, '*') = ? AND deferral_id IS NULL AND ended IS NULL"
             what = (s.alarm, "*" if s.entity is None else s.entity, "*" if s.site is None else s.site)
-            self._end(self._shelved(same, what), "returned", by, now())  # from every case it was shelved from
+            back = self._shelved(same, what)  # from every case it was shelved from
+            self._end(back, "returned", by, now())
+            for x in back:
+                self.svc.notes.back(x.id, by)
         await self.give_back()
         self.svc.page()
         return self._one(shelved_id)
@@ -573,6 +606,7 @@ class Shelf:
             if case.triage is Triage.PENDING:
                 raise WorkError("accept the case first: deferring its repair says that the fault is real")
             before = self._quiet_now()
+            self.svc.recovery.put_off(case.id)
             t, ref = now(), f"deferral_{new_id()}"
             old = self.db.one("SELECT * FROM dispatch_deferrals WHERE case_id = ? AND ended IS NULL", (case.id,))
             steps = self.db.query("SELECT * FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed')", (case.id,))
