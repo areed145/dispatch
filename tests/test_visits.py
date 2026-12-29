@@ -284,7 +284,7 @@ async def test_over_http() -> None:
         assert r.status_code == 201 and r.json()["place_name"] == "LT-STATION"
         i = r.json()["id"]
         assert [v["id"] for v in http.get("/visits").json()] == [i]
-        assert http.get("/visits/sites").json() == [{"site": "hub", "every": "1h", "grace": "10m"}]
+        assert http.get("/visits/sites").json() == [{"site": "hub", "every": "1h", "grace": "10m", "exercise": False}]
         case = http.post("/cases", json={"process": "alarm", "title": "Gas", "entities": ["lt-gas"]}).json()
         got = http.get(f"/cases/{case['id']}/visits").json()
         assert [v["person"] for v in got["visits"]] == ["sol"] and got["kept"]

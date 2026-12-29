@@ -185,7 +185,7 @@ class Visits:
     def sites(self, project: str | None = None) -> list[dict[str, Any]]:
         """The sites that keep visits, each with the longest between two check-ins and how long after one a case opens."""
         return [
-            {"site": s, "every": r.every, "grace": r.grace}
+            {"site": s, "every": r.every, "grace": r.grace, "exercise": self.svc.exercise(s) is not None}
             for s, r in sorted(self.rules.items())
             if project is None or self.svc.project(s) == project
         ]
