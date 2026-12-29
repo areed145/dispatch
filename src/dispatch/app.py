@@ -151,6 +151,7 @@ class ShelveIn(ShelveCaseIn):
     alarm: str = Field(description="The alarm's name: its record", examples=["front-door-open"])
     entity: str | None = Field(None, description="Only when it is about this thing. Left out: wherever it goes off")
     title: str = Field("", description="What it is called in lists. Its name, when left out")
+    entity_name: str = Field("", max_length=200, description="What to call that thing in the reminder")
     site: str | None = Field(None, description="Only at this site. Refused when another Dispatch works its cases")
 
 

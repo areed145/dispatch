@@ -474,6 +474,7 @@ class Shelf:
         reason: str,
         entity: str | None = None,
         title: str = "",
+        entity_name: str = "",
         site: str | None = None,
         roles: Iterable[str] | None = None,
     ) -> Shelved:
@@ -502,7 +503,7 @@ class Shelf:
             ref = self._put(name, entity or None, site or None, title.strip()[:LONG] or name, by, end, why)
             self._changed(before)
             if long and entity:
-                self.svc.notes.why_put_off(ref, by, why, end, entity, title.strip()[:LONG] or name)
+                self.svc.notes.why_put_off(ref, by, why, end, entity, (entity_name or title).strip()[:LONG] or name)
             else:
                 self.svc.notes.back(ref, by)  # what it was put off for before
         return self._one(ref)
