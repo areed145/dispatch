@@ -251,6 +251,9 @@ def problems(steps: list[Step], site: StepsProcess, starts: list[dict[str, Any]]
     if site.requires_decision and steps[-1].agent:
         said = steps[-1].title or steps[-1].name
         out.append((steps[-1].name, f"a person has to say what was decided before the case closes, so {said!r} can't be last"))
+    if site.requires_decision and steps[-1].branch:
+        why = "one person has to say what was decided before the case closes, so the last step has to wait for every branch"
+        out.append((steps[-1].name, why))
     for t in starts:
         if t["triage"] and steps[0].branch:
             out.append(

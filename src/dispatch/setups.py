@@ -260,7 +260,8 @@ def warnings(run: Running, setup: Setup, held: Callable[[str], bool]) -> list[st
 
 
 def check(run: Running, file: Config, setups: dict[str, Setup]) -> None:
-    """Refuse setups that leave a trigger, or a missed check-in, starting a process the node doesn't have."""
+    """Refuse setups that leave a trigger, or a missed check-in, starting a process the node doesn't have, or one that begins
+    with several teams when a single person accepts its cases."""
     own = {str(t.get("name")) for t in file.triggers}
     known = {p.name for p in run.processes.all()}
     for site, s in setups.items():
@@ -272,6 +273,9 @@ def check(run: Running, file: Config, setups: dict[str, Setup]) -> None:
         for name in (t.cfg.process, *t.cfg.processes.values()):
             if name not in known:
                 raise WorkError(f"trigger {t.name!r} starts process {name!r}, which isn't here (have: {sorted(known)})")
+            process = run.processes.get(name)
+            if t.cfg.triage and isinstance(process, StepsProcess) and process.steps[0].branch:
+                raise WorkError(f"trigger {t.name!r} has one person accept its cases, so {name!r} can't begin with a branch")
 
 
 class SetupStore:

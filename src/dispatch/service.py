@@ -2435,7 +2435,8 @@ class DispatchService:
         queue = step.role or (f"agent:{step.agent}" if step.agent else None) or given or self.cfg.default_queue
         to = case.data.get(TO)
         # the first step that is not an agent's
-        if to and not str(queue).startswith("agent:") and not self._people_had_one(case):
+        # nor one team's part of a case, which nobody else can do
+        if to and not step.branch and not str(queue).startswith("agent:") and not self._people_had_one(case):
             if (
                 why := self.unheard_by(to, t) if AREA in case.data else self._unheard_role(self.cfg, to, False, t)
             ):  # someone held it when the alarm arrived

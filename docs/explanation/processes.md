@@ -51,7 +51,9 @@ Here `airlines`, `park` and `power` open together. `chocks` opens when `park` is
   case. An option before the branches can go past all of them, or name the first of them, which opens all.
 - **What ends the case ends every branch**: its alarm clearing, with `close_on`, or a person closing it. The open steps are cancelled.
 - **A decision on the case**, rather than on a step, counts for the step of whoever made it.
-- **The first step of a trigger with `triage: true` has no branch**, since one person accepts the case.
+- **The first step of a trigger with `triage: true` has no branch**, since one person accepts the case. With `requires_decision` the last has none either, since
+  one person says what was decided. Dispatch refuses both.
+- **A recipient rule or an area doesn't move a branch's step** to someone else: it is that team's own part.
 - Two groups of branches need a step without one between them.
 
 [Why it works this way](decisions/0009-teams-work-side-by-side-in-branches.md).

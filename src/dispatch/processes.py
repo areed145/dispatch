@@ -142,6 +142,8 @@ class StepsProcess:
         self.requires_decision = requires_decision
         if requires_decision and self.steps[-1].agent:
             raise ValueError(f"process {name!r} needs a decision before it closes, so its last step can't be an agent's")
+        if requires_decision and self.steps[-1].branch:
+            raise ValueError(f"process {name!r} needs a decision before it closes, so its last step has to wait for every branch")
 
     def start(self, case: Case) -> NextSteps:
         return NextSteps(steps=openers(self.steps, 0))

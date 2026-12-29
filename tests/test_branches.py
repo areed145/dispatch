@@ -17,6 +17,7 @@ from dispatch.errors import WorkError
 from dispatch.models import Task
 from dispatch.processes import StepsProcess
 from dispatch.service import DispatchService
+from dispatch.setups import Setup
 
 ROLES = {"ivy": ["ops"], "kai": ["techops"], "pat": ["tow"], "max": ["manager"]}
 STORM: list[dict[str, Any]] = [
@@ -247,6 +248,27 @@ async def test_a_change_on_a_screen_keeps_the_branches_and_says_what_is_wrong_wi
     on = {"steps": STORM, "stage": "on"}
     await s.change_process("storm", ProcessChange.model_validate(on), "max", version=plan.version)
     assert [x.get("branch") for x in s.process("storm")["steps"]] == [x.get("branch") for x in STORM]
+
+
+async def test_one_person_accepts_a_case_and_one_says_what_was_decided_so_neither_end_has_branches() -> None:
+    with pytest.raises(ValueError, match="one person accept"):
+        await desk(STORM[2:])
+    s = await desk(triggers=[])
+    theirs = {"processes": {"wind": {"steps": STORM[2:]}}, "triggers": [RULE | {"name": "theirs", "process": "wind"}]}
+    with pytest.raises(WorkError, match="one person accept"):
+        await s.set_up("other", Setup.model_validate(theirs), "max")
+    with pytest.raises(ValueError, match="wait for every branch"):
+        StepsProcess("storm", STORM[2:-1], requires_decision=True)
+    s = await desk(processes={"storm": {"steps": STORM, "close_on": ["cleared"], "requires_decision": True}})
+    plan = await s.change_process("storm", ProcessChange.model_validate({"steps": STORM[:1] + STORM[2:-1]}), "max", version=0)
+    assert any("wait for every branch" in p for p in plan.problems)
+
+
+async def test_who_hears_about_an_alarm_does_not_take_a_teams_part() -> None:
+    s = await desk(STORM[2:], triggers=[RULE | {"triage": False}])
+    case = await s.start_case("storm", "Storm", data={"_to": "manager"}, actor="max")
+    where = {t.step: t.queue for t in is_open(s, case.id).values()}
+    assert where == {"airlines": "ops", "park": "tow", "power": "techops"}
 
 
 async def test_two_who_finish_the_last_steps_at_once_open_what_follows_once() -> None:
