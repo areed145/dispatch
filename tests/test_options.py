@@ -350,3 +350,30 @@ async def test_what_was_not_safe_is_kept_beside_much_evidence() -> None:
     much = [DecisionEvidence(kind="note", source="ivy", ref=str(i), text="Seen") for i in range(MOST)]
     await svc.decide(case, "ivy", DecisionMade(decided=TOW, why="I measured by hand", evidence=much))
     await svc.complete(task["id"], "ivy")
+
+
+async def test_an_alarm_on_the_shelf_counts_while_its_trigger_is_away() -> None:
+    svc, case = await runway()
+    await svc.shelf.shelve("gas", "ivy", until=now() + timedelta(hours=1), reason="Testing the detector")
+    await alarm(svc, "opened", "g-1")
+    await alarm(svc, "opened", "f-1", "fog")
+    svc = await another(await another(svc), LOUD)
+    assert unsafe(svc, case) == {TOW: ["gas"], REPAIR: ["fog", "gas"]}
+
+
+async def test_an_alarm_doesnt_stay_on_when_its_trigger_loses_its_close() -> None:
+    svc, case = await runway()
+    await alarm(svc, "opened", "g-1")
+    [gas] = [c for c in svc.cases() if c.data.get("record") == "gas"]
+    await svc.update_case(gas.id, "ivy", close="done")
+    assert unsafe(await another(svc, LOUD | {"close": None}), case) == {}
+
+
+async def test_an_alarm_back_from_the_shelf_that_opens_nothing_isnt_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc, case = await runway(close=None)
+    shelved = await svc.shelf.shelve("gas", "ivy", until=now() + timedelta(hours=1), reason="Testing the detector")
+    await alarm(svc, "opened", "g-1")
+    assert unsafe(svc, case)
+    monkeypatch.setattr(svc, "is_off", lambda kind, name: True)
+    await svc.shelf.take_back(shelved.id, "ivy")
+    assert unsafe(svc, case) == {}

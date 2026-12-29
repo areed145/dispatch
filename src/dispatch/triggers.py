@@ -431,6 +431,8 @@ class RuleTrigger:
         if matches(self.cfg.open, subject):
             if not again:
                 self.stands(env, svc)
+            elif not self.cfg.close and (untaken or self._quietly(svc, lookup(env, self.cfg.record))):
+                svc.standing.went_off(self.name, self.member(env, self.key(env, env.kind)))  # nobody would hear its end
             if untaken:  # what it opened before still clears below
                 return
             told = svc.recipient_for(self.name, lookup(env, self.cfg.record))  # a person said who hears about this one

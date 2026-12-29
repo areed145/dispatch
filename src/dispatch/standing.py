@@ -22,6 +22,11 @@ from .triggers import RuleTrigger
 if TYPE_CHECKING:
     from .service import DispatchService
 
+WAITING = (
+    "dispatch_shelved_alerts WHERE state IN ('open', 'giving')",
+    "dispatch_settling WHERE 1 = 1",
+    "dispatch_still_on WHERE 1 = 1",
+)
 ROWS = "FROM dispatch_standing WHERE source = ? AND member = ?"
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_standing (
@@ -59,19 +64,31 @@ class StandingAlarms:
             if source and (case.data.get("_alerts") or {}).get(r["member"]) == "open":
                 self._put(source, r["member"], r["alarm"], site_of(case), r["title"])
         triggers = {t.name: t for t in self.svc.triggers if isinstance(t, RuleTrigger)}
-        for table in ("dispatch_shelved_alerts WHERE state IN ('open', 'giving')", "dispatch_settling", "dispatch_still_on"):
-            for r in self.db.query(f"SELECT source, message FROM {table}"):
+        for waits in WAITING:
+            for r in self.db.query(f"SELECT source, message FROM {waits}"):
                 if r["source"] in triggers:
                     triggers[r["source"]].stands(Envelope.model_validate_json(r["message"]), self.svc)
 
     def tidy(self) -> None:
-        """The triggers changed. Nobody would say that an alarm of one that is gone is over, so it counts until its case ends."""
-        rows = self.db.query("SELECT DISTINCT source, member FROM dispatch_standing")
-        if gone := [r for r in rows if r["source"] not in {t.name for t in self.svc.triggers}]:
-            with self.db.transaction():
-                for r in gone:
-                    if not self._in_a_case(r["source"], r["member"]):
-                        self.went_off(r["source"], r["member"])
+        """The triggers changed. An alarm that nobody would say is over any more counts while it is in an open case, or waits
+        for one."""
+        deaf = self._deaf()
+        for r in self.db.query("SELECT DISTINCT source, member FROM dispatch_standing") if deaf else []:
+            if (
+                r["source"] in deaf
+                and not self._in_a_case(r["source"], r["member"])
+                and not self._waits(r["source"], r["member"])
+            ):
+                self.went_off(r["source"], r["member"])
+
+    def _deaf(self) -> set[str]:
+        """The triggers of alarms that are on, and that don't hear a close: they have none, or are gone."""
+        hears = {t.name for t in self.svc.triggers if not isinstance(t, RuleTrigger) or t.cfg.close}
+        return {r["source"] for r in self.db.query("SELECT DISTINCT source FROM dispatch_standing")} - hears
+
+    def _waits(self, source: str, member: str) -> bool:
+        """Whether an alarm is on the shelf, settling, or waiting for its case to open again."""
+        return any(self.db.one(f"SELECT 1 AS x FROM {w} AND source = ? AND member = ?", (source, member)) for w in WAITING)
 
     def _in_a_case(self, source: str, member: str) -> bool:
         rows = self.db.query(
@@ -112,9 +129,7 @@ class StandingAlarms:
 
     def ended(self, case: Case) -> None:
         """A case ended. Nobody would say that an alarm of it is over when its trigger has no close, or is gone."""
-        hears = {t.name for t in self.svc.triggers if not isinstance(t, RuleTrigger) or t.cfg.close}
-        rows = self.db.query("SELECT DISTINCT source FROM dispatch_standing")
-        if sources := [r["source"] for r in rows if r["source"] not in hears]:
+        if sources := self._deaf():
             for r in self.db.query("SELECT key, member FROM dispatch_alerts WHERE case_id = ?", (case.id,)):
                 for source in sources:
                     if (r["key"] or "").startswith(f"{source}:"):
