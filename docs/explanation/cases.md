@@ -187,6 +187,9 @@ claimed from there: `o` on the case in the [console](../reference/console.md), `
 [MCP](../reference/mcp.md), or `POST /tasks/{id}/handoff`. A task with a **form** (a JSON Schema) accepts only a result
 that fits it.
 
+A step that names no role is whoever accepted the case's. When they release it, or put it in the queue `default`, and nobody holds that role, it goes to a
+role that somebody holds and pages them: first one that the case's steps went to before, then one of its process.
+
 Anyone may finish a step that someone else has, or hand it to a queue or an agent, so that work goes on while its holder is
 away. The case's history then says who had it. Only a person may finish a person's step: an agent or a service finishes its
 own, and those nobody has. An agent can put a person's step back in a queue when they are away, and the history says that too.

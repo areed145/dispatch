@@ -59,7 +59,7 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `GET /queues` | Unclaimed tasks per queue |
 | `GET /api/sites` | At a hub, each site whose own Dispatch works its cases: `site`, `reachable`, when it was last `heard`, and `problems` with what the hub sent. A change to such a case goes to that site, and is `503` when it can't be reached (nothing was changed) or `504` when it stopped answering (it may have been done) |
 | `POST /tasks/{id}/claim` | `{"person": ...}` |
-| `POST /tasks/{id}/release` | `{"person": ...}` |
+| `POST /tasks/{id}/release` | `{"person": ...}`. A step that names no role goes [to one that somebody holds](../explanation/cases.md) when nobody holds `default` |
 | `POST /tasks/{id}/handoff` | `{"by": ..., "person" \| "queue" \| "agent": ..., "note": ...}`. A queue or an agent has it at once, and a queue that no role, process, trigger or escalation here names is refused (`404`), unless people [sign in](../how-to/sign-in.md); a person is offered it (the task's `offer`) and accepts by claiming it. See [Handover](../explanation/handover.md) |
 | `GET /visits?site=&project=&ended=` | [Who has said that they are out at a place](../explanation/visits.md), the check-in that is due first before the others: `person`, `site`, `place`, `place_name`, `note`, `since`, `until`, when they were last `heard` and `heard_by` whom, when they are `due`, whether that is `late` or was `missed`, whether they `can_be_reminded`, whether it is an `exercise`, and the `case_id` once one opened. `ended` adds past ones |
 | `GET /visits/sites?project=` | The sites that keep visits, each with `every` and `grace`, and whether it is an `exercise` |

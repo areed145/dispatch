@@ -376,9 +376,10 @@ class Paging:
             person, priority = task.assignee, task.priority
             self._add(task.id, "new", case=case, task=task, person=person, priority=priority, published=published)
 
-    def waiting(self, task: Task, case: Case) -> None:
-        """A task is waiting in a queue: page it when the queue has an escalation, or a person said that this one goes there."""
-        asked = task.queue and (task.queue == case.data.get("_to") or "_not_heard" in case.data)
+    def waiting(self, task: Task, case: Case, *, ring: bool = False) -> None:
+        """A task is waiting in a queue: page it when the queue has an escalation, or a person said that this one goes there, or
+        with ``ring``, for a step that Dispatch itself found a role for."""
+        asked = ring or task.queue and (task.queue == case.data.get("_to") or "_not_heard" in case.data)
         if task.assignee is None and not str(task.queue).startswith("agent:") and (task.queue in self.cfg.escalation or asked):
             published = parse_time((case.data.get("_source") or {}).get("sent"))
             self._add(task.id, "new", case=case, task=task, queue=task.queue, priority=task.priority, published=published,
