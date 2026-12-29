@@ -32,7 +32,8 @@ the bottom are the ones the highlighted row takes.
 | `t` | On Cases: show only those to triage, and all of them again |
 | `a`, `x`, `m` | On a case in triage: accept it, decline it as a false alarm, or merge it into another |
 | `o` | On a case: hand off its open step, whoever has it. To `queue:NAME` or `agent:NAME` it goes at once, which frees a step whose assignee is away; only who has it can offer it to a person |
-| `p`, `e` | On a case: change its priority, or close it with an outcome. When its alarm is [still on](../explanation/cases.md#closing-a-case-while-its-alarm-is-on), it says so first, and can set the case aside for a time instead (`4h`) or leave it closed for good, with a reason. `d` on a task that ends its case says the same |
+| `.` | Write a [note](../explanation/cases.md#notes-and-reminders), with a time to be reminded if you like: on the highlighted case, or on the shift |
+| `p`, `e` | On a case: change its priority, or close it with an outcome. When its alarm is [still on](../explanation/cases.md#closing-a-case-while-its-alarm-is-on), it says so first, and can set the case aside for a time instead (`4h`) or leave it closed for good, with a reason. When something it took down [isn't back](../explanation/cases.md#until-everything-is-back), it names that and asks why the case closes. `d` on a task that ends its case says the same |
 | `v` | On a case, open or ended: say what was [decided](../explanation/cases.md#decisions) and why. On a task whose step asks for it, `d` (done) asks at the same time: type an option's number, or your own words |
 | `b` | On a case that has ended: look back on it. It shows what happened, and asks for the lesson, why it happened, and what is left to do, with `;` between two |
 | `n` | On a case that asks you to look back: say that there is nothing to learn |

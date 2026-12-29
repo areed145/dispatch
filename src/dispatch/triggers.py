@@ -26,6 +26,8 @@ Every rule lives in configuration; nothing about Sigint, Lattice or Home Assista
         window: 4h                            # when that case opened at most this long before the alert
         settle: 15m                           # a knock-on waits until this long after the root's case closed (default: not)
         apart: [gas-high]                     # alarms, by that name, that always open a case of their own
+        back_for: 15m                         # a case closes once all it took down has been back this long (default: not asked)
+        back_within: 4h                       # if not by then, and nobody has a step of it, a step opens to see why
         again: 1h                             # one still on this long after its case was closed opens a case again (null: never)
         same_as: data.same_as                 # an alert that is another one again, seen another way, joins that one's case
         areas:                                # who hears by where it is, asked of Lattice (needs ``lattice.url``)
@@ -51,6 +53,9 @@ One that names another alert as the same alarm
 (``same_as``: a limit and the control system's own alarm, say) joins the case that one is in, however old that is, also when it
 is listed under ``apart``. If the root's case is declined as a false
 alarm, the alerts grouped under it that are still open get a case again.
+
+With ``back_for``, a case whose alarms cleared or whose steps are done stays open until what it took down is back
+(:mod:`dispatch.recovery`), and an alert of the same trigger about something it waits for joins it. It needs ``sigint.url``.
 
 With ``areas``, the first step that people do goes to the role that has the nearest place above the thing the alarm is
 about, so one added there later is covered. An alarm in no area, one Lattice doesn't answer for, and one whose role
@@ -118,6 +123,7 @@ class Group(BaseModel):
     root: str | None = None
     since: datetime
     same: str | None = None
+    about: list[str] = Field(default_factory=list)  # what the alert is about, to join a case that waits for one of these
 
 
 class AreaRule(BaseModel):
@@ -176,6 +182,8 @@ class RuleConfig(BaseModel):
     window: str = "4h"
     settle: str | None = None
     apart: list[str] = Field(default_factory=list)
+    back_for: str | None = None
+    back_within: str | None = "4h"
     again: str | None = "1h"
     same_as: str = "data.same_as"
     loss: str = "data.loss"
@@ -240,6 +248,11 @@ class RuleTrigger:
             parse_duration(cfg.settle)
         if cfg.again is not None and parse_duration(cfg.again) <= timedelta(0):
             raise ValueError(f"trigger {cfg.name!r}: `again` must be longer than zero, or null for never")
+        for v in (cfg.back_for, cfg.back_within):
+            if v is not None and parse_duration(v) <= timedelta(0):
+                raise ValueError(f"trigger {cfg.name!r}: `back_for` and `back_within` must be longer than zero, or left out")
+        if cfg.back_for and not cfg.close:
+            raise ValueError(f"trigger {cfg.name!r} has `back_for` without `close`: nothing says that its alarms cleared")
         self.cfg = cfg
         self.name = cfg.name
 
@@ -282,15 +295,17 @@ class RuleTrigger:
 
     def group(self, env: Envelope) -> Group | None:
         """What the alert may share a case with, or None when the trigger groups nothing."""
-        if not self.cfg.group_by:
+        if not self.cfg.group_by and not self.cfg.back_for:
             return None
         # an alarm that must never be somebody else's knock-on, whatever is failing upstream (relay#340)
-        root = None if lookup(env, self.cfg.record) in self.cfg.apart else lookup(env, self.cfg.group_by)
+        apart = lookup(env, self.cfg.record) in self.cfg.apart
+        root = lookup(env, self.cfg.group_by) if self.cfg.group_by and not apart else None
         return Group(
             trigger=self.name,
             same=self.same(env),
             root=str(root) if root else None,
             since=env.time - parse_duration(self.cfg.window),
+            about=env.entities if self.cfg.back_for and not apart else [],
         )
 
     def key(self, env: Envelope, kind: str) -> str:

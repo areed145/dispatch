@@ -60,6 +60,7 @@ from .settings import Model, parse_duration
 from .triggers import _Safe, fits, lookup
 
 if TYPE_CHECKING:
+    from .notes import ShiftNote
     from .service import DispatchService
 
 log = logging.getLogger("dispatch.paging")
@@ -128,6 +129,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
 NEWS = timedelta(minutes=10)  # a quiet page about something longer ago than this isn't worth sending
 FRESH = timedelta(minutes=2)  # a page with a reading older than this says when it was read
 LOUD = (Priority.HIGH, Priority.URGENT)  # priorities a page names: "normal" reads as if nothing is wrong
+SHORT = 120  # characters of a note that a reminder's title has
 LISTED = 3  # titles a page about several cases spells out before it says how many more
 
 
@@ -495,7 +497,10 @@ class Paging:
         if r["reason"] == "event" and not r["id"].startswith(RAISED):
             about = loads(r["data"])
             return "alarm" in about and self.svc.shelf.covers(about["alarm"], about["entities"], about["site"])
-        return r["case_id"] is not None and self.svc.shelf.aside(self.svc.case(r["case_id"])) is not None
+        if r["case_id"] is None:
+            return False
+        case = self.svc.case(r["case_id"])
+        return self.svc.shelf.aside(case) is not None or self.svc.recovery.quiet(case)
 
     def shelved(self) -> list[str]:
         """The unanswered pages of page rules about an alarm that is shelved."""
@@ -545,6 +550,25 @@ class Paging:
             case.priority,
             f"It went off in a case that {by} set aside until {self._clock(until)}: {case.title}",
             afresh=True,
+        )
+
+    def remind_of(self, note: ShiftNote, case: Case | None) -> None:
+        """What its holder wanted to be reminded of, or took over with a shift."""
+        whose = "You" if note.by == note.holder else note.by
+        what = case.title if case else note.entity_name
+        about = f"{what}. " if what else ""
+        data = {"note_id": note.id, "site": self.svc.cfg.site}
+        if case is None and (site := self.svc.exercise_of(note.holder)) is not None:
+            data["exercise"] = site
+        self._add(
+            f"reminder:{note.id}:{iso(note.remind)}",
+            "event",
+            case=case,
+            person=note.holder,
+            about="case" if case else "note",
+            title=f"Reminder: {note.text if len(note.text) <= SHORT else note.text[: SHORT - 1].rstrip() + '…'}",
+            message=f"{about}{whose} wrote it at {self._clock(note.at)}.",
+            data=data,
         )
 
     def fell_due(self, case: Case, ref: str, by: str, reason: str) -> None:

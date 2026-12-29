@@ -46,10 +46,12 @@ from .helm import Helm
 from .lattice import Lattice, Reach
 from .measures import MOST_DAYS, Measures, measure
 from .models import MOST_LOST, ActorKind, Aside, Case, CaseState, Loss, Priority, Step, StepDecision, Task, TaskState, Triage
+from .notes import Notes
 from .oncall import OnCall, Override, Shift, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging, site_of
 from .processes import NextSteps, Process, Processes, StepsProcess
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
+from .recovery import Recoveries
 from .retired import CONSUMER as RETIRED_CONSUMER
 from .retired import PATTERN as RETIRED_PATTERN
 from .retired import RETIRED, RetiredThings
@@ -68,6 +70,7 @@ from .settings import TOKEN, parse_duration
 from .settling import Settling
 from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warnings
 from .shelf import Shelf
+from .sigint import Sigint
 from .sites import ADDED_COLUMNS as COPY_COLUMNS
 from .sites import Hub, Sites
 from .still_on import StillOnAlarms
@@ -186,6 +189,8 @@ HAD = "_had"
 AGAIN_OF = "_again_of"
 # Why a person closed the case for good though an alarm was still on: {by, reason}.
 STAYS = "_stay_closed"
+# Why a person closed the case though something it took down wasn't back: {by, reason, missing} (:mod:`dispatch.recovery`).
+ANYWAY = "_close_anyway"
 
 # Columns added after the first release, for stores made before them.
 ADDED_COLUMNS = [
@@ -335,11 +340,14 @@ class DispatchService:
         self.outbox.site = self._site_of_event
         self.lattice = Lattice(cfg.lattice)
         self.helm = Helm(cfg.helm)
+        self.sigint = Sigint(cfg.sigint)
         self.commands = Commands(self)
         self.handovers = Handovers(self, cfg.handover)
         self.shelf = Shelf(self)
+        self.notes = Notes(self)
         self.settling = Settling(self)
         self.still_on = StillOnAlarms(self)
+        self.recovery = Recoveries(self)
         self.retired = RetiredThings(self)
         self.visits = Visits(self)
         self.setups = SetupStore(db)
@@ -380,6 +388,7 @@ class DispatchService:
         self._tasks.append(asyncio.create_task(self._sweeper(), name="dispatch-sla"))
         self._tasks.append(asyncio.create_task(self.commands.follow(), name="dispatch-commands"))
         self._tasks.append(asyncio.create_task(self._area_watch(), name="dispatch-areas"))
+        self._tasks.append(asyncio.create_task(self._back_watch(), name="dispatch-recovery"))
         if self.paging:
             self._catching_up = True
             self._tasks.append(asyncio.create_task(self._pager(), name="dispatch-pages"))
@@ -1380,6 +1389,17 @@ class DispatchService:
             except Exception:
                 log.exception("moving handed over commands failed")
 
+    async def _back_watch(self) -> None:
+        """See what is back, apart from the sweep, since Sigint reads the historian and can be slow."""
+        every = parse_duration(self.cfg.sla.sweep).total_seconds()
+        await self._reading.wait()  # a close that came while Dispatch was down is heard first
+        while True:
+            await asyncio.sleep(every)
+            try:
+                await self.recovery.look()
+            except Exception:
+                log.exception("seeing what is back failed")
+
     async def stop(self) -> None:
         for t in self._tasks:
             t.cancel()
@@ -1389,6 +1409,7 @@ class DispatchService:
         await self.outbox.stop()
         await self.lattice.close()
         await self.helm.close()
+        await self.sigint.close()
         await self.bus.close()
 
     def health(self) -> dict[str, Any]:
@@ -1403,6 +1424,7 @@ class DispatchService:
         wrong += self._lost_words()
         wrong += self._lost_steps()
         wrong += self.visits.wrong()
+        wrong += self.recovery.wrong()
         if not self.helm.configured:
             wrong += [
                 f"process {p.name!r} asks Helm for {s.command.action} at step {s.name!r}, and helm.url isn't set"
@@ -1410,6 +1432,12 @@ class DispatchService:
                 if isinstance(p, StepsProcess)
                 for s in p.steps
                 if s.command
+            ]
+        if not self.sigint.configured:
+            wrong += [
+                f"{t.name} waits until things are back (back_for), and sigint.url isn't set, so its cases close when they clear"
+                for t in self.triggers
+                if isinstance(t, RuleTrigger) and t.cfg.back_for
             ]
         if self.hub and self.hub.waiting and self._reading.is_set():
             wrong.append(f"the hub gets no answers from here: {self.hub.waiting}")
@@ -1470,7 +1498,10 @@ class DispatchService:
                 if t.case_id not in quiet:
                     quiet[t.case_id] = self.shelf.aside(case)
                 t.aside = quiet[t.case_id]
-                t.still_on = self.still_on.left(case) if self._ends(case, t) else None
+                ends = self._ends(case, t)
+                t.still_on = self.still_on.left(case) if ends else None
+                back = self.recovery.of(case) if ends else None
+                t.not_back = [m.name or m.id for m in back.missing] if back and back.missing else None
         return tasks
 
     def _ends(self, case: Case, task: Task) -> bool:
@@ -1514,6 +1545,10 @@ class DispatchService:
             "still_on": left.model_dump(mode="json") if c.state is CaseState.OPEN and (left := self.still_on.left(c)) else None,
             "opens_again": iso(self.still_on.opens_again(c.id)),
             "stay_closed": c.data.get(STAYS),
+            # how far what it took down is back, for a case that waits for that, and why a person didn't wait
+            "recovery": back.model_dump(mode="json") if (back := self.recovery.of(c)) else None,
+            "close_anyway": c.data.get(ANYWAY),
+            "notes": [n.model_dump(mode="json") for n in self.notes.of(c)],
             "again_of": c.data.get(AGAIN_OF),
             "again_as": self._again_as(c),
             "pages": self.paging.of(c) if self.paging else [],
@@ -2057,6 +2092,8 @@ class DispatchService:
         same = self._same_case(group, member) if group else None
         if found := self.open_case_by_key(key) or same or self._grouped_case(key, member):
             return found
+        if group is not None and group.about and (waiting := self.recovery.waits_for(group)):
+            return waiting
         if group is None or group.root is None:
             return None
         rows = self.db.query(
@@ -2227,10 +2264,11 @@ class DispatchService:
             actor=actor,
         )
 
-    def _apply(self, case: Case, out: NextSteps, actor: str, stay: str | None = None) -> None:
+    def _apply(self, case: Case, out: NextSteps, actor: str, stay: str | None = None, *, wait: bool = False) -> None:
+        """Do what a process wants next. With ``wait``, a case it would close stays open while something isn't back."""
         for step in out.steps:
             self._open_task(case, step, actor)
-        if out.close is not None:
+        if out.close is not None and not (wait and self.recovery.done(case, out.close, actor)):
             self._close(case, out.close, CaseState.CLOSED, actor, stay)
         self.refresh_due(case.id)
 
@@ -2469,6 +2507,7 @@ class DispatchService:
             self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(kept.data), case.id))
             self.still_on.forget(case)  # an earlier case may have begun a wait for the same alarm
             self.shelf.declined(self._false(case))  # nor does one come back that was shelved, and is the same alarm
+        self.recovery.closed(case.id)
         had = self._on_it(case) if state is CaseState.CLOSED else None  # before its open steps are cancelled
         owed = had if had and self.lacks_decision(case) else None
         rows = self.db.query(
@@ -2496,6 +2535,7 @@ class DispatchService:
                 **({"alerts": case.data[ALERTS]} if case.data.get(ALERTS) else {}),
                 **({"opens_again": iso(again)} if again else {}),
                 **({"stay_closed": stay} if left and stay else {}),
+                **({"close_anyway": anyway["reason"]} if (anyway := case.data.get(ANYWAY)) else {}),
             },
             entities=case.entities,
             correlation=case.correlation,
@@ -2509,6 +2549,25 @@ class DispatchService:
                 over.data[HAD] = had
                 self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(over.data), over.id))
             self._ask_to_look_back(over, actor)
+
+    def end_recovered(self, case: Case, outcome: str, actor: str) -> None:
+        """Close a case whose steps were done before everything was back, in the caller's transaction."""
+        self._close(case, outcome, CaseState.CLOSED, actor)
+
+    def _not_waited(self, case: Case, why: str | None, by: str) -> None:
+        """A person ends a case. With something not back yet they say why, and that is kept on it."""
+        if (kept := self.recovery.anyway(case, why, by)) is not None:
+            case.data[ANYWAY] = kept
+            self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
+
+    def has_open_step(self, case: Case) -> bool:
+        rows = self.db.query("SELECT id FROM dispatch_tasks WHERE case_id = ? AND state IN ('ready', 'claimed')", (case.id,))
+        return bool(rows)
+
+    def last_queue(self, case: Case) -> str | None:
+        """The queue of the last step of a case that was for people."""
+        rows = self.db.query("SELECT queue FROM dispatch_tasks WHERE case_id = ? ORDER BY created DESC", (case.id,))
+        return next((str(r["queue"]) for r in rows if r["queue"] and not str(r["queue"]).startswith("agent:")), None)
 
     # -- retrospectives --------------------------------------------------------------------------------------
     def retrospective_rule(self) -> RuleSeen:
@@ -2795,11 +2854,13 @@ class DispatchService:
         result: dict[str, Any] | None = None,
         decision: DecisionMade | None = None,
         stay_closed: str | None = None,
+        close_anyway: str | None = None,
     ) -> dict[str, Any]:
         """Finish a task with its form's result, and the ``decision`` when its step asks for one. The process says what opens
         next, or closes the case. A person can finish a step that someone else has, and the event says whose it was. An agent
         or a service can't finish a person's. ``stay_closed`` is why the case this closes is to stay so, though an alarm of it
-        is still on."""
+        is still on. When something the case took down isn't back, it waits for that (:mod:`dispatch.recovery`), unless
+        ``close_anyway`` says why not."""
         result = result or {}
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
@@ -2818,11 +2879,19 @@ class DispatchService:
             elif (asked := self._undecided(case, task)) is not None:
                 choose = f": {', '.join(asked.options)}, or something else and why" if asked.options else ", and why"
                 raise WorkError(f"say what was decided on {task.title!r}{choose}")
-            self.finish(task, case, by, result, stay_closed)
+            self.finish(task, case, by, result, stay_closed, close_anyway)
         self.page()
         return self.case_detail(case.id)
 
-    def finish(self, task: Task, case: Case, by: str, result: dict[str, Any], stay_closed: str | None = None) -> None:
+    def finish(
+        self,
+        task: Task,
+        case: Case,
+        by: str,
+        result: dict[str, Any],
+        stay_closed: str | None = None,
+        close_anyway: str | None = None,
+    ) -> None:
         """Put a task's result on it, and its case where the process says, in the caller's transaction."""
         result = self.commands.came_of(task) | result
         if not self.db.execute(
@@ -2842,7 +2911,12 @@ class DispatchService:
             self._ready_to_close(case)
         elif stay_closed is not None:
             raise WorkError(f"{task.title!r} doesn't close the case, so it can't say that it stays closed")
-        self._apply(case, out, by, self.still_on.may_stay(case, by, stay_closed) if stay_closed is not None else None)
+        elif close_anyway is not None:
+            raise WorkError(f"{task.title!r} doesn't close the case, so it can't close it anyway")
+        stay = self.still_on.may_stay(case, by, stay_closed) if stay_closed is not None else None
+        if close_anyway is not None:
+            self._not_waited(case, close_anyway, by)
+        self._apply(case, out, by, stay, wait=stay is None and close_anyway is None)
 
     async def message(self, case_id: str, name: str, data: dict[str, Any] | None = None, actor: str = "api") -> dict[str, Any]:
         """Send a message into a running case, such as "cleared" when the alert that started it clears. One that ends a case
@@ -2855,6 +2929,7 @@ class DispatchService:
             self.theirs_too(actor, case)
             if self.process_of(case).message(case, name, data).close is not None:
                 self._ready_to_close(case)
+                self._not_waited(case, None, actor)
             self._message(case, name, data, actor)
         self.page()
         return self.case_detail(case.id)
@@ -2867,6 +2942,10 @@ class DispatchService:
         self.outbox.record("case.message", case.id, body, entities=case.entities, correlation=case.correlation, actor=actor)
         if deliver:
             self._apply(case, self.process_of(case).message(case, name, data), actor)
+
+    def send_message(self, case: Case, name: str, data: dict[str, Any], actor: str) -> None:
+        """Hand a case's process a message whose event was recorded before, in the caller's transaction."""
+        self._apply(case, self.process_of(case).message(case, name, data), actor)
 
     def note_on(self, case: Case, name: str, data: dict[str, Any], *, actor: str) -> None:
         """Put something in a case's history, and on Relay, that its process has no say in."""
@@ -2945,10 +3024,16 @@ class DispatchService:
             case.data[ENDED_RETIRED] = True
         self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
         self.shelf.forget(case.id, member)
-        # a repair that is put off is still to do when its alarm clears, as that of a sensor that comes and goes
-        waits = self.shelf.due_in(case.id) is not None or self._about_a_retired_thing(case)
-        over = "open" not in alerts.values() and not waits
-        self._message(case, name, {**data, "member": member}, actor, deliver=over)
+        over = "open" not in alerts.values() and not self.kept_open(case)
+        said = {**data, "member": member}
+        if over and self.process_of(case).message(case, name, said).close is not None:
+            over = not self.recovery.cleared(case, name, said, actor)
+        self._message(case, name, said, actor, deliver=over)
+
+    def kept_open(self, case: Case) -> bool:
+        """Whether a case stays open when its last alarm clears: a repair that is put off is still to do then, as that of a sensor
+        that comes and goes, and nobody looks any more at what is retired."""
+        return self.shelf.due_in(case.id) is not None or self._about_a_retired_thing(case)
 
     def _about_a_retired_thing(self, case: Case) -> bool:
         """Whether a case is about something that Lattice no longer has. Then the end of its last alarm doesn't say that anything
@@ -2997,8 +3082,10 @@ class DispatchService:
         cancel: str | None = None,
         decision: DecisionMade | None = None,
         stay_closed: str | None = None,
+        close_anyway: str | None = None,
     ) -> dict[str, Any]:
-        """Change a case's priority, or end it. ``stay_closed`` is why it is to stay so, though an alarm of it is still on."""
+        """Change a case's priority, or end it. ``stay_closed`` is why it is to stay so, though an alarm of it is still on, and
+        ``close_anyway`` why it closes though something it took down isn't back."""
         with self.db.transaction():
             case = self.case(case_id)
             if case.state is not CaseState.OPEN:
@@ -3006,6 +3093,8 @@ class DispatchService:
             self.theirs_too(actor, case)
             if stay_closed is not None and close is None and cancel is None:
                 raise WorkError("a case stays closed only when this closes it")
+            if close_anyway is not None and close is None and cancel is None:
+                raise WorkError("a case closes anyway only when this closes it")
             stay = self.still_on.may_stay(case, actor, stay_closed) if stay_closed is not None else None
             if priority is not None:
                 self._set_priority(case, priority, actor)
@@ -3013,6 +3102,7 @@ class DispatchService:
                 self._decide(case, self.open_step(case), actor, decision)
             if close is not None or cancel is not None:
                 self._ready_to_close(case)
+                self._not_waited(case, close_anyway, actor)
             if close is not None:
                 self._close(case, close, CaseState.CLOSED, actor, stay)
             elif cancel is not None:
@@ -3096,7 +3186,7 @@ class DispatchService:
                     self._keep(case, by)
                 else:
                     self._ready_to_close(case)
-                self._apply(case, out, by)
+                self._apply(case, out, by, wait=True)
         self.page()
         return self.case_detail(case_id)
 
@@ -3219,6 +3309,7 @@ class DispatchService:
                 (target.id, case.id, target.id),
             )
             self.shelf.merged(case, target, by, roles)
+            self.notes.merged(case, target)
             case.data[MERGED_INTO] = target.id
             case.data.pop(ALERTS, None)
             self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
@@ -3289,6 +3380,6 @@ class DispatchService:
                     self.paging.overdue(late, case)
                 done.append(task.id)
         late_offers = self.handovers.sweep(at)
-        if done or late_offers:
+        if self.notes.sweep(at) or done or late_offers:
             self.page(at)
         return done

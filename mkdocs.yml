@@ -117,6 +117,7 @@ nav:
           - 5. A retired thing closes no case: explanation/decisions/0005-a-retired-thing-closes-no-case.md
           - 6. An alarm that is still on is heard again: explanation/decisions/0006-an-alarm-still-on-is-heard-again.md
           - 7. Where people are is what they say: explanation/decisions/0007-where-people-are-is-what-they-say.md
+          - 8. A case waits until things are back: explanation/decisions/0008-a-case-waits-until-things-are-back.md
   - Project:
       - project/index.md
       - Plan: project/plan.md

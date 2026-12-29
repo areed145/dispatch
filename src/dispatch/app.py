@@ -89,11 +89,17 @@ StayClosed: Any = Field(
 )
 
 
+CloseAnyway: Any = Field(
+    None, description="Why the case closes now though something it took down isn't back. Left out, it waits until everything is"
+)
+
+
 class CompleteIn(BaseModel):
     by: str | None = Named
     result: dict[str, Any] = Field(default_factory=dict)
     decision: DecisionMade | None = Field(None, description="Needed while the task's own `decision` is set")
     stay_closed: str | None = StayClosed
+    close_anyway: str | None = CloseAnyway
 
 
 class DecisionIn(DecisionMade):
@@ -132,6 +138,7 @@ class CaseUpdate(BaseModel):
     cancel: str | None = None
     decision: DecisionMade | None = Field(None, description="Needed to end a case whose process requires one, if it has none")
     stay_closed: str | None = StayClosed
+    close_anyway: str | None = CloseAnyway
 
 
 class ShelveCaseIn(BaseModel):
@@ -144,7 +151,29 @@ class ShelveIn(ShelveCaseIn):
     alarm: str = Field(description="The alarm's name: its record", examples=["front-door-open"])
     entity: str | None = Field(None, description="Only when it is about this thing. Left out: wherever it goes off")
     title: str = Field("", description="What it is called in lists. Its name, when left out")
+    entity_name: str = Field("", max_length=200, description="What to call that thing in the reminder")
+    put_off: bool = Field(False, description="Keep the reason as a note on that thing, and remind of it when the time is up")
     site: str | None = Field(None, description="Only at this site. Refused when another Dispatch works its cases")
+
+
+class NoteIn(BaseModel):
+    by: str | None = Named
+    text: str = Field(examples=["Unit B sounds rough, look again"])
+    remind: str | None = Field(
+        None,
+        description="When to be reminded: after a while (`20m`), at a time on the site's clock (`15:00`), on a day (`tomorrow`, "
+        "`Friday 14:00`), or an ISO time",
+    )
+
+
+class LooseNoteIn(NoteIn):
+    entity: str | None = Field(None, description="The Lattice id of the thing it is about; none for one about the shift")
+    entity_name: str | None = Field(None, max_length=200, description="What to call that thing in the reminder")
+
+
+class RemindIn(BaseModel):
+    by: str | None = Named
+    remind: str | None = Field(description="As when it was written. Null or empty: not to be reminded after all")
 
 
 class DeferIn(BaseModel):
@@ -503,7 +532,7 @@ def create_app(
     @app.patch("/cases/{case_id}")
     async def update_case(who: Worker, case_id: str, body: CaseUpdate) -> dict[str, Any]:
         by = who.named(body.actor, "actor")
-        change = body.model_dump(include={"priority", "close", "cancel", "stay_closed"})
+        change = body.model_dump(include={"priority", "close", "cancel", "stay_closed", "close_anyway"})
         return await call(lambda: svc.update_case(case_id, by, **change, decision=body.decision))
 
     @app.post("/cases/{case_id}/decisions", status_code=201, summary="Say what was decided on a case")
@@ -662,14 +691,53 @@ def create_app(
     @app.post("/shelved", status_code=201, summary="Shelve one alarm by its name")
     async def shelve(who: Worker, body: ShelveIn) -> dict[str, Any]:
         """Until then it opens no case and pages nobody. One that is still on then opens its case. Shelving it again changes the
-        time and the reason."""
+        time and the reason. With an `entity` and no case open about it, it can be put off for longer than `shelving.longest`,
+        as a repair can: up to `deferral.longest`, by whoever may defer one. The reason is then a note, which reminds them,
+        as with `put_off` for a shorter time."""
         by, about = who.named(body.by, "by"), body.model_dump(exclude={"by", "alarm"})
-        return (await call(lambda: svc.shelf.shelve(body.alarm, by, **about))).model_dump(mode="json")
+        roles = svc.roles_of(by, who.roles)
+        return (await call(lambda: svc.shelf.shelve(body.alarm, by, **about, roles=roles))).model_dump(mode="json")
 
     @app.post("/shelved/{shelved_id}/return", summary="Return a shelved alarm to service")
     async def take_back(who: Worker, shelved_id: str, body: Who) -> dict[str, Any]:
         """Before its time. If it is on, its case opens now."""
         return (await call(lambda: svc.shelf.take_back(shelved_id, who.named(body.person, "person")))).model_dump(mode="json")
+
+    @app.get("/notes", summary="Notes")
+    async def notes(
+        who: Reader,
+        for_: str | None = Query(None, alias="for"),
+        entity: str | None = None,
+        ended: bool = False,
+        limit: int = Query(100, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        """What people noted, newest first: all, what the person ``for`` has, or what is about the thing
+        ``entity``. ``ended`` adds those that are done, and those on
+        a case that is over."""
+        return [n.model_dump(mode="json") for n in svc.notes.find(for_, entity=entity, ended=ended, limit=limit)]
+
+    @app.post("/notes", status_code=201, summary="Write a note on a thing or on the shift")
+    async def note(who: Worker, body: LooseNoteIn) -> dict[str, Any]:
+        """It stays with its writer until it is done, or until someone takes their shift over."""
+        by = who.named(body.by, "by")
+        about = {"entity": body.entity, "entity_name": body.entity_name}
+        return (await call(lambda: svc.notes.write(by, body.text, remind=body.remind, **about))).model_dump(mode="json")
+
+    @app.post("/cases/{case_id}/notes", status_code=201, summary="Write a note on a case")
+    async def note_on_case(who: Worker, case_id: str, body: NoteIn) -> dict[str, Any]:
+        by = who.named(body.by, "by")
+        return (await call(lambda: svc.notes.write(by, body.text, remind=body.remind, case_id=case_id))).model_dump(mode="json")
+
+    @app.post("/notes/{note_id}/remind", summary="Say when to be reminded of a note")
+    async def remind(who: Worker, note_id: str, body: RemindIn) -> dict[str, Any]:
+        """Again, after all, or not. Whoever asks has the note from then on."""
+        by = who.named(body.by, "by")
+        return (await call(lambda: svc.notes.remind(note_id, by, body.remind))).model_dump(mode="json")
+
+    @app.post("/notes/{note_id}/done", summary="Say that a note is done")
+    async def note_done(who: Worker, note_id: str, body: Who) -> dict[str, Any]:
+        by = who.named(body.person, "person")
+        return (await call(lambda: svc.notes.finish(note_id, by))).model_dump(mode="json")
 
     @app.post("/cases/{case_id}/message")
     async def message(who: Worker, case_id: str, body: MessageIn) -> dict[str, Any]:
@@ -750,7 +818,7 @@ def create_app(
     @app.post("/tasks/{task_id}/complete")
     async def complete(who: Worker, task_id: str, body: CompleteIn) -> dict[str, Any]:
         by = who.named(body.by, "by")
-        return await call(lambda: svc.complete(task_id, by, body.result, body.decision, body.stay_closed))
+        return await call(lambda: svc.complete(task_id, by, body.result, body.decision, body.stay_closed, body.close_anyway))
 
     @app.get("/handovers", summary="Handovers")
     async def handovers(

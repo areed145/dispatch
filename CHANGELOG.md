@@ -7,6 +7,15 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- An alarm that has no case can be put off until a day (areed145/relay#580): `POST /shelved` with an `entity` takes an `until` past `shelving.longest`, up to
+  `deferral.longest`, from whoever may defer a repair. Its reason is a note on that thing, which reminds them when the time is up.
+- Notes and reminders (areed145/relay#580). A person keeps a note on a case, on a thing that has no case or on the shift, and can say when to be reminded: `20m`, `15:00`, `Friday`, or a date. A page
+  reminds them, or whoever took their shift over: a handover lists the notes, and accepting it takes them. `.` in the console, `/notes` and
+  `/cases/{id}/notes` in the API, `list_notes` in MCP. A page about a note on the shift has `about: note`. Load Dispatch's kinds at the hub first.
+- A case can stay open until what it took down is back (areed145/relay#578). A power dip's alarm cleared in seconds, its case closed, and the wells it
+  shut were nobody's case. With `back_for: 15m` on a trigger and `sigint.url`, Dispatch asks Sigint how things are, says on the case how many are back and
+  names the rest (`recovery`), closes it once all have been back that long, and puts an alarm of one of them on the same case. A person can close it
+  sooner and says why (`close_anyway`). After `back_within` with nobody on it, a step opens. Off unless a trigger asks. Needs Sigint's `POST /ops/recovery`.
 - A step that asks for a decision can say what each option takes, costs and how often it works (`estimates`, with `worth` for what the loss is worth), so
   that Seer can compare them (areed145/relay#635). `opens` names the later step that an option opens, in place of the next one.
   Where a hub shows another site's work, update the hub first: an older one can't read a step with these.

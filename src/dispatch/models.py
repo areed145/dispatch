@@ -312,6 +312,7 @@ class Task(BaseModel):
     decision: StepDecision | None = None  # set while the task can't be done without a decision
     aside: Aside | None = None  # set while nobody is paged about its case
     still_on: StillOn | None = None  # set while finishing it would close the case with alarms still on
+    not_back: list[str] | None = None  # what isn't back yet, on a task whose end would close the case if it were
     command: TaskCommand | None = None
     copied: Copied | None = None
     created: datetime

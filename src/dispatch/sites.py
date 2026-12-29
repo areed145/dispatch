@@ -31,6 +31,7 @@ from pydantic import Field, field_validator
 from .db import Database, dumps, iso, loads, now, parse_time
 from .errors import Unreachable, WorkError
 from .models import Case, CaseState, Task, Triage
+from .notes import ShiftNote
 from .oncall import Override
 from .settings import Model, parse_duration
 
@@ -44,8 +45,8 @@ ASK_S, PASS_S = 5.0, 10.0  # seconds to wait for each
 MOST = 50  # cases in one answer
 ROOM = 400_000  # bytes of cases in one answer: NATS carries a megabyte
 LATE = timedelta(seconds=15)  # an answer that took longer than this to arrive waited out a dead link, so it isn't used
-# the routes that change one case or one shelved alarm
-PASSED = re.compile(r"^/(cases|tasks|shelved)/(\w+)(/[a-z]+|/retrospective/skip)?\Z", re.ASCII)
+# the routes that change one case, one shelved alarm or one note on a case
+PASSED = re.compile(r"^/(cases|tasks|shelved|notes)/(\w+)(/[a-z]+|/retrospective/skip)?\Z", re.ASCII)
 
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_copies (
@@ -100,6 +101,7 @@ SHOWN = {
     "dispatch_decisions": "case_id",
     "dispatch_retrospectives": "case_id",
     "dispatch_pages": "case_id",
+    "dispatch_notes": "case_id",
 }
 NOTE = "DELETE FROM dispatch_changed WHERE case_id = {c}; INSERT INTO dispatch_changed (case_id) VALUES ({c});"
 FUNCTION = f"""CREATE OR REPLACE FUNCTION dispatch_note_change() RETURNS trigger AS $$
@@ -319,8 +321,18 @@ class Sites:
         """The site that works a case, or the case a task is in, or where an alarm is shelved."""
         if what == "shelved":
             return next((str(x["site"]) for x in self.aside("shelved") if x["id"] == ref), None)
+        if what == "notes":
+            return next((s for n, s in self._noted() if n.id == ref), None)
         found = self._bodies(1, **{"id" if what == "cases" else "tasks": ref})
         return str(found[0]["copied"]["site"]) if found else None
+
+    def _noted(self) -> list[tuple[ShiftNote, str]]:
+        """The notes on the open cases at the sites, and the site each is at."""
+        at = [(n, str(b["copied"]["site"])) for b in self._bodies(state="open") for n in b.get("notes") or []]
+        return [(ShiftNote.model_validate(n), site) for n, site in at]
+
+    def notes(self) -> list[ShiftNote]:
+        return [n for n, _ in self._noted()]
 
     def step_of(self, correlation: str | None) -> dict[str, Any] | None:
         """The open case at a site that a chain of messages is about, with the ``step`` a person has or can take."""

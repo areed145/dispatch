@@ -188,6 +188,12 @@ def build_server(svc: DispatchService) -> Any:
         }
 
     @mcp.tool(annotations={"readOnlyHint": True})
+    def list_notes(person: str | None = None) -> list[dict[str, Any]]:
+        """What people noted on a case, a thing or the shift and isn't done, newest first, with when each is to be reminded. All,
+        or what one person has. Writing notes is for people."""
+        return [n.model_dump(mode="json") for n in svc.notes.find(person)]
+
+    @mcp.tool(annotations={"readOnlyHint": True})
     def list_visits(site: str | None = None) -> list[dict[str, Any]]:
         """Who has said that they are out at a place: where, until when, when they check in next and whether that is late. It
         holds only what people said, so never conclude from it that nobody is at a place.

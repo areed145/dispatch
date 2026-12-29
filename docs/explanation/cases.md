@@ -42,6 +42,44 @@ There are two ways to say more when closing:
 A case that was declined stays closed too: a person said that the alarm is wrong. One that was merged isn't over, and its alarms are the other case's.
 [Why it works this way](decisions/0006-an-alarm-still-on-is-heard-again.md).
 
+## Until everything is back
+
+An alarm that clears says that its own cause is over. A power dip lasts seconds, and the wells it shut stay shut for hours. With
+[`back_for`](triggers.md) on a trigger, and [`sigint.url`](../reference/configuration.md#sigint), a case it opened isn't over until what
+it took down is back:
+
+- Dispatch asks Sigint, every `sla.sweep`, about all that the case may have taken down: what it is about, what Lattice says is downstream,
+  and what its alarms are about. Sigint says which of these are down or silent now, by their own limits, and which already were before.
+- `recovery` on an open case says how many went down, how many are `back`, and names those that are `missing`.
+- When the last alarm clears or the last step is done, the case waits. Once everything has been back for `back_for`, it closes by itself.
+  Something that goes down again meanwhile starts that time afresh.
+- Nobody is paged about it while it waits and everything looks well.
+- An alarm of the same trigger about something it waits for joins it, so a well's own alarm an hour later is no second case.
+- When nobody has a step of it and something is still missing after `back_within` (4h), a step opens in the queue that had the last one:
+  "See why Hawk 3 isn't back". It opens once.
+- A person can close it sooner and says why: `close_anyway`. Finishing the last step without it leaves the case waiting. Closing it by hand
+  without it is refused, and an agent can't say it.
+
+Not waited for: what was down before the trouble, what no limit in Sigint watches, and what is being worked on. If Sigint watches nothing beyond what the
+alarms are about, the case closes when they clear, as without the setting. While Sigint can't answer, the case waits, says so, and pages as any open case does. After ten minutes of that Dispatch says that it isn't healthy.
+[Why it works this way](decisions/0008-a-case-waits-until-things-are-back.md).
+
+## Notes and reminders
+
+A person writes down what they noticed: on a case ("Unit B sounds rough, look again at 3"), on a thing that has no case ("batteries are
+ordered, look again on Friday") or on the shift ("the water is off until the plumber leaves"). It isn't a task: nobody is late with it, and it holds up nothing.
+
+- A note belongs to its `holder`, first whoever wrote it. It is there until somebody says it is done. One on a case shows there, and is over
+  with the case. One on a thing shows on every open case about that thing until it is done.
+- With `remind`, its holder is paged then, once: after a while (`20m`), at a time on the site's clock (`15:00`), on a day (`tomorrow` or
+  `Friday`, at nine, or `Friday 14:00`), or at a date and time. It
+  reminds also when the case is over or set aside, and can be asked for again.
+- A shift's [handover](handover.md) lists its person's notes. Once it is accepted they are the next person's, and so are their reminders.
+- Writing them is for people. An agent can read them.
+
+At a hub, a note on another site's case is kept at that site, which does the reminding too. It stays with its holder when the hub's shift changes.
+Without [paging](paging.md) nobody's phone rings, and `work.note.reminded` still goes out on Relay.
+
 ## Triage
 
 A case a trigger opens with `triage: true` starts in **triage** (the way incident.io treats what an alert opens):
