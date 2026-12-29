@@ -308,7 +308,6 @@ class Unsafe(BaseModel):
     alarm: str
     title: str
     why: str
-    case_id: str | None = Field(None, description="The case that has the alarm. None while it is on the shelf")
 
 
 class Task(BaseModel):

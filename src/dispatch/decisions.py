@@ -70,7 +70,9 @@ class DecisionMade(Model):
     """What a person says they decided."""
 
     decided: str = Field(max_length=300, examples=["Drive out"])
-    why: str = Field("", max_length=4000, description="Needed, unless what was decided is one of the step's own options")
+    why: str = Field(
+        "", max_length=4000, description="Needed, unless what was decided is one of the step's own options, and safe now"
+    )
     options: list[str] = Field(default_factory=list, max_length=20, description="What else was considered")
     evidence: list[DecisionEvidence] = Field(
         default_factory=list, max_length=MOST, description="Beside the alerts, the reading and the answers the case has already"

@@ -391,6 +391,18 @@ class RuleTrigger:
             svc.shelf.cleared(self.name, member)
         return True
 
+    def _stands(self, env: Envelope, svc: DispatchService) -> None:
+        """Keep that an alarm is on, also when nobody is to hear of it, for what isn't safe meanwhile. Not when another Dispatch
+        works its site, when it is about another project, or when its close came first."""
+        record = lookup(env, self.cfg.record)
+        if svc.sites.works(env.source.site) or not svc.hears(rule_id("trigger", self.name), env):
+            return
+        if not self.wanted(env) and svc.recipient_for(self.name, record) is None:
+            return
+        key = self.key(env, env.kind)
+        if not svc.close_waits(key, member := self.member(env, key)):
+            svc.standing.went_on(self.name, member, record, site_about(env) or env.source.site, self.title(env))
+
     def takes(self, env: Envelope, svc: DispatchService) -> bool:
         """Whether it opens cases for this event now. Not when a person turned it off, when the Dispatch at that site opens the
         case, or when it is about another project."""
@@ -400,14 +412,18 @@ class RuleTrigger:
             or not svc.hears(rule_id("trigger", self.name), env)
         )
 
-    async def handle(self, env: Envelope, svc: DispatchService, into: str | None = None, *, settled: bool = False) -> None:
+    async def handle(
+        self, env: Envelope, svc: DispatchService, into: str | None = None, *, settled: bool = False, again: bool = False
+    ) -> None:
         """Open, join or clear a case for an event. ``into`` is the case that an alarm back from the shelf was shelved from, and
-        ``settled`` says that a knock-on waited already."""
+        ``settled`` says that a knock-on waited already. ``again``: Dispatch kept it, and it isn't news that it is on."""
         from relay import matches
 
         subject = str(env.subject)
         untaken = not self.takes(env, svc)
         if matches(self.cfg.open, subject):
+            if not again:
+                self._stands(env, svc)
             if untaken:  # what it opened before still clears below
                 return
             told = svc.recipient_for(self.name, lookup(env, self.cfg.record))  # a person said who hears about this one
@@ -468,6 +484,7 @@ class RuleTrigger:
             key = self.key(env, self._open_kind())
             data = env.data if isinstance(env.data, dict) else {"value": env.data}
             member = self.member(env, key)
+            svc.standing.went_off(self.name, member)
             if svc.shelf.cleared(self.name, member):
                 untaken = True  # its open came, and is on the shelf: this close is not waiting for one
             if svc.settling.cleared(self.name, member):

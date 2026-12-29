@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING, Any
 from relay import Envelope
 
 from .db import iso, now
-from .triggers import RuleTrigger, lookup
 
 if TYPE_CHECKING:
     from .service import DispatchService
@@ -62,14 +61,6 @@ class Settling:
         return bool(
             self.db.execute("DELETE FROM dispatch_settling WHERE source = ? AND member = ? AND giving = 0", (source, member))
         )
-
-    def on(self, alarms: list[str], site: str) -> list[tuple[str, str]]:
-        """Those of some alarms that are on at a site while they wait, each with what it is."""
-        records = {t.name: t.cfg.record for t in self.svc.triggers if isinstance(t, RuleTrigger)}
-        rows = self.db.query("SELECT source, message FROM dispatch_settling")
-        envs = [(r["source"], Envelope.model_validate_json(r["message"])) for r in rows]
-        found = [(lookup(env, records.get(source, "data.record")), env) for source, env in envs if env.source.site == site]
-        return [(a, str(lookup(env, "data.summary") or lookup(env, "data.title") or a)) for a, env in found if a in alarms]
 
     async def give_back(self, at: datetime | None = None) -> int:
         """Handle every alert whose wait is over, or whose root has a case again; how many. One that fails is tried again with

@@ -89,13 +89,15 @@ make an option unsafe, by the names of their records, and why:
 ```
 
 While such an alarm is on at the case's site, the open task has `unsafe`: the option, the alarm and why. Seer then leaves the option out of the
-comparison, with those that fall back on it, and Conn shows the reason where the price was. Dispatch takes the option only from a person who says why. A
+comparison, with those that fall back on it, and Conn shows the reason where the price was. Dispatch takes the option only from a person who says why, and keeps the alarm with the decision. A
 command still goes through Helm.
 
-An alarm counts wherever it is: on this case or another, on one that was closed while the alarm was on, shelved, or waiting to settle. The one that a
-person declined doesn't. It counts for the whole site, because Dispatch doesn't know how far gas or lightning reaches. It has to be an alarm that opens
-cases: one whose trigger is off, or that only sends a quiet page, isn't known here. Dispatch can't tell a wrong name from an alarm that is quiet, so try
-each one.
+An alarm counts from when its trigger hears it until that hears it close, whatever became of its case: also when the case was closed, when
+the alarm is shelved or waits to settle, when it only sends a quiet page, and when a person turned its trigger off. One that a person declined doesn't, until
+it goes off again. With no `close` on the trigger, an alarm counts until its case ends. It counts for the whole site it is about, because Dispatch doesn't know
+how far gas or lightning reaches. When one goes on between a decision and the end of the step, the step isn't done before somebody decides again.
+
+Dispatch can't tell a wrong name from an alarm that is quiet, so try each one.
 
 ## Asking Helm for a command
 
