@@ -187,6 +187,12 @@ def build_server(svc: DispatchService) -> Any:
             "deferrals": [d.model_dump(mode="json") for d in svc.shelf.deferrals()],
         }
 
+    @mcp.tool(annotations={"readOnlyHint": True})
+    def list_notes(person: str | None = None) -> list[dict[str, Any]]:
+        """What people noted on a case or on the shift and isn't done, newest first, with when each is to be reminded. All, or
+        what one person has. Writing notes is for people."""
+        return [n.model_dump(mode="json") for n in svc.notes.find(person)]
+
     @mcp.tool
     def triage_queue() -> list[dict[str, Any]]:
         """Open cases waiting in triage (accept, decline or merge), oldest first."""

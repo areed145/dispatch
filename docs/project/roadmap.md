@@ -13,6 +13,7 @@ Dispatch's work is tracked in Relay's milestones for [phase 3](https://github.co
 | Processes changed on a screen, and steps of their own for an alarm | Built, tested |
 | An alarm still on after its case was closed is heard again | Built, tested; not installed at the lake |
 | A case waits until what it took down is back | Built, tested; off unless a trigger asks |
+| Notes and reminders on a case or the shift | Built, tested; not installed at the lake |
 | Decisions kept on a case | Built, tested; not installed at the lake |
 | Retrospectives on big cases | Built, tested; not installed at the lake |
 | `steps` process type, `task` and `queue_item` built in | Built, tested |

@@ -46,6 +46,7 @@ from .helm import Helm
 from .lattice import Lattice, Reach
 from .measures import MOST_DAYS, Measures, measure
 from .models import MOST_LOST, ActorKind, Aside, Case, CaseState, Loss, Priority, Step, StepDecision, Task, TaskState, Triage
+from .notes import Notes
 from .oncall import OnCall, Override, Shift, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging, site_of
 from .processes import NextSteps, Process, Processes, StepsProcess
@@ -342,6 +343,7 @@ class DispatchService:
         self.commands = Commands(self)
         self.handovers = Handovers(self, cfg.handover)
         self.shelf = Shelf(self)
+        self.notes = Notes(self)
         self.settling = Settling(self)
         self.still_on = StillOnAlarms(self)
         self.recovery = Recoveries(self)
@@ -1532,6 +1534,7 @@ class DispatchService:
             # how far what it took down is back, for a case that waits for that, and why a person didn't wait
             "recovery": back.model_dump(mode="json") if (back := self.recovery.of(c)) else None,
             "close_anyway": c.data.get(ANYWAY),
+            "notes": [n.model_dump(mode="json") for n in self.notes.of(c)],
             "again_of": c.data.get(AGAIN_OF),
             "again_as": self._again_as(c),
             "pages": self.paging.of(c) if self.paging else [],
@@ -3288,6 +3291,7 @@ class DispatchService:
                 (target.id, case.id, target.id),
             )
             self.shelf.merged(case, target, by, roles)
+            self.notes.merged(case, target)
             case.data[MERGED_INTO] = target.id
             case.data.pop(ALERTS, None)
             self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(case.data), case.id))
@@ -3358,6 +3362,6 @@ class DispatchService:
                     self.paging.overdue(late, case)
                 done.append(task.id)
         late_offers = self.handovers.sweep(at)
-        if done or late_offers:
+        if self.notes.sweep(at) or done or late_offers:
             self.page(at)
         return done

@@ -254,6 +254,8 @@ class Recoveries:
             row = self._begin(case.id)
             if trouble:
                 self.db.execute("UPDATE dispatch_recovery SET trouble = ?, steady = NULL WHERE case_id = ?", (trouble, case.id))
+                if trouble != row["trouble"]:
+                    self.svc.touch(case.id)
                 return False
             things = self._now(row["things"], seen, at)
             steady = None if any(not x["back"] for x in things.values()) else row["steady"] or iso(at)
@@ -263,6 +265,8 @@ class Recoveries:
                 "UPDATE dispatch_recovery SET things = ?, others = ?, checked = ?, steady = ?, trouble = NULL WHERE case_id = ?",
                 (dumps(things), others, iso(at), steady, case.id),
             )
+            if (things, steady, None) != (row["things"], row["steady"], row["trouble"]):
+                self.svc.touch(case.id)  # a hub has a copy of the case, and hears of this
             row |= {"things": things, "steady": steady}
             if not row["waits"] or not self._may_close(case, row):
                 return False

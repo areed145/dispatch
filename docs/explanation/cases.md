@@ -64,6 +64,21 @@ Not waited for: what was down before the trouble, what no limit in Sigint watche
 alarms are about, the case closes when they clear, as without the setting. While Sigint can't answer, the case waits, and says so.
 [Why it works this way](decisions/0007-a-case-waits-until-things-are-back.md).
 
+## Notes and reminders
+
+A person writes down what they noticed: on a case ("Unit B sounds rough, look again at 3") or on the shift ("the water is off until the
+plumber leaves"). It isn't a task: nobody is late with it, and it holds up nothing.
+
+- A note belongs to its `holder`, first whoever wrote it. It is there until somebody says it is done. One on a case shows there, and is over
+  with the case.
+- With `remind`, its holder is paged then, once: after a while (`20m`), at a time on the site's clock (`15:00`), or at a date and time. It
+  reminds also when the case is over or set aside, and can be asked for again.
+- A shift's [handover](handover.md) lists its person's notes. Once it is accepted they are the next person's, and so are their reminders.
+- Writing them is for people. An agent can read them.
+
+At a hub, a note on another site's case is kept at that site, which does the reminding too. It stays with its holder when the hub's shift changes.
+Without [paging](paging.md) nobody's phone rings, and `work.note.reminded` still goes out on Relay.
+
 ## Triage
 
 A case a trigger opens with `triage: true` starts in **triage** (the way incident.io treats what an alert opens):

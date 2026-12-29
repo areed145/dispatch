@@ -63,7 +63,7 @@ kinds:
   - kind: work.page.requested
     description: Someone has to be told; to is already resolved to people, and the title and message are written
     versions:
-      1: &page {type: object, required: [page_id, tag, to, title, message, reason, about, at, quiet, withdraw, final], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, page_id: {type: string}, tag: {type: string, description: "The same tag replaces the page already on the phone"}, to: {type: array, minItems: 1, items: {type: string}}, title: {type: string}, message: {type: string}, reason: {enum: [new, unanswered, overdue, cleared, event]}, about: {enum: [case, command, triage, handover], description: "What a tap on it opens"}, at: {type: string, description: "When Dispatch decided it"}, quiet: {type: boolean}, withdraw: {type: boolean, description: "Take the page away instead of replacing it"}, final: {type: boolean, description: "The page is over: an earlier one not delivered yet needn't be"}, exercise: {type: boolean, description: "It is about a project that isn't real: never send it to anyone it doesn't name"}, role: {type: string}, level: {type: integer}, count: {type: integer}, priority: {enum: [low, normal, high, urgent]}, case_id: {type: string}, task_id: {type: string}, command_id: {type: string}, handover_id: {type: string}, cases: {type: array, items: {type: string}}}}
+      1: &page {type: object, required: [page_id, tag, to, title, message, reason, about, at, quiet, withdraw, final], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, page_id: {type: string}, tag: {type: string, description: "The same tag replaces the page already on the phone"}, to: {type: array, minItems: 1, items: {type: string}}, title: {type: string}, message: {type: string}, reason: {enum: [new, unanswered, overdue, cleared, event]}, about: {enum: [case, command, triage, handover, note], description: "What a tap on it opens"}, at: {type: string, description: "When Dispatch decided it"}, quiet: {type: boolean}, withdraw: {type: boolean, description: "Take the page away instead of replacing it"}, final: {type: boolean, description: "The page is over: an earlier one not delivered yet needn't be"}, exercise: {type: boolean, description: "It is about a project that isn't real: never send it to anyone it doesn't name"}, role: {type: string}, level: {type: integer}, count: {type: integer}, priority: {enum: [low, normal, high, urgent]}, case_id: {type: string}, task_id: {type: string}, command_id: {type: string}, handover_id: {type: string}, note_id: {type: string}, cases: {type: array, items: {type: string}}}}
   - kind: work.page.updated
     description: An unanswered page says something new, such as more knock-ons; it replaces the first without a sound
     versions: {1: *page}
@@ -84,7 +84,7 @@ kinds:
   - kind: work.handover.offered
     description: Someone offered their open work to the next person; it is still theirs until it is accepted
     versions:
-      1: &handover {type: object, required: [handover_id, by, note, cases, tasks, commands, summary], properties: {handover_id: {type: string}, by: {type: string, description: "Who offered it"}, person: {type: string, description: "Who it is for"}, role: {type: string, description: "The role whose holder it is for"}, accepted_by: {type: string}, note: {type: object, required: [summary], properties: {summary: {type: string}, watch: {type: string}, unusual: {type: string}}}, cases: {type: array, items: {type: string}}, tasks: {type: array, items: {type: string}}, commands: {type: array, items: {type: string}}, summary: {type: string}, reason: {type: string}}}
+      1: &handover {type: object, required: [handover_id, by, note, cases, tasks, commands, summary], properties: {handover_id: {type: string}, by: {type: string, description: "Who offered it"}, person: {type: string, description: "Who it is for"}, role: {type: string, description: "The role whose holder it is for"}, accepted_by: {type: string}, note: {type: object, required: [summary], properties: {summary: {type: string}, watch: {type: string}, unusual: {type: string}}}, cases: {type: array, items: {type: string}}, tasks: {type: array, items: {type: string}}, commands: {type: array, items: {type: string}}, notes: {type: array, items: {type: string}}, summary: {type: string}, reason: {type: string}}}
   - kind: work.handover.accepted
     description: The next person took it; its cases and steps are theirs, and Helm is asked to move its commands
     versions: {1: *handover}
@@ -170,3 +170,13 @@ kinds:
     description: A request, never stored. A hub passes what someone asked for on a site's case to that site's Dispatch
     versions:
       1: {type: object, required: [method, path, body, who, at], properties: {method: {enum: [POST, PATCH]}, path: {type: string}, body: {type: string}, who: {type: object}, at: {type: string}}}
+  - kind: work.note.written
+    description: Somebody noted something on a case or on the shift, or changed when they are to be reminded of it
+    versions:
+      1: &note {type: object, required: [note_id, text, by, at, holder], properties: {site: {type: string, description: "The site the case is at, which isn't always the one whose Dispatch says so"}, note_id: {type: string}, text: {type: string}, by: {type: string, description: "Who wrote it"}, at: {type: string}, holder: {type: string, description: "Whose it is now, and who is reminded"}, case_id: {type: string}, remind: {type: string, description: "When its holder is reminded"}, reminded: {type: string}, done: {type: string}, done_by: {type: string}}}
+  - kind: work.note.reminded
+    description: Its holder was reminded of a note
+    versions: {1: *note}
+  - kind: work.note.done
+    description: Somebody said that a note is done
+    versions: {1: *note}

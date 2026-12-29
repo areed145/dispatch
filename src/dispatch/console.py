@@ -331,6 +331,8 @@ def case_view(c: Row) -> RenderableType:
                 said.append(f"  {compact(t['result'])}", style=DIM)
             steps.append((str(t.get("state")), said))
         out.append(grid(*steps))
+    if c.get("notes"):
+        out += [Text(""), heading("Notes"), *noted(c["notes"])]
     if c.get("decisions") or c.get("decision_owed_by"):
         out += [Text(""), heading("Decided"), *decided(c)]
     if c.get("retrospective") or c.get("retrospective_owed_by"):
@@ -402,6 +404,19 @@ def closed_too_soon(c: Row) -> list[str]:
         names = [str(m.get("name") or m["id"]) for m in anyway["missing"]]
         were = "was" if len(names) == 1 else "were"
         out.append(f"{anyway['by']} closed it before {_some(names)} {were} back: {anyway['reason']}")
+    return out
+
+
+def noted(notes: list[Row]) -> list[RenderableType]:
+    """What people wrote down, by whom and when, and when somebody is reminded of it."""
+    out: list[RenderableType] = []
+    for n in notes:
+        said = f"  {n['by']}, {clock(n['at'])}"
+        if n.get("done"):
+            said += f", done {clock(n['done'])}"
+        elif n.get("remind") and not n.get("reminded"):
+            said += f", reminds {n.get('holder') or 'whoever takes it'} at {clock(n['remind'])}"
+        out.append(Text.assemble((str(n["text"]), DIM if n.get("done") else INK), (said, DIM)))
     return out
 
 
@@ -484,6 +499,8 @@ def handover_view(h: Row) -> RenderableType:
             out += [Text(""), heading(f"{title} ({len(rows)})")]
             out += [Text.assemble(("• ", DIM), (str(r.get("title") or f"{r.get('action')} on {r.get('target')}"), INK),
                                   (f"  {r.get('case_title') or r.get('state') or ''}", DIM)) for r in rows]  # fmt: skip
+    if h.get("notes"):
+        out += [Text(""), heading(f"Notes ({len(h['notes'])})"), *noted(h["notes"])]
     for name in ("problems", "skipped"):
         out += [Text(f"{name}: {x}", style=WARN) for x in h.get(name) or []]
     return Group(*out)

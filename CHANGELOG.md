@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Notes and reminders (areed145/relay#580). A person keeps a note on a case or on the shift, and can say when to be reminded: `20m`, `15:00`, or a date. A page
+  reminds them, or whoever took their shift over: a handover lists the notes, and accepting it takes them. `.` in the console, `/notes` and
+  `/cases/{id}/notes` in the API, `list_notes` in MCP. A page about a note on the shift has `about: note`. Load Dispatch's kinds at the hub first.
 - A case can stay open until what it took down is back (areed145/relay#578). A power dip's alarm cleared in seconds, its case closed, and the wells it
   shut were nobody's case. With `back_for: 15m` on a trigger and `sigint.url`, Dispatch asks Sigint how things are, says on the case how many are back and
   names the rest (`recovery`), closes it once all have been back that long, and puts an alarm of one of them on the same case. A person can close it

@@ -184,6 +184,8 @@ TASK = (
     Action("l", "release", "release", "Put this task back in its queue?", "/tasks/{id}/release", "person"),
     HANDOFF,
 )
+NOTE = Action(".", "note", "note", "Write a note?", "/notes", "by",
+              (Field("text", "what you noticed", True), Field("remind", "when to remind you, such as 20m or 15:00")))  # fmt: skip
 HANDOVER = (
     Action("a", "take", "accept", "Accept this handover: its work becomes yours?", "/handovers/{id}/accept", "person"),
     Action("x", "refuse", "decline", "Decline this handover?", "/handovers/{id}/decline", "by", (Field("reason", "why"),)),
@@ -347,6 +349,8 @@ HELP = f"""[b {ACCENT}]Keys[/]
          and all again
 [b]esc[/]    clear the filter
 [b]r[/]      refresh now
+[b].[/]      a note, on the highlighted case or
+         on the shift, with a reminder
 [b]N[/]      another project, or all of them,
          when there are several
 [b]0[/]      go to another piece, when it is set up
@@ -534,6 +538,7 @@ class DispatchConsole(Picking[None]):
         Binding("left_square_bracket", "step(-1)", "tab before", show=False),
         Binding("right_square_bracket", "step(1)", "tab after", show=False),
         Binding("r", "refresh", "refresh"),
+        Binding("full_stop", "note", "note"),
     ]
 
     def __init__(
@@ -789,6 +794,24 @@ class DispatchConsole(Picking[None]):
         if action == "act":
             return self._act_on(str(parameters[0])) is not None
         return super().check_action(action, parameters)
+
+    def action_note(self) -> None:
+        """Keep what a person noticed: on the highlighted case, or on the shift."""
+        if self.read_only:
+            return
+        if not self.person:
+            return self.notify("say who you are first: dispatch --person NAME", severity="warning")
+        tid = self.tab
+        row = (self._visible(tid).get(self._table(tid).key or "") if tid in ("cases", "work") else None) or {}
+        case = row.get("id") if tid == "cases" else row.get("case_id")
+        path = f"/cases/{case}/notes" if case else NOTE.path
+        about = f"On the case: {row.get('title') if tid == 'cases' else row.get('case')}" if case else "On the shift."
+
+        def answered(got: dict[str, str] | None) -> None:
+            if got is not None:
+                self._send(NOTE, path, dict(got))
+
+        self.push_screen(Ask(NOTE.question, about, "keep it", list(NOTE.fields)), answered)
 
     def action_act(self, name: str) -> None:
         """Ask before sending: which row, and what Dispatch needs to know."""
