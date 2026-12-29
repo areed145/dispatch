@@ -23,6 +23,8 @@ curl -H "Authorization: Bearer $SEER_DISPATCH_TOKEN" http://localhost:8100/api/m
 ```
 
 A caller with `may: []` can only read, which suits a service that shows work and does none.
+Add `cases_of: home` for one that needs only the cases of one project, such as a Seer that looks into them: it reads those and
+what was decided on them, and every other route refuses it.
 
 ## Let people sign in
 

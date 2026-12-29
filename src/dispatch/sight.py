@@ -1,7 +1,8 @@
-"""What a caller for exercises sees and may do: its own sites' cases, steps, handovers and visits, and nothing that is real.
+"""What a caller with a limit sees and may do. One for exercises has its own sites' cases, steps, handovers and visits, and
+nothing that is real. One with ``cases_of`` reads one project's cases and what was decided on them.
 
-Such a caller gets the routes in ``ROUTES`` and no other, so a new route is closed to it until somebody has thought of what it
-would show. Everybody else sees everything, as before.
+The first gets the routes in ``ROUTES`` and the second those in ``CASE_ROUTES``, and no other, so a new route is closed to
+them until somebody has thought of what it would show. Everybody else sees everything, as before.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from .by_project import ByProject
 from .models import Case
 from .paging import site_of
 
@@ -34,27 +36,54 @@ ROUTES = {
         "/visits", *(f"/visits/{{visit_id}}/{does}" for does in ("check-in", "end")),
     },
 }  # fmt: skip
+CASE_ROUTES = {"/api/projects", "/cases", "/cases/{case_id}", "/decisions", "/work"}  # to read
+ONLY_CASES = "{} may only read the cases of {}"
 AT_ONCE = 500  # cases read at a time while looking for enough of theirs
 
 
 class Sight:
-    """What one caller may see. ``only`` has the sites of the exercises it is for, None for anybody else."""
+    """What one caller may see. ``only`` has the sites of the exercises it is for, None for anybody else. ``project`` is the one
+    whose cases it reads, for a caller that reads nothing else."""
 
-    def __init__(self, svc: DispatchService, only: Iterable[str] | None) -> None:
-        self.svc = svc
+    def __init__(self, svc: DispatchService, only: Iterable[str] | None, project: str | None = None) -> None:
+        self.svc, self.project = svc, project
+        self._processes: dict[str, bool] = {}  # whether each is the project's
         self.sites = None if only is None else {s for s in only if svc.exercise(s) is not None}
 
     def of(self, site: str | None) -> bool:
+        if self.project is not None:
+            return self.svc.project(site) == self.project
         return self.sites is None or site in self.sites
 
     def site(self, case_id: str) -> str | None:
         """The site a case is about, also one that the Dispatch there works."""
         return self.svc.sites.owner("cases", case_id) or site_of(self.svc.case(case_id))
 
+    def shows(self, c: Case) -> bool:
+        """Whether a case is theirs, by the site it is about. For a project so must its process be, since a case that somebody
+        starts by hand may name no site."""
+        if self.project is None:
+            return self.of(site_of(c))
+        if c.process not in self._processes:
+            known = c.process in self.svc.file.processes or ByProject(self.svc).has_process(self.project, c.process)
+            self._processes[c.process] = known
+        return self._processes[c.process] and self.of(site_of(c))
+
     def case(self, case_id: str) -> None:
         """Nothing, or ``LookupError`` as for one that isn't there. So do the others here."""
-        if self.sites is not None and not self.of(self.site(case_id)):
+        if self.project is not None:  # what a case is about counts here, not the site that works it
+            copy = self.svc.sites.detail(case_id)
+            if not self.shows(Case.model_validate(copy) if copy else self.svc.case(case_id)):
+                raise LookupError(f"no case {case_id!r}")
+        elif self.sites is not None and not self.of(self.site(case_id)):
             raise LookupError(f"no case {case_id!r}")
+
+    def has(self, case_id: str) -> bool:
+        try:
+            self.case(case_id)
+        except LookupError:
+            return False
+        return True
 
     def task(self, task_id: str) -> None:
         site = self.svc.sites.owner("tasks", task_id) or self.site(self.svc.task(task_id).case_id)
@@ -87,7 +116,7 @@ class Sight:
         read = max(limit, AT_ONCE)
         while True:
             rows = self.svc.cases(limit=read, **which)
-            found = [c for c in rows if self.of(site_of(c))]
+            found = [c for c in rows if self.shows(c)]
             if len(found) >= limit or len(rows) < read:
                 return found[:limit]
             read *= 4
@@ -120,6 +149,14 @@ def fence(request: Request, name: str | None, sight: Sight) -> None:
     if request.method == "GET" and "site" in ids and not sight.of(ids["site"]):
         raise HTTPException(404, f"no setup for site {ids['site']!r}")
     request.state.kept_apart = name
+
+
+def reads_cases(request: Request, name: str | None, sight: Sight) -> None:
+    """Refuse a caller that reads one project's cases everything else. Another project's case isn't there for it."""
+    if request.method != "GET" or getattr(request.scope.get("route"), "path", None) not in CASE_ROUTES:
+        raise HTTPException(403, ONLY_CASES.format(name, sight.project))
+    if (case_id := request.path_params.get("case_id")) is not None and not sight.has(case_id):
+        raise HTTPException(404, f"no case {case_id!r}")
 
 
 def quietly(name: str, e: HTTPException) -> JSONResponse:
