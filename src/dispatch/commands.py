@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from .db import dumps, iso, now
 from .helm import HelmDown, HelmRefused, HelmSilent
 from .models import Case, CaseState, Step, Task, TaskCommand, TaskState
+from .paging import site_of
 
 if TYPE_CHECKING:
     from .service import DispatchService
@@ -179,6 +180,7 @@ class Commands:
         return await self.svc.helm.request(
             target=c.target, action=c.action, params=c.params, reason=c.why, case_id=case.id,
             correlation=case.correlation, causation=c.cause, key=task.id,
+            **({"exercise": True} if self.svc.exercise(site_of(case)) is not None else {}),
         )  # fmt: skip
 
     def _heard(self, task_id: str, got: dict[str, Any]) -> None:

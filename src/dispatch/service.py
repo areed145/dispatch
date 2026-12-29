@@ -66,7 +66,7 @@ from .retrospectives import (
 from .rules import WORDS, KeptChange, RuleChange, RuleChanges, RulePlan, StandingRule, rule_id
 from .settings import TOKEN, parse_duration
 from .settling import Settling
-from .setups import Plan, Running, Setup, SetupStore, Stored, check, merge, warnings
+from .setups import NotTheirs, Plan, Running, Setup, SetupStore, Stored, check, merge, warnings, words
 from .shelf import Shelf
 from .sites import ADDED_COLUMNS as COPY_COLUMNS
 from .sites import Hub, Sites
@@ -574,14 +574,55 @@ class DispatchService:
 
     def exercise_of(self, person: str) -> str | None:
         """A site of an exercise that someone is made up for. None for whoever the file or a real site names too."""
+        if (only := self._only_at(person)) is not None:
+            return next((s for s in only if self.exercise(s) is not None), only[0])
         if not self._exercises or person in _everyone(self.file.roles, self.file.on_call.rotas):
             return None
         sites = [r["site"] for r in self.setups.rows() if person in _everyone(*_people(r["body"]))]
         return sites[0] if sites and all(self.exercise(s) is not None for s in sites) else None
 
+    def _only_at(self, name: str) -> list[str] | None:
+        """The only sites a caller with its own token may do anything at, when it is for exercises."""
+        return next((c.exercises for c in self.file.http.callers if c.name == name), None)
+
+    def real_names(self) -> set[str]:
+        """Every role and person that the file, a sign-in or a real site's setup names."""
+        out = {*self.file_roles(), *_everyone(self.file.roles, self.file.on_call.rotas)}
+        out |= {r for held in (self.file.sign_in.roles.values() if self.file.sign_in else ()) for r in held}
+        out |= {c.name for c in self.file.http.callers if c.exercises is None}
+        for r in self.setups.rows():
+            if not r["body"].get("exercise"):
+                roles, rotas = _people(r["body"])
+                out |= {*rotas, *(x for held in roles.values() for x in held), *_everyone(roles, rotas)}
+        return out
+
+    def _for_exercise(self, site: str, only: list[str] | None, wanted: Setup | None = None) -> None:
+        """Refuse whoever is for exercises, ``only`` at some sites, anything but the setup of an exercise at one of those. It
+        names nobody real, and no role that anybody real has."""
+        if only is None:
+            return
+        if site not in only:
+            raise NotTheirs(f"this token is for the exercises at {', '.join(only)}, not for {site}")
+        is_now = next((r["body"] for r in self.setups.rows() if r["site"] == site), {"exercise": True})
+        if not is_now.get("exercise") or not (wanted is None or wanted.exercise):
+            raise NotTheirs(f"this token is for exercises, and this setup of {site} isn't one's")
+        if wanted is None:
+            return
+        body = wanted.model_dump(mode="json")
+        people = _everyone(*_people(body)) | set(wanted.taking_part)
+        if strangers := sorted(p for p in people if site not in (self._only_at(p) or ())):
+            raise NotTheirs(f"this token is for exercises, and {', '.join(strangers)} can be real: a caller made up for {site} "
+                            "says exercises in http.callers")
+        if real := sorted(words(body) & self.real_names()):
+            raise NotTheirs(f"this token is for exercises, and {', '.join(real)} is somebody's who is real")
+
     def keep_apart(self, by: str, site: str | None, what: str) -> None:
         """Refuse somebody who is made up for an exercise anything about a site that is real (areed145/relay#493). Whoever
         nothing here names is real, as when their roles come from their sign-in."""
+        if (only := self._only_at(by)) is not None:  # whatever it is: a person, an agent or a service
+            if site not in only or self.exercise(site) is None:
+                raise WorkError(f"{by} is made up for the exercise at {' and '.join(only)}, and {what} isn't part of it")
+            return
         if self.exercise(site) is not None or ActorKind.of(by) is not ActorKind.PERSON:
             return
         if (made_up := self.exercise_of(by)) is not None:
@@ -617,6 +658,10 @@ class DispatchService:
             site = site_of(case)
         return site or env.source.site
 
+    def astray(self, env: Envelope) -> bool:
+        """Whether a site of an exercise speaks about something outside its project. Nothing is opened, cleared or paged by it."""
+        return self.exercise(env.source.site) is not None and self.project(env.source.site) != self.project_about(env)
+
     def hears(self, rule: str, env: Envelope) -> bool:
         """Whether an event is about the project that a trigger or page rule is for: one project's alarm opens no case and
         pages nobody in another (areed145/relay#451)."""
@@ -639,15 +684,16 @@ class DispatchService:
                 return s
         raise LookupError(f"no setup for site {site!r}")
 
-    async def set_up(self, site: str, setup: Setup, by: str, *, dry_run: bool = False) -> Plan:
+    async def set_up(self, site: str, setup: Setup, by: str, *, dry_run: bool = False, only: list[str] | None = None) -> Plan:
         """Put a site's setup to work, in place of the one it had. The same one again changes nothing. ``dry_run``
-        checks it against everything else here and says what it would do."""
+        checks it against everything else here and says what it would do. ``only`` has the sites of a caller for exercises."""
         self._not_an_agent(by)
-        if not setup.exercise:
+        if not setup.exercise and only is None:
             self.keep_apart(by, None, f"the setup of {site}")
         if not TOKEN.match(site):
             raise ValueError(f"site {site!r} must be lowercase letters, digits, '-' or '_'")
         async with self._setting_up:
+            self._for_exercise(site, only, setup)
             rows = self.setups.rows()
             sound, left = self._sound([r for r in rows if r["site"] != site])
             had: dict[str, Any] = next((r["body"] for r in rows if r["site"] == site), {})
@@ -692,11 +738,13 @@ class DispatchService:
                 plan.warnings.append("not connected to Relay yet: its triggers start listening when it is")
             return plan
 
-    async def take_down(self, site: str, by: str) -> Stored:
+    async def take_down(self, site: str, by: str, *, only: list[str] | None = None) -> Stored:
         """Take away everything a site added. Refused while open cases run its processes, or another site needs them."""
         self._not_an_agent(by)
-        self.keep_apart(by, site, f"the setup of {site}")
+        if only is None:
+            self.keep_apart(by, site, f"the setup of {site}")
         async with self._setting_up:
+            self._for_exercise(site, only)
             gone = self.setup(site)
             sound, left = self._sound([r for r in self.setups.rows() if r["site"] != site])
             run = self._running(sound)
@@ -1252,7 +1300,7 @@ class DispatchService:
     def _page_on(self, name: str, pattern: str) -> Any:
         async def on(env: Envelope) -> None:
             rules = self._page_rules(name)
-            if self.paging is None or not rules:
+            if self.paging is None or not rules or self.astray(env):
                 return
             alarm = lookup(env, "data.record")
             # Rules may share a name: each hears its own consumer, and its pages go by a name of their own.
@@ -1328,7 +1376,7 @@ class DispatchService:
     def _handler(self, name: str) -> Any:
         async def on(env: Envelope) -> None:
             trigger = next((t for t in self.triggers if t.name == name), None)  # as it is now: a setup may change it
-            if trigger is None:
+            if trigger is None or self.astray(env):
                 return
             if not isinstance(trigger, RuleTrigger) and (
                 self.sites.works(env.source.site) or not self.hears(rule_id("trigger", name), env)

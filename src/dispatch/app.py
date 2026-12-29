@@ -36,7 +36,8 @@ from .recipients import RecipientRule
 from .retrospectives import RetrospectiveRule, RetrospectiveWritten
 from .rules import RuleChange
 from .service import DispatchService
-from .setups import Setup
+from .setups import NotTheirs, Setup
+from .sight import Sight
 from .signin import Door, Installer, May, Reader, Worker, may_change, sent_by_hub, sent_on
 from .sites import PASSED
 
@@ -245,6 +246,8 @@ def _with_sites(app: FastAPI, svc: DispatchService) -> None:
             if May.WORK not in who.may:
                 raise HTTPException(403, f"{who.name or 'this token'} may only read")
             asked = {"method": request.method, "path": request.url.path, "body": (await request.body()).decode()}
+            if who.exercises is not None and not Sight(svc, who.exercises).of(site):
+                raise HTTPException(404, f"nothing of {who.name}'s is there")
             if name := who.name or _named_in(asked["body"]):  # only here is it known who is made up
                 svc.keep_apart(name, site, f"what {site} works")
             status, body = await svc.sites.pass_on(site, asked | {"who": sent_on(door, who, authorization)})
@@ -371,14 +374,24 @@ def create_app(
         The same setup again changes nothing; ``dry_run`` only checks it. ``warnings`` say what would reach nobody.
         409 when a name is already in the config file or another site's setup, or when open cases need what it drops."""
         try:
-            plan = await call(lambda: svc.set_up(site, body, who.named(by, "by", "api"), dry_run=dry_run))
+            plan = await call(lambda: svc.set_up(site, body, who.named(by, "by", "api"), dry_run=dry_run, only=who.exercises))
+        except NotTheirs as e:
+            raise HTTPException(403, str(e)) from e
+        except HTTPException as e:
+            if who.exercises is None:
+                raise
+            log.warning("%s's setup of %s was refused: %s", who.name, site, e.detail)  # why can name what is real
+            raise HTTPException(e.status_code, "this setup doesn't fit what is here already. Dispatch's log says why") from e
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
         return plan.model_dump(mode="json")
 
     @app.delete("/api/setups/{site}", summary="Take a site's setup away")
     async def take_down(who: Installer, site: str, by: str | None = None) -> dict[str, Any]:
-        gone = await call(lambda: svc.take_down(site, who.named(by, "by", "api")))
+        try:
+            gone = await call(lambda: svc.take_down(site, who.named(by, "by", "api"), only=who.exercises))
+        except NotTheirs as e:
+            raise HTTPException(403, str(e)) from e
         return gone.model_dump(mode="json", exclude_unset=True)
 
     @app.get("/api/triggers", summary="The triggers a recipient rule can name")
@@ -490,7 +503,10 @@ def create_app(
             "retrospective_owed_by": retrospective_owed_by,
             "site": site,
         }
-        rows = ByProject(svc).cases(project, limit, **which) if project else svc.cases(limit=limit, **which)
+        if who.exercises is not None:
+            rows = Sight(svc, who.exercises).cases(limit, **which)
+        else:
+            rows = ByProject(svc).cases(project, limit, **which) if project else svc.cases(limit=limit, **which)
         return [c.model_dump(mode="json") for c in rows]
 
     @app.get("/cases/{case_id}")
@@ -617,12 +633,14 @@ def create_app(
         """The one whose check-in is due first before the others; ``late`` when that has passed, with the ``case_id`` once one
         opened. ``ended`` adds past ones that are still kept. It holds what people said, so nobody listed
         doesn't mean nobody there."""
-        return [v.model_dump(mode="json") for v in svc.visits.find(project=project, site=site, ended=ended)]
+        sight, found = Sight(svc, who.exercises), svc.visits.find(project=project, site=site, ended=ended)
+        return [v.model_dump(mode="json") for v in found if sight.of(v.site)]
 
     @app.get("/visits/sites", summary="The sites that keep visits")
     async def visit_sites(who: Reader, project: Project = None) -> list[dict[str, Any]]:
         """Each with ``every``, the longest between two check-ins, and ``grace``, how long after one was due a case opens."""
-        return svc.visits.sites(project)
+        sight = Sight(svc, who.exercises)
+        return [s for s in svc.visits.sites(project) if sight.of(s["site"])]
 
     @app.get("/cases/{case_id}/visits", summary="Who has said that they are where a case is")
     async def case_visits(who: Reader, case_id: str) -> dict[str, Any]:
@@ -682,6 +700,8 @@ def create_app(
         """Who holds each role now (or ``at``), why (``override``, ``rota`` or ``role``), until when, and who is next."""
         if at is not None and at.tzinfo is None:
             raise HTTPException(400, "at needs its offset, such as 2026-12-24T18:00:00-06:00")
+        if not Sight(svc, who.exercises).role(role):
+            raise HTTPException(403, f"{who.name} is for exercises only: name a role of its own")
         rota = [svc.on_call(role, at)] if role else svc.rota(at)
         if project:
             rota = [o for o in rota if ByProject(svc).has_role(project, o.role)]
@@ -774,6 +794,8 @@ def create_app(
         person = for_ or who.name
         if not person:
             raise HTTPException(422, "for is needed: the request doesn't say who it is from")
+        if who.exercises is not None and svc.exercise_of(person) not in who.exercises:
+            raise HTTPException(403, f"{who.name} is for exercises only, and {person} isn't part of one")
         return await svc.handovers.draft(person)
 
     @app.get("/handovers/{handover_id}", summary="One handover")

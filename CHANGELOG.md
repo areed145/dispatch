@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A caller can be for exercises only (#174): `exercises: [site, ...]` on an entry of `http.callers`. It sees and works what is at those sites, and may
+  set up only those. A command that a case of an exercise asks for says `exercise: true`, which needs Helm's #103, so update Helm first.
+  What an exercise's site says on Relay about another project opens, clears and pages nothing.
 - Who is out at a place, and who is late to check in (areed145/relay#577). A person says where they are and until when, or somebody who hears them does.
   They are reminded when a check-in is due, and one that is missed opens a case that pages somebody else. `GET /cases/{id}/visits` lists who has said that they are
   where a case is. `GET /visits`, `/visits/sites`, `POST /visits`, `/visits/{id}/check-in` and `/end`, the MCP tools `list_visits` and `who_is_at_case`, and

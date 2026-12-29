@@ -1,0 +1,99 @@
+"""What a caller for exercises sees and may do: its own sites' cases, steps, handovers and visits, and nothing that is real.
+
+Such a caller gets the routes in ``ROUTES`` and no other, so a new route is closed to it until somebody has thought of what it
+would show. Everybody else sees everything, as before.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any
+
+from fastapi import HTTPException, Request
+
+from .models import Case
+from .paging import site_of
+
+if TYPE_CHECKING:
+    from .service import DispatchService
+
+log = logging.getLogger("dispatch.sight")
+
+ROUTES = {
+    "GET": {"/api/me", "/api/setups/{site}", "/api/on-call", "/cases", "/cases/{case_id}", "/cases/{case_id}/visits", "/visits",
+            "/visits/sites", "/handovers/draft", "/handovers/{handover_id}"},
+    "PUT": {"/api/setups/{site}"},
+    "DELETE": {"/api/setups/{site}"},
+    "POST": {
+        *(f"/cases/{{case_id}}/{does}" for does in ("accept", "decline", "merge", "decisions", "shelve", "defer", "resume",
+                                                   "retrospective", "retrospective/skip")),
+        *(f"/tasks/{{task_id}}/{does}" for does in ("claim", "release", "handoff", "complete")),
+        "/handovers", *(f"/handovers/{{handover_id}}/{does}" for does in ("accept", "decline", "withdraw")),
+        "/visits", *(f"/visits/{{visit_id}}/{does}" for does in ("check-in", "end")),
+    },
+}  # fmt: skip
+AT_ONCE = 500  # cases read at a time while looking for enough of theirs
+
+
+class Sight:
+    """What one caller may see. ``only`` has the sites of the exercises it is for, None for anybody else."""
+
+    def __init__(self, svc: DispatchService, only: Iterable[str] | None) -> None:
+        self.svc = svc
+        self.sites = None if only is None else {s for s in only if svc.exercise(s) is not None}
+
+    def of(self, site: str | None) -> bool:
+        return self.sites is None or site in self.sites
+
+    def case(self, case_id: str) -> None:
+        """Nothing, or ``LookupError`` as for one that isn't there. So do the others here."""
+        if not self.of(site_of(self.svc.case(case_id))):
+            raise LookupError(f"no case {case_id!r}")
+
+    def task(self, task_id: str) -> None:
+        t = self.svc.task(task_id)
+        if not self.of(t.copied.site if t.copied else site_of(self.svc.case(t.case_id))):
+            raise LookupError(f"no task {task_id!r}")
+
+    def handover(self, handover_id: str) -> None:
+        h = self.svc.handovers.get(handover_id)
+        sites: set[str | None] = {site_of(self.svc.case(i)) for i in (*(c.id for c in h.cases), *(t.case_id for t in h.tasks))}
+        if not all(map(self.of, sites or {self.svc.exercise_of(h.by)})):
+            raise LookupError(f"no handover {handover_id!r}")
+
+    def visit(self, visit_id: str) -> None:
+        if not any(v.id == visit_id and self.of(v.site) for v in self.svc.visits.find(ended=True)):
+            raise LookupError(f"no visit {visit_id!r}")
+
+    def cases(self, limit: int, **which: Any) -> list[Case]:
+        """The newest of their cases: however many newer ones there are elsewhere, they get ``limit`` of their own."""
+        read = max(limit, AT_ONCE)
+        while True:
+            rows = self.svc.cases(limit=read, **which)
+            found = [c for c in rows if self.of(site_of(c))]
+            if len(found) >= limit or len(rows) < read:
+                return found[:limit]
+            read *= 4
+
+    def role(self, role: str | None) -> bool:
+        """Whether a role is theirs: a setup of one of their sites' projects has it, and nothing real does."""
+        return self.sites is None or (
+            role is not None and role not in self.svc.real_names() and any(self.svc.has_role(s, role) for s in self.sites)
+        )
+
+
+def fence(request: Request, name: str | None, sight: Sight) -> None:
+    """Refuse a caller for exercises a route that isn't for it, and what isn't its own on one that is."""
+    if getattr(request.scope.get("route"), "path", None) not in ROUTES.get(request.method, ()):
+        raise HTTPException(403, f"{name} is for exercises only, and this isn't part of one")
+    ids = request.path_params
+    looks = {"case_id": sight.case, "task_id": sight.task, "handover_id": sight.handover, "visit_id": sight.visit}
+    try:
+        for what, look in looks.items():
+            if what in ids:
+                look(ids[what])
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+    if request.method == "GET" and "site" in ids and not sight.of(ids["site"]):
+        raise HTTPException(404, f"no setup for site {ids['site']!r}")

@@ -26,6 +26,7 @@ from pydantic import Field, field_validator, model_validator
 from .id_token import Provider, ProviderDown, SignInError, roles_in, same
 from .models import ActorKind
 from .settings import Model, env
+from .sight import Sight, fence
 
 log = logging.getLogger("dispatch.signin")
 
@@ -44,6 +45,8 @@ class Caller(Model):
     name: str
     token: str | None = Field(None, description="Its token, normally ${ENV_VAR}; a caller without one can't get in")
     may: list[May] | None = Field(None, description="Default: [work]. [] may only read; setup is only ever given by name")
+    exercises: list[str] | None = Field(None, min_length=1, description="The sites of exercises it is for, and the only ones "
+                                              "it may see or do anything at. Default: any site, real ones too")
 
     @field_validator("name")
     @classmethod
@@ -68,7 +71,7 @@ class Caller(Model):
         return ActorKind.of(self.name)
 
     def actor(self, roles: list[str]) -> Actor:
-        return Actor(self.name, self.kind, roles, frozenset([May.WORK] if self.may is None else self.may))
+        return Actor(self.name, self.kind, roles, frozenset([May.WORK] if self.may is None else self.may), self.exercises)
 
 
 class SignInConfig(Model):
@@ -93,6 +96,7 @@ class Actor:
     kind: ActorKind | None
     roles: list[str] | None
     may: frozenset[May]
+    exercises: list[str] | None = None  # the only sites it may see or do anything at
 
     def named(self, given: str | None, field: str, default: str = "") -> str:
         """The name to record. A verified caller is itself and can't act as anyone else."""
@@ -216,6 +220,8 @@ def _needs(may: May | None = None) -> Callable[[Request], Awaitable[Actor]]:
     async def actor(request: Request) -> Actor:
         door: Door = request.app.state.door
         who = await door.who(request.headers.get("authorization", ""))
+        if who.exercises is not None:
+            fence(request, who.name, Sight(request.app.state.service, who.exercises))
         if may is not None and may not in who.may:
             if who.name is None:
                 raise HTTPException(403, "the shared token may only read once sign-in is on: sign in, or use your own token")
