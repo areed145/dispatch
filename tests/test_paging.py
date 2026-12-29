@@ -211,7 +211,8 @@ async def test_an_answer_stops_it(how: str) -> None:
     else:
         await getattr(s, how)(case.id, "adam")
     s.page(after(hours=1))
-    assert len(pages(s)) == 1
+    assert [p["task_id"] for p in pages(s)].count(task) == 1
+    assert len(pages(s)) == (2 if how == "complete" else 1)  # nobody accepted the case, so its next step is anyone's (#189)
     assert s.case_detail(case.id)["pages"][0] | {"by": "adam", "state": "answered"} == s.case_detail(case.id)["pages"][0]
 
 
@@ -340,6 +341,44 @@ async def test_a_step_without_a_role_goes_back_to_whom_the_case_went_to_and_page
     assert pages(s)[-1]["to"] == ["sue"]  # and it climbs like any other
     [told] = s.db.query("SELECT data FROM dispatch_events WHERE kind IN ('work.task.released', 'work.task.handed_off')")
     assert json.loads(told["data"])["to_queue"] == "on-call"
+
+
+async def test_a_step_that_opens_with_nobody_to_do_it_goes_to_a_role_that_somebody_holds() -> None:
+    """dispatch#189: triage was finished and nobody accepted the case, or a person started one and named nobody."""
+    s = await _svc()
+    await deliver(s, alert("opened", "a-0", "ent_ROOT", priority="high"))
+    [case] = s.cases()
+    n = len(pages(s))
+    await s.complete(await step_of(s, case.id), "kate")
+    [step] = s.open_tasks(s.case(case.id))
+    assert (step.step, step.queue, step.assignee) == ("respond", "on-call", None)
+    s.page(after(seconds=31))
+    assert [p["to"] for p in pages(s)[n:]] == [["adam"]]
+
+    fix = {"name": "fix", "sla": "1h"}
+    s = await _svc({"escalation": {}}, **looks(fix, {"name": "check", "role": "owner"}))
+    case = await s.start_case("alarm", "Leaking tap", actor="kate")
+    s.page(after(seconds=31))
+    assert [p["to"] for p in pages(s)] == [["sue"]]  # though that role has no escalation
+    [step] = s.open_tasks(case)
+    await s.claim(step.id, "sue")
+    await s.release(step.id, "sue")
+    s.page(after(minutes=2))
+    assert [p["to"] for p in pages(s)] == [["sue"], ["sue"]]  # each time it is handed back
+
+    heat = {"name": "heat", "command": {"action": "climate.set_temperature"}}
+    s = await _svc({"escalation": {}}, helm={"url": "http://helm"}, **looks(heat, {"name": "check", "role": "owner"}))
+    await deliver(s, alert("opened", "a-0", "ent_ROOT", priority="high"))
+    assert [p["to"] for p in pages(s)] == [["sue"]]  # Helm isn't asked before a person accepts the case
+
+    s = await _svc({"escalation": {}}, **looks(fix, {"name": "check", "role": "owner"}))
+    given = await s.start_case("alarm", "Leaking tap", data={"assignee": "kate"}, actor="adam")
+    assert s.open_tasks(given)[0].assignee == "kate"  # somebody was named, so it is theirs
+
+    s = await _svc(**looks(fix))
+    case = await s.start_case("alarm", "Leaking tap", actor="kate")
+    s.page(after(seconds=31))
+    assert s.open_tasks(case)[0].queue == "default" and pages(s) == []  # its process names nobody to choose
 
 
 async def test_a_step_goes_back_to_a_role_that_somebody_holds() -> None:

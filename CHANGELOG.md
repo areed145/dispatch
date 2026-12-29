@@ -83,6 +83,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A step that opens while nobody has its case, and names no role, goes to a role that somebody holds and pages them (#189). It opened in the queue `default`, where
+  nobody was paged. So does a command's step that comes back to people.
 - A step that is handed back reaches somebody who can be paged (#188). One that names no role went to the queue `default`, and where nobody holds that nobody was paged. It now goes to a
   role that somebody holds, first one that the case's steps went to before, and pages them. So does a step that is put in `default` by name.
 - An alarm about something that came back less than `back_for` ago joins the case that waits for it, rather than opening its own, and that

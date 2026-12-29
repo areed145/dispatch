@@ -247,7 +247,7 @@ class Commands:
         if self.svc.paging:
             task, by = self.svc.task(task_id), self.svc.cfg.helm.name
             self.svc.paging.answer(task_id, by)
-            self.svc.paging.waiting(task, case)
+            self.svc.paging.waiting(task, case, ring=self.svc.chose(case, task))
             self.svc.paging.given(task, case, by)
 
     async def _withdraw(self, task: Task, c: TaskCommand) -> None:
