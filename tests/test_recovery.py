@@ -125,6 +125,25 @@ async def test_an_alarm_of_what_it_waits_for_joins_it(field: Field) -> None:
     assert len(svc.cases()) == 2
 
 
+async def test_an_alarm_of_what_came_back_only_a_moment_ago_joins_it_too(field: Field) -> None:
+    """An alarm with an on-delay is told minutes after the well stopped, when it may flow again already."""
+    svc = await node(field)
+    case = await dip(svc, field, *WELLS)
+    field.down = {"W-2": "down"}
+    await svc.recovery.look(now() - 14 * MIN)  # the others came back then
+    await deliver(svc, alarm("a-1", about="W-1"))
+    assert [c.id for c in svc.cases()] == [case]
+
+
+async def test_an_alarm_of_what_has_been_back_for_long_is_news(field: Field) -> None:
+    svc = await node(field)
+    await dip(svc, field, *WELLS)
+    field.down = {"W-2": "down"}
+    await svc.recovery.look(now() - 16 * MIN)
+    await deliver(svc, alarm("a-1", about="W-1"))
+    assert len(svc.cases()) == 2
+
+
 async def test_an_alarm_that_never_joins_another_case_doesnt(field: Field) -> None:
     svc = await node(field, {"apart": ["r-gas"]})
     await dip(svc, field, *WELLS)

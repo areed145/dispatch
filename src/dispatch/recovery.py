@@ -171,14 +171,17 @@ class Recoveries:
         return [f"can't tell whether things are back, so cases that wait for them stay open: {self._said}"]
 
     def waits_for(self, group: Group) -> Case | None:
-        """The open case of a trigger that waits for something an alert of it is about."""
+        """The open case of a trigger that waits for something an alert of it is about. A thing that has been back for less
+        than ``back_for`` still counts: its alarm can be told minutes after it began, and it can go down again."""
         for r in self.db.query("SELECT case_id, things FROM dispatch_recovery ORDER BY case_id DESC"):
-            things = loads(r["things"])
-            if any(e in things and not things[e]["back"] for e in group.about):
-                case = self.svc.case(r["case_id"])
-                mine = self._trigger(case)
-                if case.state is CaseState.OPEN and mine and mine.name == group.trigger:
-                    return case if self.svc.shelf.due_in(case.id) is None else None  # as for a knock-on
+            if not (its := [x for e, x in loads(r["things"]).items() if e in group.about]):
+                continue
+            case = self.svc.case(r["case_id"])
+            mine, back_for = self._trigger(case), self._back_for(case)
+            if case.state is not CaseState.OPEN or mine is None or back_for is None or mine.name != group.trigger:
+                continue
+            if any(not x["back"] or now() - datetime.fromisoformat(x["back"]) < back_for for x in its):
+                return case if self.svc.shelf.due_in(case.id) is None else None  # as for a knock-on
         return None
 
     # -- waiting instead of closing --------------------------------------------------------------------------------
