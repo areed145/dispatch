@@ -39,7 +39,7 @@ from .retrospectives import RetrospectiveRule, RetrospectiveWritten
 from .rules import RuleChange
 from .service import DispatchService
 from .setups import NotTheirs, Setup
-from .sight import Sight, open_to, quietly
+from .sight import ONLY_CASES, Sight, open_to, quietly
 from .signin import Door, Installer, May, Reader, Worker, may_change, sent_by_hub, sent_on
 from .sites import PASSED
 
@@ -285,6 +285,8 @@ def _with_sites(app: FastAPI, svc: DispatchService) -> None:
         try:
             who = await door.who(authorization)
             apart = who.name if who.exercises is not None else None
+            if who.cases_of is not None:
+                raise HTTPException(403, ONLY_CASES.format(who.name, who.cases_of))
             if May.WORK not in who.may:
                 raise HTTPException(403, f"{who.name or 'this token'} may only read")
             asked = {"method": request.method, "path": request.url.path, "body": (await request.body()).decode()}
@@ -381,7 +383,7 @@ def create_app(
     async def projects(who: Reader) -> list[dict[str, Any]]:
         """Each is a namespace in Lattice (``name``) and its ``sites``; ``own`` is this node's. ``open`` counts its open cases,
         but not those put off or shelved, and ``urgent`` those of the highest priority or still in triage."""
-        return ByProject(svc).listed()
+        return [p for p in ByProject(svc).listed() if who.cases_of in (None, p["name"])]
 
     @app.get("/api/processes")
     async def processes(who: Reader, project: Project = None) -> list[dict[str, Any]]:
@@ -563,6 +565,8 @@ def create_app(
         }
         if who.exercises is not None:
             rows = Sight(svc, who.exercises).cases(limit, **which)
+        elif who.cases_of is not None:
+            rows = Sight(svc, None, who.cases_of).cases(limit, **which) if project in (None, who.cases_of) else []
         else:
             rows = ByProject(svc).cases(project, limit, **which) if project else svc.cases(limit=limit, **which)
         return [c.model_dump(mode="json") for c in rows]
@@ -595,7 +599,11 @@ def create_app(
         limit: int = Query(100, ge=1, le=1000),
     ) -> list[dict[str, Any]]:
         """Newest first. ``entity`` keeps those on cases about it, or that hold an alert about it."""
-        rows = svc.find_decisions(entity=entity, case_id=case_id, process=process, limit=limit)
+        some = who.cases_of is not None
+        rows = svc.find_decisions(entity=entity, case_id=case_id, process=process, limit=MOST if some else limit)
+        if some:
+            sight = Sight(svc, None, who.cases_of)
+            rows = [d for d in rows if sight.has(d.case_id)][:limit]
         return [d.model_dump(mode="json") for d in rows]
 
     @app.post("/cases/{case_id}/retrospective", status_code=201, summary="Look back on a case that has ended")
@@ -828,11 +836,18 @@ def create_app(
         person = for_ or who.name
         if not person:
             raise HTTPException(422, "for is needed: the request doesn't say who it is from")
+        if who.cases_of is not None:
+            if person != who.name:
+                raise HTTPException(403, f"{who.name} may only read the cases of {who.cases_of}, and steps of its own there")
+            roles = ""
         if roles is not None:
             held = [r for r in roles.split(",") if r]
         else:
             held = svc.roles_of(person, who.roles if person == who.name else None)
         tasks = svc.work_for(person, held)
+        if who.cases_of is not None:
+            sight = Sight(svc, None, who.cases_of)
+            tasks = [t for t in tasks if sight.has(t.case_id)]
         return [t.model_dump(mode="json") for t in (ByProject(svc).work(project, tasks) if project else tasks)]
 
     @app.get("/api/me", summary="Who this request is from")

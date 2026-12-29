@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A caller can read one project's cases and nothing else (#173): `cases_of: home` on an entry of `http.callers`. It gets that project's cases, what was
+  decided on them, and steps given to it there. Any other route is refused, and another project's case isn't there for it.
+  A `cases_of` or `exercises` with nothing after it is refused when Dispatch starts, since it would be no limit at all.
 - A caller can be for exercises only (#174): `exercises: [site, ...]` on an entry of `http.callers`. It sees and works what is at those sites, and may
   set up only those. A command that a case of an exercise asks for says `exercise: true`, which needs Helm's #103, so update Helm first.
   An exercise isn't taken away while its cases are open. What an exercise's site says on Relay about another project opens, clears and pages nothing.
