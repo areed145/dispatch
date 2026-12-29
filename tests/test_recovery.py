@@ -152,6 +152,28 @@ async def test_a_case_whose_steps_are_done_doesnt_close_over_a_late_alarm(field:
     assert await svc.recovery.look(now() + 258 * MIN) == 1
 
 
+async def test_nor_over_one_of_its_own_that_goes_off_again(field: Field) -> None:
+    svc = await node(field)
+    case = await dip(svc, field, *WELLS)
+    await finish(svc, case)
+    field.down = {}
+    await svc.recovery.look()
+    await deliver(svc, alarm())
+    assert [c.id for c in svc.cases()] == [case]
+    assert await svc.recovery.look(now() + 16 * MIN) == 0 and is_open(svc, case)
+
+
+async def test_one_that_was_on_when_its_steps_were_done_holds_nothing_until_it_clears(field: Field) -> None:
+    svc = await node(field)
+    case = await dip(svc, field, *WELLS)
+    await deliver(svc, alarm("a-1", about="W-1"))
+    await finish(svc, case)
+    field.down = {}
+    await svc.recovery.look()
+    assert svc.case_detail(case)["recovery"]["closes"]
+    assert await svc.recovery.look(now() + 16 * MIN) == 1
+
+
 async def test_an_alarm_of_what_has_been_back_for_long_is_news(field: Field) -> None:
     svc = await node(field)
     await dip(svc, field, *WELLS)

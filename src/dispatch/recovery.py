@@ -189,6 +189,7 @@ class Recoveries:
     # -- waiting instead of closing --------------------------------------------------------------------------------
     def _wait(self, case: Case, how: dict[str, Any]) -> None:
         self._begin(case.id)
+        how = how | {"known": self._on(case)}  # alarms that go on, as whoever did the last step knew
         self.db.execute(
             "UPDATE dispatch_recovery SET waits = ?, since = ?, asked = NULL WHERE case_id = ?", (dumps(how), iso(now()), case.id)
         )
@@ -302,6 +303,9 @@ class Recoveries:
             if (things, steady, None) != (row["things"], row["steady"], row["trouble"]):
                 self.svc.touch(case.id)  # a hub has a copy of the case, and hears of this
             row |= {"things": things, "steady": steady}
+            if row["waits"] and (known := [m for m in row["waits"]["known"] if m in self._on(case)]) != row["waits"]["known"]:
+                row["waits"] |= {"known": known}  # one that cleared is news when it goes off again
+                self.db.execute("UPDATE dispatch_recovery SET waits = ? WHERE case_id = ?", (dumps(row["waits"]), case.id))
             if not row["waits"] or not self._may_close(case, row):
                 return False
             if steady is None or self._news(case, row):
@@ -340,11 +344,13 @@ class Recoveries:
         return "open" not in (case.data.get("_alerts") or {}).values() and not self.svc.kept_open(case)
 
     def _news(self, case: Case, row: dict[str, Any]) -> bool:
-        """Whether an alarm that joined the case while it waits is still on. The case doesn't close over it, though its steps are
+        """Whether an alarm that went off while the case waits is still on. The case doesn't close over it, though its steps are
         done: whoever did them hadn't heard of it."""
-        if not row["waits"]:
-            return False
-        return any(a["state"] == "open" and a["at"] and a["at"] >= row["since"] for a in self.svc.alerts_of(case))
+        return bool(row["waits"]) and any(m not in row["waits"]["known"] for m in self._on(case))
+
+    @staticmethod
+    def _on(case: Case) -> list[str]:
+        return [m for m, state in (case.data.get("_alerts") or {}).items() if state == "open"]
 
     def _ask_why(self, case: Case, row: dict[str, Any], at: datetime) -> None:
         """Open a step once a case has waited too long with nobody on it."""
