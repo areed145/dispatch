@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from .settings import parse_duration
 
@@ -63,12 +71,108 @@ class TaskState(StrEnum):
     CANCELLED = "cancelled"
 
 
+MOST_MONEY = 1e12
+LONGEST_TAKES = timedelta(days=366)
+
+
+class Estimate(BaseModel):
+    """What the site expects of one option: how long until nothing more is lost, what it costs, and how often it works. A person
+    wrote it down beforehand. Seer works out the comparison; Dispatch only keeps the numbers."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    takes: str = Field(description="How long it most likely takes until nothing more is lost, such as 45m")
+    at_least: str | None = Field(None, description="The shortest it takes; `takes` when left out")
+    at_most: str | None = Field(None, description="The longest it takes; `takes` when left out")
+    costs: float = Field(ge=0, le=MOST_MONEY, description="What doing it costs, beside what is lost meanwhile")
+    works: float = Field(gt=0, le=1, description="How often it works, from 0 to 1")
+    otherwise: str | None = Field(None, description="What follows when it doesn't work. Needed when `works` is below 1")
+    needs: list[str] = Field(default_factory=list, max_length=10, description="What has to be there first, in words")
+    risk: str = Field("", max_length=300, description="What could go wrong that the cost doesn't show")
+
+    @model_validator(mode="after")
+    def _makes_sense(self) -> Estimate:
+        low, likely, high = (parse_duration(x or self.takes) for x in (self.at_least, self.takes, self.at_most))
+        if not low <= likely <= high:
+            raise ValueError("at_least, takes and at_most go from the shortest to the longest")
+        if high > LONGEST_TAKES:
+            raise ValueError("an option takes a year at most")
+        if self.works < 1 and self.otherwise is None:
+            raise ValueError("an option that doesn't always work says what follows, under otherwise")
+        if self.works == 1 and self.otherwise is not None:
+            raise ValueError("an option that always works has nothing under otherwise")
+        return self
+
+
+class Worth(BaseModel):
+    """What losing one of the case's unit for some time is worth in money, such as 65 $ for one bbl/d every 1d."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    unit: str = Field(min_length=1, max_length=40, description="The unit of the case's loss, such as bbl/d")
+    value: float = Field(gt=0, le=MOST_MONEY, description="What one of it is worth, for as long as `every`")
+    money: str = Field(min_length=1, max_length=10, description="The currency, such as $ or EUR")
+    every: str = Field(description="How long losing one of it takes to cost `value`, such as 1d")
+
+    @field_validator("every")
+    @classmethod
+    def _every(cls, v: str) -> str:
+        if not parse_duration(v):
+            raise ValueError("every is a length of time above zero")
+        return v
+
+
+MOST_LOST = 1e15  # far more than any site has, and a sum of them is still a number
+
+
+class Loss(BaseModel):
+    """What is lost for as long as an alarm stands, in the unit its site chose."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    value: float = Field(ge=0, le=MOST_LOST)
+    unit: str = Field(min_length=1)
+
+
 class StepDecision(BaseModel):
     """A step that can't be done until a person says what they decided, and what they can choose from, if that was agreed."""
 
     model_config = ConfigDict(extra="forbid")
 
     options: list[str] = Field(default_factory=list, max_length=20)
+    estimates: dict[str, Estimate] | None = Field(None, description="What is expected of an option, by its words")
+    worth: Worth | None = Field(None, description="What the loss is worth in money, for comparing the options")
+    loses: Loss | None = Field(
+        None, description="What such a case usually loses, until it says as much itself, in the unit of worth"
+    )
+    opens: dict[str, str] | None = Field(
+        None,
+        description="The later step that an option opens, by its words, or by `*` for anything else; the next one when left out",
+    )
+
+    @model_validator(mode="after")
+    def _of_its_options(self) -> StepDecision:
+        for what, names in (("estimates", self.estimates or {}), ("opens", self.opens or {})):
+            if unknown := [n for n in names if n not in self.options and (what, n) != ("opens", "*")]:
+                raise ValueError(f"{what} names {unknown[0]!r}, which isn't one of the step's options")
+        for name in self.estimates or {}:
+            seen = [name]
+            while (then := (self.estimates or {})[seen[-1]].otherwise) is not None:
+                if then not in (self.estimates or {}):
+                    raise ValueError(f"{seen[-1]!r} is followed by {then!r}, which has no estimate")
+                if then in seen:
+                    raise ValueError(f"the options after {name!r} go round in a circle, so one of them has to always work")
+                seen.append(then)
+        if self.estimates and self.worth is None:
+            raise ValueError("estimates need worth: what the loss is worth in money")
+        if self.loses is not None and (self.worth is None or self.loses.unit != self.worth.unit):
+            raise ValueError("loses needs worth, in the same unit")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _only_what_is_said(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Without what isn't said, so that a step kept before there were estimates is still the same step."""
+        return {k: v for k, v in handler(self).items() if v is not None}
 
     @field_validator("options")
     @classmethod
@@ -216,18 +320,6 @@ class Task(BaseModel):
     @property
     def open(self) -> bool:
         return self.state in (TaskState.READY, TaskState.CLAIMED)
-
-
-MOST_LOST = 1e15  # far more than any site has, and a sum of them is still a number
-
-
-class Loss(BaseModel):
-    """What is lost for as long as an alarm stands, in the unit its site chose."""
-
-    model_config = ConfigDict(allow_inf_nan=False)
-
-    value: float = Field(ge=0, le=MOST_LOST)
-    unit: str = Field(min_length=1)
 
 
 class Case(BaseModel):
