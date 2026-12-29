@@ -532,7 +532,8 @@ class Paging:
     def remind(self, note: ShiftNote, case: Case | None) -> None:
         """What its holder wanted to be reminded of, or took over with a shift."""
         whose = "You" if note.by == note.holder else note.by
-        about = f"{case.title}. " if case else ""
+        what = case.title if case else note.entity_name
+        about = f"{what}. " if what else ""
         data = {"note_id": note.id, "site": self.svc.cfg.site}
         if case is None and (site := self.svc.exercise_of(note.holder)) is not None:
             data["exercise"] = site

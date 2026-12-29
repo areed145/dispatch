@@ -158,8 +158,15 @@ class NoteIn(BaseModel):
     by: str | None = Named
     text: str = Field(examples=["Unit B sounds rough, look again"])
     remind: str | None = Field(
-        None, description="When to be reminded: after a while (`20m`), at a time on the site's clock (`15:00`), or an ISO time"
+        None,
+        description="When to be reminded: after a while (`20m`), at a time on the site's clock (`15:00`), on a day (`tomorrow`, "
+        "`Friday 14:00`), or an ISO time",
     )
+
+
+class LooseNoteIn(NoteIn):
+    entity: str | None = Field(None, description="The Lattice id of the thing it is about; none for one about the shift")
+    entity_name: str | None = Field(None, max_length=200, description="What to call that thing in the reminder")
 
 
 class RemindIn(BaseModel):
@@ -636,17 +643,23 @@ def create_app(
 
     @app.get("/notes", summary="Notes")
     async def notes(
-        who: Reader, for_: str | None = Query(None, alias="for"), ended: bool = False, limit: int = Query(100, ge=1, le=1000)
+        who: Reader,
+        for_: str | None = Query(None, alias="for"),
+        entity: str | None = None,
+        ended: bool = False,
+        limit: int = Query(100, ge=1, le=1000),
     ) -> list[dict[str, Any]]:
-        """What people noted, newest first: all, or what the person ``for`` has. ``ended`` adds those that are done, and those on
+        """What people noted, newest first: all, what the person ``for`` has, or what is about the thing
+        ``entity``. ``ended`` adds those that are done, and those on
         a case that is over."""
-        return [n.model_dump(mode="json") for n in svc.notes.find(for_, ended=ended, limit=limit)]
+        return [n.model_dump(mode="json") for n in svc.notes.find(for_, entity=entity, ended=ended, limit=limit)]
 
-    @app.post("/notes", status_code=201, summary="Write a note on the shift")
-    async def note(who: Worker, body: NoteIn) -> dict[str, Any]:
+    @app.post("/notes", status_code=201, summary="Write a note on a thing or on the shift")
+    async def note(who: Worker, body: LooseNoteIn) -> dict[str, Any]:
         """It stays with its writer until it is done, or until someone takes their shift over."""
         by = who.named(body.by, "by")
-        return (await call(lambda: svc.notes.write(by, body.text, remind=body.remind))).model_dump(mode="json")
+        about = {"entity": body.entity, "entity_name": body.entity_name}
+        return (await call(lambda: svc.notes.write(by, body.text, remind=body.remind, **about))).model_dump(mode="json")
 
     @app.post("/cases/{case_id}/notes", status_code=201, summary="Write a note on a case")
     async def note_on_case(who: Worker, case_id: str, body: NoteIn) -> dict[str, Any]:

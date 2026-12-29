@@ -146,6 +146,8 @@ class HandedNote(BaseModel):
     remind: datetime | None = None
     case_id: str | None = None
     case_title: str | None = None
+    entity: str | None = None
+    entity_name: str | None = None
 
 
 class Handover(BaseModel):

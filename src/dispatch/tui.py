@@ -185,7 +185,7 @@ TASK = (
     HANDOFF,
 )
 NOTE = Action(".", "note", "note", "Write a note?", "/notes", "by",
-              (Field("text", "what you noticed", True), Field("remind", "when to remind you, such as 20m or 15:00")))  # fmt: skip
+              (Field("text", "what you noticed", True), Field("remind", "when to remind you: 20m, 15:00 or Friday")))  # fmt: skip
 HANDOVER = (
     Action("a", "take", "accept", "Accept this handover: its work becomes yours?", "/handovers/{id}/accept", "person"),
     Action("x", "refuse", "decline", "Decline this handover?", "/handovers/{id}/decline", "by", (Field("reason", "why"),)),

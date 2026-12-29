@@ -1,8 +1,9 @@
-"""Notes and reminders: what somebody noticed, on a case or on the shift (areed145/relay#580).
+"""Notes and reminders: what somebody noticed, on a case, a thing or the shift (areed145/relay#580).
 
 "Unit B sounds rough, look again at 3", or "the water is off until the plumber leaves": nothing to work through, and
 nothing to forget either. A note has whoever keeps it (its ``holder``), first the person who wrote it, and is there until
-someone says it is done. One about a case also shows on the case, and is over with it.
+someone says it is done. One about a case also shows on the case, and is over with it. One about a thing ("batteries are
+ordered, look again on Friday") needs no case, and shows on every open case about that thing.
 
 With a time on it, its holder is reminded then, once, by a page. A shift's handover lists its person's notes, and accepting
 it makes them the next person's, so a reminder reaches whoever is there by then.
@@ -20,7 +21,7 @@ from relay import new_id
 
 from .db import iso, now
 from .errors import WorkError
-from .models import ActorKind, Case
+from .models import ActorKind, Case, CaseState
 from .settings import parse_duration
 
 if TYPE_CHECKING:
@@ -34,6 +35,8 @@ DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_notes (
   id       TEXT PRIMARY KEY,
   case_id  TEXT,
+  entity   TEXT,
+  entity_name TEXT,
   text     TEXT NOT NULL,
   by       TEXT NOT NULL,
   at       TEXT NOT NULL,
@@ -44,10 +47,14 @@ CREATE TABLE IF NOT EXISTS dispatch_notes (
   done_by  TEXT
 );
 CREATE INDEX IF NOT EXISTS dispatch_notes_case ON dispatch_notes (case_id);
+CREATE INDEX IF NOT EXISTS dispatch_notes_entity ON dispatch_notes (entity);
 CREATE INDEX IF NOT EXISTS dispatch_notes_holder ON dispatch_notes (holder, done);
 CREATE INDEX IF NOT EXISTS dispatch_notes_remind ON dispatch_notes (remind)
 """
 CLOCK = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+DAY = re.compile(rf"(tomorrow|({'|'.join(DAYS)})[a-z]*)(?:\s+(\S+))?", re.IGNORECASE)
+MORNING = "9:00"  # when a day is given without a time
 # there until it is done. One about a case that ended is over with it, unless its holder still wants to be reminded
 OPEN = (
     "done IS NULL AND (case_id IS NULL OR (remind IS NOT NULL AND reminded IS NULL) "
@@ -65,6 +72,8 @@ class ShiftNote(BaseModel):
     holder: str = Field(description="Whose it is now, and who is reminded: its writer, or whoever took their shift over")
     case_id: str | None = Field(None, description="The case it is about; none for one about the shift")
     case_title: str | None = None
+    entity: str | None = Field(None, description="The Lattice id of the thing it is about, when it is about one and no case")
+    entity_name: str | None = Field(None, description="What its writer calls that thing")
     remind: datetime | None = Field(None, description="When its holder is reminded")
     reminded: datetime | None = Field(None, description="When they were")
     done: datetime | None = None
@@ -72,12 +81,18 @@ class ShiftNote(BaseModel):
 
 
 def when(text: str, at: datetime, tz: tzinfo) -> datetime:
-    """When to remind: after a while (``20m``), when the site's clock next says so (``15:00``), or at a time in full."""
+    """When to remind: after a while (``20m``), when the site's clock next says so (``15:00``), on a
+    day (``tomorrow``, ``Friday 14:00``; at nine without a time), or at a time in full."""
     text = text.strip()
     if clock := CLOCK.fullmatch(text):
         local = at.astimezone(tz)
         then = local.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
         then = then if then > local else then + timedelta(days=1)
+    elif (day := DAY.fullmatch(text)) and (clock := CLOCK.fullmatch(day[3] or MORNING)):
+        local = at.astimezone(tz)
+        ahead = (DAYS.index(day[2].lower()) - local.weekday()) % 7 if day[2] else 1
+        then = (local + timedelta(days=ahead)).replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
+        then = then if then > local else then + timedelta(days=7)
     else:
         try:
             then = at + parse_duration(text)
@@ -85,7 +100,7 @@ def when(text: str, at: datetime, tz: tzinfo) -> datetime:
             try:
                 then = datetime.fromisoformat(text)
             except ValueError:
-                raise WorkError(f"{text!r} is no time to be reminded: say 20m, 15:00 or a date and time") from None
+                raise WorkError(f"{text!r} is no time to be reminded: say 20m, 15:00, Friday or a date and time") from None
             then = then if then.tzinfo else then.replace(tzinfo=tz)
     if then <= at:
         raise WorkError("a reminder is for later: that time has passed")
@@ -110,15 +125,29 @@ class Notes:
             raise LookupError(f"no note {note_id!r}")
         return self._note(r)
 
-    def find(self, person: str | None = None, *, ended: bool = False, limit: int = 100) -> list[ShiftNote]:
-        """Notes, newest first: all, or those someone has. ``ended`` adds those that are done or whose case is over."""
+    def find(
+        self, person: str | None = None, *, entity: str | None = None, ended: bool = False, limit: int = 100
+    ) -> list[ShiftNote]:
+        """Notes, newest first: all, those someone has, or those about a thing. ``ended`` adds those that are
+        done or whose case is over."""
         where, args = ["1=1" if ended else OPEN], []
         if person:
             where.append("holder = ?")
             args.append(person)
+        if entity:
+            where.append("entity = ?")
+            args.append(entity)
         sql = f"SELECT * FROM dispatch_notes WHERE {' AND '.join(where)} ORDER BY at DESC, id DESC LIMIT ?"
         mine = [self._note(r) for r in self.db.query(sql, [*args, limit])]
-        theirs = [n for n in self.svc.sites.notes() if (ended or n.done is None) and (not person or n.holder == person)]
+        have = {n.id for n in mine}
+        theirs = [
+            n
+            for n in self.svc.sites.notes()
+            if (ended or n.done is None)
+            and n.holder == (person or n.holder)
+            and n.entity == (entity or n.entity)
+            and n.id not in have
+        ]
         return sorted([*mine, *theirs], key=lambda n: n.at, reverse=True)[:limit]
 
     def held(self, person: str) -> list[ShiftNote]:
@@ -127,8 +156,11 @@ class Notes:
         return [self._note(r) for r in rows]
 
     def of(self, case: Case) -> list[ShiftNote]:
-        """Every note on a case, the oldest first."""
-        rows = self.db.query("SELECT * FROM dispatch_notes WHERE case_id = ? ORDER BY at, id", (case.id,))
+        """Every note on a case, and while it is open those on what it is about that aren't done, the oldest first."""
+        about = case.entities if case.state is CaseState.OPEN else []
+        things = f" OR (entity IN ({', '.join('?' * len(about))}) AND done IS NULL)" if about else ""
+        sql = f"SELECT * FROM dispatch_notes WHERE case_id = ?{things} ORDER BY at, id"
+        rows = self.db.query(sql, (case.id, *about))
         return [self._note(r) for r in rows]
 
     # -- changes ----------------------------------------------------------------------------------------------------
@@ -151,8 +183,17 @@ class Notes:
             raise WorkError(f"{note.done_by} said that this note is done")
         return note
 
-    async def write(self, by: str, text: str, *, remind: str | None = None, case_id: str | None = None) -> ShiftNote:
-        """Keep a note on a case, or on the shift."""
+    async def write(
+        self,
+        by: str,
+        text: str,
+        *,
+        remind: str | None = None,
+        case_id: str | None = None,
+        entity: str | None = None,
+        entity_name: str | None = None,
+    ) -> ShiftNote:
+        """Keep a note on a case, on a thing that needs no case, or on the shift."""
         self._a_person(by)
         self.svc.known(by)  # a reminder to a misspelled name reaches nobody
         if not (text := text.strip()):
@@ -163,11 +204,23 @@ class Notes:
             if case_id is not None:
                 self.svc.theirs_too(by, self.svc.case(case_id))
             note = ShiftNote(
-                id=f"note_{new_id()}", text=text, by=by, at=now(), holder=by, case_id=case_id, remind=self._when(remind)
-            )
+                id=f"note_{new_id()}", text=text, by=by, at=now(), holder=by, case_id=case_id, remind=self._when(remind),
+                entity=entity or None, entity_name=(entity_name or None) if entity else None,
+            )  # fmt: skip
             self.db.execute(
-                "INSERT INTO dispatch_notes (id, case_id, text, by, at, holder, remind) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (note.id, note.case_id, note.text, note.by, iso(note.at), note.holder, iso(note.remind)),
+                "INSERT INTO dispatch_notes (id, case_id, entity, entity_name, text, by, at, holder, remind) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    note.id,
+                    note.case_id,
+                    note.entity,
+                    note.entity_name,
+                    note.text,
+                    note.by,
+                    iso(note.at),
+                    note.holder,
+                    iso(note.remind),
+                ),
             )
             self._record("written", note, by)
         return self.get(note.id)
@@ -232,7 +285,7 @@ class Notes:
             f"note.{event}",
             case.id if case else note.id,
             {"note_id": note.id, **said},
-            entities=case.entities if case else [],
+            entities=case.entities if case else [note.entity] if note.entity else [],
             correlation=case.correlation if case else note.id,
             actor=actor,
         )

@@ -189,8 +189,8 @@ def build_server(svc: DispatchService) -> Any:
 
     @mcp.tool(annotations={"readOnlyHint": True})
     def list_notes(person: str | None = None) -> list[dict[str, Any]]:
-        """What people noted on a case or on the shift and isn't done, newest first, with when each is to be reminded. All, or
-        what one person has. Writing notes is for people."""
+        """What people noted on a case, a thing or the shift and isn't done, newest first, with when each is to be reminded. All,
+        or what one person has. Writing notes is for people."""
         return [n.model_dump(mode="json") for n in svc.notes.find(person)]
 
     @mcp.tool

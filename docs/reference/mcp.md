@@ -26,7 +26,7 @@ claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
 | `draft_handover` | What a person would hand over now, and who is on next |
 | `list_set_aside` | The alarms that are [shelved and the repairs that are deferred](../explanation/shelving.md), with their limits. Doing either is for people |
 | `list_handovers` | [Handovers](../explanation/handover.md) with their notes. Offering and accepting are for people, over HTTP |
-| `list_notes` | What people [noted](../explanation/cases.md#notes-and-reminders) on a case or on the shift and isn't done, all or one person's. Writing them is for people |
+| `list_notes` | What people [noted](../explanation/cases.md#notes-and-reminders) on a case, on a thing or on the shift and isn't done, all or one person's. Writing them is for people |
 | `triage_queue` | Open cases waiting in triage, oldest first |
 | `accept_case`, `decline_case`, `merge_case` | Triage a case. Only a person may, so these are refused; a person does it over HTTP |
 

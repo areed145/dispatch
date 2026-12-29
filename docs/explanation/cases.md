@@ -66,12 +66,13 @@ alarms are about, the case closes when they clear, as without the setting. While
 
 ## Notes and reminders
 
-A person writes down what they noticed: on a case ("Unit B sounds rough, look again at 3") or on the shift ("the water is off until the
-plumber leaves"). It isn't a task: nobody is late with it, and it holds up nothing.
+A person writes down what they noticed: on a case ("Unit B sounds rough, look again at 3"), on a thing that has no case ("batteries are
+ordered, look again on Friday") or on the shift ("the water is off until the plumber leaves"). It isn't a task: nobody is late with it, and it holds up nothing.
 
 - A note belongs to its `holder`, first whoever wrote it. It is there until somebody says it is done. One on a case shows there, and is over
-  with the case.
-- With `remind`, its holder is paged then, once: after a while (`20m`), at a time on the site's clock (`15:00`), or at a date and time. It
+  with the case. One on a thing shows on every open case about that thing until it is done.
+- With `remind`, its holder is paged then, once: after a while (`20m`), at a time on the site's clock (`15:00`), on a day (`tomorrow` or
+  `Friday`, at nine, or `Friday 14:00`), or at a date and time. It
   reminds also when the case is over or set aside, and can be asked for again.
 - A shift's [handover](handover.md) lists its person's notes. Once it is accepted they are the next person's, and so are their reminders.
 - Writing them is for people. An agent can read them.

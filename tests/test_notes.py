@@ -45,6 +45,10 @@ async def rang(svc: DispatchService, at: datetime) -> list[dict[str, Any]]:
         ("20m", "2026-12-28T20:50:00+00:00"),
         ("15:00", "2026-12-28T21:00:00+00:00"),  # half an hour from now on the clock at the site
         ("14:30", "2026-12-29T20:30:00+00:00"),  # that is now, so tomorrow
+        ("tomorrow", "2026-12-29T15:00:00+00:00"),
+        ("Friday", "2027-01-01T15:00:00+00:00"),  # at nine
+        ("fri 14:00", "2027-01-01T20:00:00+00:00"),
+        ("Monday 14:00", "2027-01-04T20:00:00+00:00"),  # today, half an hour ago
         ("2026-12-30T08:00", "2026-12-30T14:00:00+00:00"),
         ("2026-12-30T08:00:00Z", "2026-12-30T08:00:00+00:00"),
     ],
@@ -54,7 +58,7 @@ def test_when_to_remind(said: str, then: str) -> None:
     assert when(said, at, ZoneInfo("America/Chicago")) == datetime.fromisoformat(then)
 
 
-@pytest.mark.parametrize("said", ["at three", "25:00", "0m", "2026-12-28T08:00:00Z", "91d"])
+@pytest.mark.parametrize("said", ["at three", "25:00", "0m", "Friday at three", "2026-12-28T08:00:00Z", "91d"])
 def test_what_is_no_time_to_remind(said: str) -> None:
     with pytest.raises(WorkError, match="remind"):
         when(said, datetime(2026, 12, 28, 20, 30, tzinfo=UTC), ZoneInfo("America/Chicago"))
@@ -202,3 +206,26 @@ async def test_a_note_from_the_hub_is_kept_at_the_cases_site() -> None:
         assert (await p.api.post(f"/notes/{note['id']}/done", json={"person": "adam"})).status_code == 200
         await p.hub.sites.refresh("hewie")
         assert (await p.api.get("/notes")).json() == [] and p.site.notes.get(note["id"]).done
+
+
+async def test_a_note_on_a_thing_that_has_no_case() -> None:
+    svc = await node()
+    with TestClient(create_app(svc.cfg, svc, start=False)) as http:
+        body = {"by": "adam", "text": "Batteries are ordered", "remind": "Friday"}
+        body |= {"entity": "lt-1", "entity_name": "Bedroom sensor"}
+        note = http.post("/notes", json=body).json()
+        assert (note["entity"], note["entity_name"], note["case_id"]) == ("lt-1", "Bedroom sensor", None)
+        http.post("/notes", json={"by": "adam", "text": "Water is off"})
+        assert [n["id"] for n in http.get("/notes?entity=lt-1").json()] == [note["id"]]
+    [page] = await rang(svc, svc.notes.get(note["id"]).remind or now())
+    assert page["message"].startswith("Bedroom sensor. You wrote it") and page["about"] == "note"
+
+
+async def test_a_case_about_the_thing_shows_it_until_it_is_done() -> None:
+    svc = await node()
+    case = svc.case(await case_of(svc))
+    note = await svc.notes.write("adam", "Batteries are ordered", entity=case.entities[0], entity_name="Freezer")
+    await svc.notes.write("adam", "Something else", entity="lt-other")
+    assert [n.id for n in svc.notes.of(case)] == [note.id]
+    await svc.notes.finish(note.id, "adam")
+    assert svc.notes.of(case) == []
