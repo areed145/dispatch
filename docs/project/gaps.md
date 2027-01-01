@@ -8,7 +8,7 @@ What Dispatch doesn't cover yet, and the questions still open. Gaps that span pi
 - **No gateways, timers or called processes.** The `steps` type goes in a line, with [branches](../explanation/processes.md#several-teams-at-once)
   that all open. Leaving one out by a rule waits on BPMN
   ([relay#16](https://github.com/areed145/relay/issues/16)).
-- **Routines go by the calendar only.** Not by running hours or from when the work was last done, and a bad reading on a round opens nothing
+- **Routines go by the calendar only.** Not by running hours or from when the work was last done
   ([relay#524](https://github.com/areed145/relay/issues/524)).
 - **Roles are config unless people sign in.** With `sign_in` on, they come from a person's groups; without it, from `roles:`
   ([relay#35](https://github.com/areed145/relay/issues/35)).

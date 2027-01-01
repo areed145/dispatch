@@ -220,3 +220,14 @@ class Processes:
     def all(self) -> list[Process]:
         return [self._by_name[n] for n in sorted(self._by_name)]
 
+
+def astray_findings(processes: Processes) -> list[str]:
+    """The findings that start a process which isn't here."""
+    return [
+        f"process {p.name!r} starts process {f.process!r} for a bad {field!r}, which isn't here"
+        for p in processes.all()
+        if isinstance(p, StepsProcess)
+        for s in p.steps
+        for field, f in (s.findings or {}).items()
+        if f.process not in processes
+    ]

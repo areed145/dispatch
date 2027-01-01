@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A bad reading on a round opens a case of its own (areed145/relay#786): `findings` on a step says what a field of its form must not be, by `low`, `high` or
+  `bad`, and the case to open. The same one on the next round is counted on that case while it is open. A case's detail has `found`. Where a hub shows another
+  site's work, update the hub first.
 - Work that starts by the clock (areed145/relay#784): `routines` in the config file or a site's setup open a case at a time of day, on days of the week or
   every so many days, weeks, months or years, by the site's own clock. `GET /routines` and `list_routines` in MCP say what comes next. Nothing starts by the
   clock without one.
