@@ -26,6 +26,8 @@ processes:
 A step goes to exactly one of `role` (a queue), `person` or `agent` (the `agent:<name>` queue). With none, it goes to
 the case's `queue`, or to `default_queue`.
 
+A step with a `form` can have `findings`: what a field must not say, and [the case that opens](routines.md#a-round-and-what-it-finds) when it does.
+
 ## Several teams at once
 
 Give a step a `branch`, and it is one team's part of the case. Branches that stand together open at the same time, and the next step waits for all of

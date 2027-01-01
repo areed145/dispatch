@@ -64,7 +64,7 @@ from .models import (
 from .notes import Notes
 from .oncall import OnCall, Override, Shift, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging, site_of
-from .processes import NextSteps, Process, Processes, StepsProcess, together
+from .processes import NextSteps, Process, Processes, StepsProcess, astray_findings, together
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
 from .recovery import Recoveries
 from .retired import CONSUMER as RETIRED_CONSUMER
@@ -209,6 +209,9 @@ AGAIN_OF = "_again_of"
 STAYS = "_stay_closed"
 # Why a person closed the case though something it took down wasn't back: {by, reason, missing} (:mod:`dispatch.recovery`).
 ANYWAY = "_close_anyway"
+
+# The cases that bad readings on this one opened or were counted on: [{case_id, field, value}].
+FOUND = "_found"
 
 # Columns added after the first release, for stores made before them.
 ADDED_COLUMNS = [
@@ -644,6 +647,8 @@ class DispatchService:
             if t.get("type", "rule") != "rule":  # only the plug-in knows which of its options is a role
                 out |= set[str]().union(*(words(v) for k, v in t.items() if k not in ("type", "name")))
         out |= {r.queue for r in cfg.routines.values() if r.queue}
+        its = [s for p in run.processes.all() if isinstance(p, StepsProcess) for s in p.steps]
+        out |= {f.queue for s in its for f in (s.findings or {}).values() if f.queue}
         if cfg.paging:
             levels = [x.to for rungs in cfg.paging.escalation.values() for x in rungs]
             out |= {*cfg.paging.escalation, *levels, *(r.to for r in cfg.paging.events if r.to)}
@@ -1651,6 +1656,7 @@ class DispatchService:
                 for s in p.steps
                 if s.command
             ]
+        wrong += [f"{why}, so it starts 'task'" for why in astray_findings(self.processes)]
         if not self.sigint.configured:
             wrong += [
                 f"{t.name} waits until things are back (back_for), and sigint.url isn't set, so its cases close when they clear"
@@ -1803,6 +1809,7 @@ class DispatchService:
             "recovery": back.model_dump(mode="json") if (back := self.recovery.of(c)) else None,
             "close_anyway": c.data.get(ANYWAY),
             "notes": [n.model_dump(mode="json") for n in self.notes.of(c)],
+            "found": c.data.get(FOUND) or [],  # the cases that bad readings on it opened
             "again_of": c.data.get(AGAIN_OF),
             "again_as": self._again_as(c),
             "pages": self.paging.of(c) if self.paging else [],
@@ -3229,9 +3236,51 @@ class DispatchService:
             elif (asked := self._undecided(case, task)) is not None:
                 choose = f": {', '.join(asked.options)}, or something else and why" if asked.options else ", and why"
                 raise WorkError(f"say what was decided on {task.title!r}{choose}")
+            await self._look_at(task, case, by, result)
             self.finish(task, case, by, result, stay_closed, close_anyway)
         self.page()
         return self.case_detail(case.id)
+
+    async def _look_at(self, task: Task, case: Case, by: str, result: dict[str, Any]) -> None:
+        """Open a case for each bad reading on a step's form, or count it on the one that is still open for the same reading."""
+        step, out = self._step_of(case, task), []
+        for field, f in ((step.findings if step else None) or {}).items():
+            if field not in result or not f.found(value := result[field]):
+                continue
+            label = str(((task.form or {}).get("properties") or {}).get(field, {}).get("title") or field)
+            shown = {True: "yes", False: "no"}[value] if isinstance(value, bool) else str(value)
+            site, process = site_of(case), f.process
+            if process not in self.processes:
+                log.warning("%s on %s starts process %r, which isn't here, so it starts 'task'", field, case.id, process)
+                process = "task"
+            key = f"finding:{site}:{case.process}:{task.step}:{field}"
+            reading = {
+                "field": field, "label": label, "value": value, "case_id": case.id, "case": case.title,
+                "step": task.step, "by": by,
+                **f.model_dump(include={"low", "high", "bad"}, exclude_none=True),
+            }  # fmt: skip
+            source = {"kind": "round.finding", "id": f"{task.id}:{field}", "service": "dispatch", "site": site}
+            source["time"] = iso(now()) or ""
+            was = self.open_case_by_key(key)
+            found = await self.start_case(
+                process,
+                (f.title or f"{label}: {{value}}").replace("{value}", shown),
+                entities=case.entities if f.entities is None else f.entities,
+                data={"reading": reading},
+                priority=f.priority,
+                key=key,
+                queue=f.queue,
+                actor=by,
+                source=source,
+            )
+            if was:
+                self.note_on(found, "found again", reading, actor=by)
+            out.append({"case_id": found.id, "field": field, "value": value})
+        if out:
+            kept = self.case(case.id)
+            kept.data[FOUND] = [*(kept.data.get(FOUND) or []), *out]
+            self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(kept.data), case.id))
+            case.data[FOUND] = kept.data[FOUND]  # what follows can write the case as it has it
 
     def finish(
         self,
