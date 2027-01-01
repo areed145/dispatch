@@ -16,7 +16,8 @@ https://areed145.github.io/relay/how-to/make-a-release/.
    ```
 
 3. Read the run's summary, and tell the user what would be in the release. If a step failed, fix the cause in the piece that has it. Never leave out a drill.
-4. Ask the user before you publish, unless they asked for exactly that. The images are likely to be public, and a public image can't be made private again:
+4. Ask the user before you publish, unless they asked for exactly that. The images are likely to be public, and a public image can't be made private again. This run
+   takes each `main` again, so say what was merged since the trial:
 
    ```bash
    gh workflow run release.yml --repo areed145/relay -f publish=true
