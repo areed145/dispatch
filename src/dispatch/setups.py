@@ -7,6 +7,7 @@ sending the same one twice changes nothing.
 
     processes: {house-alarm: {close_on: [cleared], steps: [...]}}
     triggers: [{name: hewie-alarms, open: "sigint.hewie.alert.opened", process: house-alarm}]
+    routines: {smoke-alarms: {title: Test the smoke alarms, at: "10:00", every: 1mo, since: 2027-01-02, queue: on-call}}
     roles: {adam: [on-call]}
     on_call: {timezone: America/New_York, rotas: {on-call: [{people: [adam]}]}}
     paging: {escalation: {on-call: [{to: on-call}, {to: on-call, after: 5m}]}, events: [...]}
@@ -18,7 +19,7 @@ setup without one is in the node's own project, so two houses in one namespace h
 ``exercise: true`` says that the project isn't real. Then it needs a namespace of its own, its cases and pages are marked, and
 its pages make no sound for anyone but those in ``taking_part`` (areed145/relay#455).
 
-The node's file comes first and a setup only adds to it: a name (a process, a trigger, a role's rota or escalation, a
+The node's file comes first and a setup only adds to it: a name (a process, a trigger, a routine, a role's rota or escalation, a
 page rule) belongs to the file or to one site, never to two. Roles add up, since one person may be on call at two sites.
 How the node itself runs (its store, tokens, neighbors, and how pages are batched) stays in the file.
 """
@@ -36,6 +37,7 @@ from .errors import WorkError
 from .oncall import Shift, known_zone
 from .paging import Level, PageRule
 from .processes import BUILTIN, ProcessConfig, Processes, StepsProcess
+from .routines import Routine
 from .settings import Model
 from .triggers import RuleTrigger, Trigger, build
 from .visits import VisitsConfig
@@ -89,6 +91,7 @@ class Setup(Model):
     taking_part: list[str] = Field(default_factory=list, description="Who hears an exercise's pages as they would real ones")
     processes: dict[str, ProcessConfig] = Field(default_factory=dict)
     triggers: list[dict[str, Any]] = Field(default_factory=list)
+    routines: dict[str, Routine] = Field(default_factory=dict, description="What starts by the clock, by this site's own")
     roles: dict[str, list[str]] = Field(default_factory=dict)
     on_call: SetupOnCall = Field(default_factory=SetupOnCall)
     paging: SetupPaging = Field(default_factory=SetupPaging)
@@ -103,6 +106,7 @@ class Setup(Model):
         return {
             "processes": sorted(self.processes),
             "triggers": sorted(str(t.get("name")) for t in self.triggers),
+            "routines": sorted(self.routines),
             "people": sorted(self.roles),
             "rotas": sorted(self.on_call.rotas),
             "escalation": sorted(self.paging.escalation),
@@ -174,6 +178,8 @@ def merge(file: Config, setups: dict[str, Setup]) -> Config:
         take("process", name, own)
     for t in {str(t.get("name")) for t in file.triggers}:
         take("trigger", t, own)
+    for name in file.routines:
+        take("routine", name, own)
     for role in file.on_call.rotas:
         take("the rota of", role, own)
     if file.paging:
@@ -183,6 +189,7 @@ def merge(file: Config, setups: dict[str, Setup]) -> Config:
             take("page rule", rule, own)
 
     processes, triggers = dict(file.processes), list(file.triggers)
+    routines = dict(file.routines)
     roles = {p: list(r) for p, r in file.roles.items()}
     rotas = dict(file.on_call.rotas)
     paging = file.paging.model_copy(deep=True) if file.paging else None
@@ -204,6 +211,9 @@ def merge(file: Config, setups: dict[str, Setup]) -> Config:
         for raw in s.triggers:
             take("trigger", str(raw.get("name")), who)
             triggers.append(raw)
+        for name, routine in s.routines.items():
+            take("routine", name, who)
+            routines[name] = routine.model_copy(update={"timezone": routine.timezone or s.on_call.timezone})
         for person, held in s.roles.items():
             roles[person] = list(dict.fromkeys([*roles.get(person, []), *held]))
         for role, shifts in s.on_call.rotas.items():
@@ -222,6 +232,7 @@ def merge(file: Config, setups: dict[str, Setup]) -> Config:
         update={
             "processes": processes,
             "triggers": triggers,
+            "routines": routines,
             "roles": roles,
             "on_call": file.on_call.model_copy(update={"rotas": rotas}),
             "paging": paging,
@@ -243,6 +254,11 @@ def warnings(run: Running, setup: Setup, held: Callable[[str], bool]) -> list[st
                     out.append(f"nobody holds {role!r}, so {name}'s step {s['name']!r} waits for no one")
             if (late := s.get("escalate_to")) and not held(late) and not signed_in:
                 out.append(f"nobody holds {late!r}, so {name}'s step {s['name']!r} escalates to no one")
+    for name, routine in setup.routines.items():
+        if (q := routine.queue) and not q.startswith("agent:"):
+            queues.add(q)
+            if not held(q) and not signed_in:
+                out.append(f"nobody holds {q!r}, so what routine {name!r} opens waits for no one")
     theirs = {str(t.get("name")) for t in setup.triggers}
     for t in run.triggers:
         if t.name in theirs and isinstance(t, RuleTrigger) and t.cfg.areas:
@@ -260,13 +276,16 @@ def warnings(run: Running, setup: Setup, held: Callable[[str], bool]) -> list[st
 
 
 def check(run: Running, file: Config, setups: dict[str, Setup]) -> None:
-    """Refuse setups that leave a trigger, or a missed check-in, starting a process the node doesn't have, or one that begins
-    with several teams when a single person accepts its cases."""
+    """Refuse setups that leave a trigger, a routine or a missed check-in starting a process the node doesn't have, or one
+    that begins with several teams when a single person accepts its cases."""
     own = {str(t.get("name")) for t in file.triggers}
     known = {p.name for p in run.processes.all()}
     for site, s in setups.items():
         if s.visits and s.visits.process not in known:
             raise WorkError(f"visits at {site!r} start process {s.visits.process!r}, which isn't here (have: {sorted(known)})")
+        for name, r in s.routines.items():
+            if r.process not in known:
+                raise WorkError(f"routine {name!r} starts process {r.process!r}, which isn't here (have: {sorted(known)})")
     for t in run.triggers:
         if t.name in own or not isinstance(t, RuleTrigger):
             continue

@@ -41,6 +41,21 @@ def known_zone(v: str) -> str:
     return v
 
 
+def clock_time(v: Any) -> str:
+    """A time of day like 18:00."""
+    if isinstance(v, int):  # YAML 1.1 reads an unquoted 18:00 as the number 1080
+        v = f"{v // 60:02d}:{v % 60:02d}"
+    if not _CLOCK.match(str(v)):
+        raise ValueError(f"{v!r} must be a time of day like 18:00")
+    return str(v)
+
+
+def known_days(v: list[str]) -> list[str]:
+    if bad := [d for d in v if d not in DAYS]:
+        raise ValueError(f"days {bad} must be among {DAYS}")
+    return v
+
+
 class Shift(Model):
     """One line of a rota: who, between which times, on which days, and how often it passes to the next person.
 
@@ -63,18 +78,12 @@ class Shift(Model):
     @field_validator("starts", "ends", mode="before")
     @classmethod
     def _clock(cls, v: Any) -> str:
-        if isinstance(v, int):  # YAML 1.1 reads an unquoted 18:00 as the number 1080
-            v = f"{v // 60:02d}:{v % 60:02d}"
-        if not _CLOCK.match(str(v)):
-            raise ValueError(f"{v!r} must be a time of day like 18:00")
-        return str(v)
+        return clock_time(v)
 
     @field_validator("days")
     @classmethod
     def _days(cls, v: list[str]) -> list[str]:
-        if bad := [d for d in v if d not in DAYS]:
-            raise ValueError(f"days {bad} must be among {DAYS}")
-        return v
+        return known_days(v)
 
     @model_validator(mode="after")
     def _rotation(self) -> Shift:

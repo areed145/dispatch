@@ -201,6 +201,12 @@ def build_server(svc: DispatchService) -> Any:
         return [v.model_dump(mode="json") for v in svc.visits.find(site=site)]
 
     @mcp.tool(annotations={"readOnlyHint": True})
+    def list_routines(site: str | None = None) -> list[dict[str, Any]]:
+        """What starts by the clock: when each routine opens a case next, when it last did, and whether that
+        case is still open."""
+        return [r.model_dump(mode="json") for r in svc.routines.find(site=site)]
+
+    @mcp.tool(annotations={"readOnlyHint": True})
     async def who_is_at_case(case_id: str) -> dict[str, Any]:
         """Who has said that they are where a case is, or at something it affects. unsure says why somebody may be missing."""
         return (await svc.visits.at_case(case_id)).model_dump(mode="json")

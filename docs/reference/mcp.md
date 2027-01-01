@@ -25,6 +25,7 @@ claude mcp add dispatch -- dispatch mcp -c /etc/dispatch/dispatch.yaml
 | `who_is_on_call` | Who holds each role now, until when, and who is next. Overrides are a person's to make, over HTTP |
 | `draft_handover` | What a person would hand over now, and who is on next |
 | `list_set_aside` | The alarms that are [shelved and the repairs that are deferred](../explanation/shelving.md), with their limits. Doing either is for people |
+| `list_routines` | [What starts by the clock](../explanation/routines.md): when each opens a case next, and whether the last one is still open |
 | `list_visits` | [Who has said that they are out at a place](../explanation/visits.md), and whose check-in is late. Saying that somebody is safe is for people |
 | `who_is_at_case` | Who has said that they are where a case is, and why somebody may be missing from that |
 | `list_handovers` | [Handovers](../explanation/handover.md) with their notes. Offering and accepting are for people, over HTTP |

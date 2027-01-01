@@ -97,7 +97,8 @@ def _check(cfg: Config, a: argparse.Namespace) -> None:
     pages = sorted(cfg.paging.escalation) if cfg.paging else []
     print(json.dumps({"site": cfg.site, "store": cfg.store.split("@")[-1], "relay": cfg.relay.enabled,
                       "processes": [p.name for p in procs.all()], "triggers": [t.name for t in trig],
-                      "on_call": on, "pages": pages}, indent=2))
+                      "routines": {n: r.next(now(), cfg.on_call.tz) for n, r in cfg.routines.items()},
+                      "on_call": on, "pages": pages}, indent=2, default=str))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -120,7 +121,7 @@ def main(argv: list[str] | None = None) -> None:
     m.add_argument("--host", default="127.0.0.1", help="for http: another than this machine only with http.callers set")
     m.add_argument("--port", type=int)
     sub.add_parser("demo", help="open and close a case from a fake alert, in memory")
-    sub.add_parser("check", help="load the config and list processes and triggers")
+    sub.add_parser("check", help="load the config and list its processes, triggers and routines")
     a = p.parse_args(argv)
     try:
         cfg = load_config(a.config)

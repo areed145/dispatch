@@ -20,4 +20,4 @@ this machine's port in the config), with `DISPATCH_TOKEN` as its token. It needs
 | `serve` | Run the triggers, the pager and the sweep, and serve the terminal console at `/`, the web page at `/web` and the [HTTP API](api.md). `--host`, `--port` |
 | `mcp` | Run the [MCP server](mcp.md). `--transport stdio` or `http`, `--host`, `--port` |
 | `demo` | Open and close a case from a made-up alert, in memory |
-| `check` | Load the config and list its processes and triggers |
+| `check` | Load the config and list its processes, triggers and routines, with when each routine opens a case next |

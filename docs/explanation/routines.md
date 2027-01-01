@@ -1,0 +1,54 @@
+# Work by the clock
+
+Most work starts from an event. Some starts because it is six in the morning, because it is Monday, or because it has been 90 days. A
+*routine* opens a case at such a time.
+
+**Nothing starts by the clock unless a site has a routine.**
+
+```yaml
+routines:
+  morning-round:
+    title: Morning round
+    at: ["06:00", "18:00"]       # one time of day, or several
+    days: [mon, tue, wed]        # every day when left out
+    process: round               # its steps and forms; `task`, one step, when left out
+    queue: operator              # who has a step that names nobody
+    within: 4h                   # every step is due this long after the case opened
+  furnace-filter:
+    title: Replace the furnace filter
+    at: "09:00"
+    every: 90d                   # days, weeks (2w), months (1mo) or years (1y), counted from since
+    since: 2027-01-09
+    queue: on-call
+    entities: [lt-furnace]       # what it is about, by Lattice's ids
+```
+
+They go in a [site's setup](../how-to/set-up-a-site.md), or in the config file for the node's own site. What opens is a case like any other: it is
+claimed, pages whoever its queue's [escalation](paging.md) names, runs late and is handed over in the same way.
+
+## When it opens
+
+- **By the site's own clock,** the one its shifts go by (`on_call.timezone`), unless the routine has a `timezone` of its own. Six in the morning
+  stays six in the morning when summer time begins or ends. A time that the clock skips that night opens an hour later, and one that it has
+  twice opens once.
+- **A new one counts from now.** So does one whose time was changed. Sending a setup never opens a case by itself.
+- **After Dispatch was down, the last time that was missed opens late,** and those before it are passed over. One late round is work, and a
+  week of them is noise.
+- **One at a time.** While the case of the last time is still open, the next time opens no other. The open one counts it under
+  `occurrences`.
+- **A month from the 31st** is the last day of a shorter month, and the 31st again after it.
+
+`GET /routines` and the MCP tool `list_routines` say when each opens a case next, when it last came due, and whether that case is still open.
+
+## Whose it is
+
+A routine is its site's. So its case is part of that site's project, and an exercise's is marked as one. A site with a Dispatch of its own has
+its routines there. Its hub opens nothing for it, and says so in its health check when a setup there has one.
+
+## What it leaves out
+
+- **Counting from when it was last done,** or by running hours ([relay#524](https://github.com/areed145/relay/issues/524)).
+- **A bad reading on a round** that opens a case of its own ([relay#524](https://github.com/areed145/relay/issues/524)).
+- **A date in a record,** such as an inspection that is overdue ([relay#516](https://github.com/areed145/relay/issues/516)).
+- **Reports** that are due by a date and signed by a person ([relay#529](https://github.com/areed145/relay/issues/529)). Each needs its own
+  case, also while the last one is open.

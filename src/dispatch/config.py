@@ -16,6 +16,7 @@ from .oncall import OnCallConfig
 from .paging import PagingConfig
 from .processes import BUILTIN, ProcessConfig
 from .retrospectives import RetrospectiveRule
+from .routines import Routine
 from .settings import HttpConfig, Model, NodeConfig, load
 from .shelf import DeferralConfig, ShelvingConfig
 from .sigint import SigintLink
@@ -56,6 +57,8 @@ class Config(NodeConfig):
     sign_in: SignInConfig | None = None
     processes: dict[str, ProcessConfig] = Field(default_factory=dict)
     triggers: list[dict[str, Any]] = Field(default_factory=list)
+    # what starts by the clock; nothing without it
+    routines: dict[str, Routine] = Field(default_factory=dict)
     # person -> roles: who is paged, and what waits for people who don't come through sign_in
     roles: dict[str, list[str]] = Field(default_factory=dict)
     # role -> who holds it now, by the clock
@@ -111,6 +114,9 @@ class Config(NodeConfig):
     def _missed(self) -> Config:
         if self.visits and self.visits.process not in {*self.processes, *BUILTIN}:
             raise ValueError(f"visits start process {self.visits.process!r}, which isn't here")
+        for name, r in self.routines.items():
+            if r.process not in {*self.processes, *BUILTIN}:
+                raise ValueError(f"routine {name!r} starts process {r.process!r}, which isn't here")
         return self
 
 

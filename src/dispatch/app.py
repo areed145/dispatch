@@ -710,6 +710,13 @@ def create_app(
         sight = Sight(svc, who.exercises)
         return [s for s in svc.visits.sites(project) if sight.of(s["site"])]
 
+    @app.get("/routines", summary="What starts by the clock, and when it does next")
+    async def routines(who: Reader, site: str | None = None, project: Project = None) -> list[dict[str, Any]]:
+        """The one that is due first before the others. ``last`` is when it last came due, with its ``case_id``, and ``open``
+        whether that case still is, in which case the next time opens no other."""
+        sight, found = Sight(svc, who.exercises), svc.routines.find(project=project, site=site)
+        return [r.model_dump(mode="json") for r in found if sight.of(r.site)]
+
     @app.get("/cases/{case_id}/visits", summary="Who has said that they are where a case is")
     async def case_visits(who: Reader, case_id: str) -> dict[str, Any]:
         """``visits``, each ``because`` they are ``there`` or at something it ``affected``, and ``near`` what they and the case
