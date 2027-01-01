@@ -759,24 +759,38 @@ class DispatchService:
                 raise WorkError(f"{r['n']} open case(s) are running process {r['process']!r}: close them, or keep it")
 
     # -- who acts, as Badge has it ----------------------------------------------------------------------------
+    def _here_at(self, site: str, body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The roles and the rotas that go by a site's list: its setup's, and the file's too at the node's own site."""
+        roles, rotas = _people(body)
+        if site == self.file.site:
+            own = self.file.model_dump(mode="json", include={"roles", "on_call"})
+            roles, rotas = own["roles"] | roles, own["on_call"]["rotas"] | rotas
+        return roles, rotas
+
+    def _unlisted(self, site: str, body: dict[str, Any], listed: Listed) -> set[str]:
+        """Whoever a site names and its list doesn't have. A real list has people only, so it says nothing of an agent."""
+        named = _everyone(*self._here_at(site, body)) - set(listed) - self._others(site)
+        return named if self.exercise(site) is not None else {n for n in named if ActorKind.of(n) is ActorKind.PERSON}
+
     def _others(self, site: str) -> set[str]:
         """Everyone that the file or the setup of a site outside ``site``'s project names, who take part as themselves."""
         rows = [r for r in self.setups.rows() if self.project(r["site"]) != self.project(site)]
         elsewhere = (_everyone(*_people(r["body"])) for r in rows if not r["body"].get("exercise"))
-        return _everyone(self.file.roles, self.file.on_call.rotas).union(*elsewhere)
+        own = set() if site == self.file.site else _everyone(self.file.roles, self.file.on_call.rotas)
+        return own.union(*elsewhere)
 
     def _off(self, lists: dict[str, Listed]) -> set[str]:
         """Whoever counts for nobody by these lists: switched off, or named in a site's setup and not on its list."""
         out = {a.name for listed in lists.values() for a in listed.values() if not a.active}
-        for r in self.setups.rows():
-            if (listed := lists.get(r["site"])) is not None:
-                out |= _everyone(*_people(r["body"])) - set(listed) - self._others(r["site"])
+        bodies = {str(r["site"]): r["body"] for r in self.setups.rows()}
+        for site in {*bodies, self.file.site} & set(lists):
+            out |= self._unlisted(site, bodies.get(site, {}), lists[site])
         return out
 
     def _emptied(self, site: str, body: dict[str, Any], listed: Listed) -> str | None:
-        """Why a list can't be gone by: a role of the site's setup would have nobody."""
-        roles, rotas = _people(body)
-        off = {p for p in _everyone(roles, rotas) - self._others(site) if (a := listed.get(p)) is None or not a.active}
+        """Why a list can't be gone by: a role that somebody has there would have nobody."""
+        roles, rotas = self._here_at(site, body)
+        off = self._unlisted(site, body, listed) | {a.name for a in listed.values() if not a.active}
         on = {role: {p for s in some for p in Shift.model_validate(s).people} for role, some in rotas.items()}
         empty = roles_left_empty(roles, on, off)
         return f"Badge's list for {site} leaves nobody for {', '.join(empty)}" if empty else None
@@ -791,9 +805,9 @@ class DispatchService:
             if (had := self.badge.lists.get(site)) is None:
                 return None, f"{site} goes by Badge's list, and there is none yet: {e}"
             listed = had
-        named = _everyone(*_people(body)) | set(body.get("taking_part") or [])
-        if unknown := sorted(named - set(listed) - self._others(site)):
-            return listed, f"Badge doesn't have {', '.join(unknown)} at {site}: send it the site's people first"
+        unknown = self._unlisted(site, body, listed) | set(body.get("taking_part") or []) - set(listed) - self._others(site)
+        if unknown:
+            return listed, f"Badge doesn't have {', '.join(sorted(unknown))} at {site}: send it the site's people first"
         return listed, self._emptied(site, body, listed)
 
     async def ask_badge(self) -> None:
@@ -1980,11 +1994,18 @@ class DispatchService:
 
     def known(self, person: str, site: str | None = None) -> None:
         """Refuse a name nobody here has: work or pages sent to a misspelled one reach nobody. With sign-in, people come
-        from the provider, so the config can't say who exists. Badge can, for a ``site`` that goes by its list."""
+        from the provider, so the config can't say who exists. Badge can, for a ``site`` that goes by its list, and for every
+        real one when the node's own does. Without a ``site``, anybody that Badge has will do."""
         if person in self.off or ((a := self.badge.actor(person)) is not None and not a.active):
             raise LookupError(f"{person} is switched off in Badge")
-        if (listed := self.badge.lists.get(site or "")) is not None and person not in {*listed, *self._others(str(site))}:
-            raise LookupError(f"no person {person!r} at {site}: Badge doesn't have them")
+        where = site if site in self.badge.lists or self.exercise(site) is not None else self.file.site
+        listed = self.badge.lists.get(where or "")
+        if listed is not None and (self.exercise(where) is not None or ActorKind.of(person) is ActorKind.PERSON):
+            somewhere = site is None and (a is not None or self.exercise_of(person) is not None)
+            if not somewhere and person not in {*listed, *self._others(str(where))}:
+                raise LookupError(f"no person {person!r} at {where}: Badge doesn't have them")
+            if person in listed:  # Badge has them, so the config needn't
+                return
         if why := stranger(self.cfg, person):
             raise LookupError(why)
 
@@ -2169,6 +2190,8 @@ class DispatchService:
         proc = self.processes.get(process)
         if source is None:  # a person asks for it, and it is the node's own
             self.keep_apart(actor, None, "a case started by hand")
+            if assignee and ActorKind.of(assignee) is ActorKind.PERSON:
+                self.known(assignee, self.file.site)
         root: Case | None = None
         with self.db.transaction():
             if key and member is not None and not self.open_case_by_key(key) and (

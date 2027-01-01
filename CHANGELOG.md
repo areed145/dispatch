@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- This node's own site can go by Badge's list too (areed145/relay#752), which has the real people who can sign in. Somebody whose account is off or gone is no
+  longer paged or given work, and a step can't be handed to a name that nobody has, also with `sign_in` (#192).
 - A bad reading on a round opens a case of its own (areed145/relay#786): `findings` on a step says what a field of its form must not be, by `low`, `high` or
   `bad`, and the case to open. The same one on the next round is counted on that case while it is open. A case's detail has `found`. Where a hub shows another
   site's work, update the hub first.
@@ -96,6 +98,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A case can't be started for a person that nobody here has (#192). `assignee` in `POST /cases` took any name, and the work then waited for nobody.
 - The terminal console no longer fails when an answer comes after its panes are gone, as when it is closed while it still reads (#177).
 - A step that opens while nobody has its case, and names no role, goes to a role that somebody holds and pages them (#189). It opened in the queue `default`, where
   nobody was paged. So does a command's step that comes back to people.

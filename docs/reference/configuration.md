@@ -116,10 +116,14 @@ Sigint reads the historian for it. Without the address such a trigger's cases cl
 At such a site:
 
 - **A setup can't name somebody Badge doesn't have,** unless this node's file or a real site's setup names them too. `dry_run` only warns, because Badge
-  may be about to be told. Nor can a step be handed to such a name, also with `sign_in`.
+  may be about to be told. Nor can a step be handed to such a name, or a case started for one, also with `sign_in`.
 - **Somebody switched off gets no new work and no pages,** and can do nothing here. The steps they had wait in a queue again, and whoever is on call is
   told. Their part of a rota goes to whoever else has the role.
 - **A list that would leave a role with nobody isn't taken.** The last good one stays, and `/healthz` says so.
+- **At this node's own `site`,** the list has the real people who can sign in
+  ([Badge's how-to](https://github.com/areed145/badge/blob/main/docs/how-to/take-real-people.md)). It counts for `roles` and `on_call` in this file too, and
+  for hand-offs at every other real site without a list of its own. It says nothing of agents and services. Names have to be the same in both, so
+  after somebody's username changed, change it here.
 - **With Badge stopped nothing changes:** Dispatch keeps its copy, also when it starts again. `GET /api/info` has `badge.away` with why Badge doesn't
   answer, and `badge.off` with who counts for nobody.
 
