@@ -196,7 +196,7 @@ for a case only when the command was requested with the case's `correlation`, wh
 | `routines.<name>.site` | The site it is for, in the config file of a node that works several (the node's own). Give it a `timezone` too when that site has another clock |
 | `routines.<name>.process` | The process it starts (`task`, one step) |
 | `routines.<name>.queue` | Who has a step that names nobody (`default_queue`) |
-| `routines.<name>.priority`, `entities` | The case's priority (normal), and the things it is about, by their Lattice ids |
+| `routines.<name>.priority`, `entities` | The case's priority (normal), and the things it is about, by Lattice id or by a reference such as `element=northfield/NCS-A` |
 | `routines.<name>.within` | Each step is due this long after the case opened, whatever its own `sla` |
 | `visits.process` | The process that works a [missed check-in](../explanation/visits.md). A site without `visits` keeps none. A site's setup takes the same keys |
 | `visits.every` | The longest between two check-ins (1h). `null` asks only at the end |

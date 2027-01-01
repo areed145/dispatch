@@ -20,7 +20,7 @@ routines:
     every: 90d                   # days, weeks (2w), months (1mo) or years (1y), counted from since
     since: 2027-01-09
     queue: on-call
-    entities: [lt-furnace]       # what it is about, by Lattice's ids
+    entities: [lt-furnace]       # what it is about, by Lattice's id or a reference
 ```
 
 They go in a [site's setup](../how-to/set-up-a-site.md), or in the config file for the node's own site. What opens is a case like any other: it is
@@ -66,6 +66,9 @@ processes:
 - **One case for one bad reading.** While it is open, the same reading that is bad on the next round is counted on it, with the new value in its history.
 - **Each leads to the other.** The new case has the value, its limits and its round under `data.reading`, and the round lists its cases under `found`.
 - **The limits are the site's,** as the points are. Whether a reading from a historian is normal stays Sigint's to say.
+
+`entities` takes a thing's id in Lattice, or a reference such as `element=northfield/NCS-A`, here and on a routine. Lattice is asked when the case opens.
+One that it doesn't know is left out, and the case opens all the same.
 
 Any step with a form can have them, also one that no routine opened.
 
