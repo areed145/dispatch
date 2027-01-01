@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `dispatch mcp --transport http` takes `--host` (areed145/relay#738), so that agents on other machines can reach it. It doesn't start on an address open to
+  others without `http.callers`.
 - Several teams can work one case at the same time (areed145/relay#579): a `branch` on a step. Branches that stand together open together, each step with its own
   queue, time limit, page and escalation, and the step after them waits for all of them. An open task says which other teams' steps the case waits for (`beside`).
   Where a hub shows another site's work, update the hub first.
