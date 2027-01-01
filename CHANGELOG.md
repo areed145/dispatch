@@ -7,6 +7,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The console's project picker shows a project's label where there is one, and its name where there isn't (areed145/relay#798). The file is Relay's, the same in every piece.
 - A bad reading on a round opens a case of its own (areed145/relay#786): `findings` on a step says what a field of its form must not be, by `low`, `high` or
   `bad`, and the case to open. The same one on the next round is counted on that case while it is open. A case's detail has `found`. Where a hub shows another
   site's work, update the hub first.
