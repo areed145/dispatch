@@ -42,3 +42,13 @@ cases](../explanation/sites.md). Changing one takes the HTTP API, which passes i
 
 An agent that works tasks, such as Seer, polls `my_work("agent:<name>")`, claims a task, and completes it with its
 answer as the result.
+
+## From another machine
+
+Over HTTP it answers only this machine, unless `--host` says otherwise. It doesn't start on another address without `http.callers`, because it would let anyone in who reaches it:
+
+```bash
+dispatch mcp --transport http --host 0.0.0.0 --port 8101
+```
+
+Each agent sends its own token from `http.callers`. A site with a [gateway](https://areed145.github.io/relay/how-to/a-name-for-each-piece/) can give the server a name there.

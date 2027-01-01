@@ -37,13 +37,18 @@ def _serve(cfg: Config, a: argparse.Namespace) -> None:
     uvicorn.run(create_app(cfg), host=cfg.http.host, port=cfg.http.port, log_level="info")
 
 
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
 def _mcp(cfg: Config, a: argparse.Namespace) -> None:
     from .app import build_service
     from .mcp_server import build_server
 
+    if a.transport == "http" and a.host not in LOOPBACK and not cfg.http.callers:
+        raise SystemExit(f"{a.host} is open to other machines, and without http.callers the MCP server lets anyone in")
     mcp = build_server(build_service(cfg))
     if a.transport == "http":
-        mcp.run(transport="http", host="127.0.0.1", port=a.port or cfg.http.port + 1)
+        mcp.run(transport="http", host=a.host, port=a.port or cfg.http.port + 1)
     else:
         mcp.run()
 
@@ -112,6 +117,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--port", type=int)
     m = sub.add_parser("mcp", help="run the MCP server")
     m.add_argument("--transport", choices=["stdio", "http"], default="stdio")
+    m.add_argument("--host", default="127.0.0.1", help="for http: another than this machine only with http.callers set")
     m.add_argument("--port", type=int)
     sub.add_parser("demo", help="open and close a case from a fake alert, in memory")
     sub.add_parser("check", help="load the config and list processes and triggers")
