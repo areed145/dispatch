@@ -898,7 +898,7 @@ class Paging:
         """Who this page goes to now, under which role, and the level that is: the next level someone holds."""
         if r["state"] == "clearing" and loads(r["paged"]):
             return loads(r["paged"]), None, 0
-        if r["person"]:
+        if r["person"] and r["person"] not in self.svc.off:
             return [r["person"]], None, 0
         if r["id"].startswith(RAISED) and not r["queue"]:
             people, r["queue"] = self._on_it(r, at)
@@ -920,7 +920,7 @@ class Paging:
         if int(r["level"]) > last:
             return None
         for level in levels:
-            if people := [p for p, held in self.svc.cfg.roles.items() if level.to in held and p != cannot]:
+            if people := [p for p, held in self.svc.cfg.roles.items() if level.to in held and p not in {cannot, *self.svc.off}]:
                 return people, level.to, last
         return None if loads(r["paged"]) else ([cannot], None, last)
 

@@ -19,6 +19,7 @@ everyone who holds the role in ``roles``: a gap in a rota pages too many people 
 from __future__ import annotations
 
 import re
+from collections.abc import Container
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -169,24 +170,37 @@ class OnCall(BaseModel):
 
 
 def holders(
-    role: str, at: datetime, cfg: OnCallConfig, roles: dict[str, list[str]], overrides: list[Override]
+    role: str,
+    at: datetime,
+    cfg: OnCallConfig,
+    roles: dict[str, list[str]],
+    overrides: list[Override],
+    off: Container[str] = (),
 ) -> tuple[list[str], str]:
-    """Who holds ``role`` at ``at``, and which of an override, the rota or the plain role says so."""
-    if on := [o.person for o in overrides if o.role == role and o.starts <= at < o.ends]:
+    """Who holds ``role`` at ``at``, and which of an override, the rota or the plain role says so. Whoever is ``off`` counts for
+    nobody, so a role goes to the next of those that has somebody."""
+    if on := [o.person for o in overrides if o.role == role and o.starts <= at < o.ends and o.person not in off]:
         return list(dict.fromkeys(on)), "override"
-    if people := [p for s in cfg.rotas.get(role, []) for p in s.on(at, cfg.tz)]:
+    if people := [p for s in cfg.rotas.get(role, []) for p in s.on(at, cfg.tz) if p not in off]:
         return list(dict.fromkeys(people)), "rota"
-    return [p for p, held in roles.items() if role in held], "role"
+    return [p for p, held in roles.items() if role in held and p not in off], "role"
 
 
-def on_call(role: str, at: datetime, cfg: OnCallConfig, roles: dict[str, list[str]], overrides: list[Override]) -> OnCall:
+def on_call(
+    role: str,
+    at: datetime,
+    cfg: OnCallConfig,
+    roles: dict[str, list[str]],
+    overrides: list[Override],
+    off: Container[str] = (),
+) -> OnCall:
     """:func:`holders`, with when it next changes and to whom."""
-    people, source = holders(role, at, cfg, roles, overrides)
+    people, source = holders(role, at, cfg, roles, overrides, off)
     out = OnCall(role=role, people=people, source=source)
     edges = {e for s in cfg.rotas.get(role, []) for e in s.edges(at, cfg.tz)}
     edges |= {t for o in overrides if o.role == role for t in (o.starts, o.ends)}
     for t in sorted(e for e in edges if e > at):
-        after, _ = holders(role, t, cfg, roles, overrides)
+        after, _ = holders(role, t, cfg, roles, overrides, off)
         if after != people:
             out.until, out.next = t, after
             break
