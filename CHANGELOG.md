@@ -97,6 +97,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The terminal console no longer fails when an answer comes after its panes are gone, as when it is closed while it still reads (#177).
 - A step that opens while nobody has its case, and names no role, goes to a role that somebody holds and pages them (#189). It opened in the queue `default`, where
   nobody was paged. So does a command's step that comes back to people.
 - A step that is handed back reaches somebody who can be paged (#188). One that names no role went to the queue `default`, and where nobody holds that nobody was paged. It now goes to a
