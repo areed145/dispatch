@@ -13,6 +13,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 - Work that starts by the clock (areed145/relay#784): `routines` in the config file or a site's setup open a case at a time of day, on days of the week or
   every so many days, weeks, months or years, by the site's own clock. `GET /routines` and `list_routines` in MCP say what comes next. Nothing starts by the
   clock without one.
+- The lake's config says when the air filters at both homes are due (#198), and a routine in a config file can be for another `site` that the node works.
 - A site can go by Badge's list of who acts there (areed145/relay#755): `badge.url` and `badge.sites`. A setup or a hand-off can't name somebody who isn't on
   it. Somebody switched off gets no work or pages, and their steps go back in the queue. Dispatch keeps a copy, so nothing waits on Badge.
 - `dispatch mcp --transport http` takes `--host` (areed145/relay#738), so that agents on other machines can reach it. It doesn't start on an address open to
