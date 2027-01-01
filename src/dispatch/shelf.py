@@ -726,7 +726,7 @@ class Shelf:
             before_it = f". {task.mark}" if task.mark else ""  # such as why a command it asked for wasn't done
             self.svc.mark_task(task, case, f"The repair was deferred until now: {d.reason}{before_it}", by)
         elif self.svc.paging:  # an agent has the step, or none is open: no late step rings anybody
-            self.svc.paging.fell_due(case, d.id, d.by, d.reason)
+            self.svc.paging.fell_due(case, d.id, d.by, d.reason, d.due)
 
     # -- alarms that go off meanwhile --------------------------------------------------------------------------
     def keep(self, source: str, member: str, alarm: Any, env: Envelope, into: str | None = None) -> bool:

@@ -65,6 +65,7 @@ from .notes import Notes
 from .oncall import OnCall, Override, Shift, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging, site_of
 from .processes import NextSteps, Process, Processes, StepsProcess, astray_findings, together
+from .rebuilt import Rebuilt
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
 from .recovery import Recoveries
 from .retired import CONSUMER as RETIRED_CONSUMER
@@ -378,6 +379,7 @@ class DispatchService:
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
         self.decisions = DecisionStore(db)
+        self.rebuilt = Rebuilt(db)
         self.retrospectives = RetrospectiveStore(db)
         self.changes = ChangeStore(db)
         self.rule_changes = RuleChanges(db)
@@ -2248,6 +2250,8 @@ class DispatchService:
                     new = not on
                     if apart and self.shelf.another(existing, member, alarm, on=on):
                         new = True
+                    if on and self.rebuilt.is_news(existing, (source or {}).get("time")):
+                        new = True  # it was on in the backup, and tripped again since
                     alerts[member] = "open"
                     existing.data[ALERTS] = alerts
                     self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(existing.data), existing.id))
@@ -2489,6 +2493,8 @@ class DispatchService:
         does if it is more urgent than the first one was: else it says nothing new, and a person may have lowered the case."""
         alerts = dict(case.data.get(ALERTS) or {})
         if alerts.get(member) == "open":
+            if self.paging and self.rebuilt.is_news(case, (start.get("source") or {}).get("time")):
+                self.paging.after_rebuild(case, member, start)  # it was on in the backup, and tripped again since
             return  # the same message again
         group = start["group"] or {}
         if group and group.get("same") not in alerts and (named := self._named_by(group["trigger"], member)):
@@ -2538,8 +2544,12 @@ class DispatchService:
     def _no_longer_quiet(self, case: Case, was: Aside | None, member: str, start: dict[str, Any], about: list[str]) -> None:
         """An alarm joined a case. When a person had set that aside and this alarm isn't part of it, somebody hears now: the
         case's page was answered long ago, and its steps may not be due for weeks. While a repair is put off, so does each one
-        after it, once for as long as it is on."""
+        after it, once for as long as it is on. So it is with an old case after Dispatch was put back from a backup: its own page
+        waits, and it may well have been closed since."""
         if not self.paging or self.shelf.aside(case) is not None:
+            return
+        if was is None and self.rebuilt.is_news(case, (start.get("source") or {}).get("time")):
+            self.paging.after_rebuild(case, member, start)
             return
         alarm, site = start.get("alarm"), (start.get("source") or {}).get("site") or case.site
         if was is None:
@@ -3811,7 +3821,7 @@ class DispatchService:
             )
             for r in rows:
                 task, case = _task(r), self.case(r["case_id"])
-                if self.shelf.aside(case):
+                if self.shelf.aside(case) or self.rebuilt.quiet_step(case, task, at):
                     continue
                 to = r["escalate_to"]
                 if str(to or "").startswith("agent:") and self._undecided(case, task) is not None:

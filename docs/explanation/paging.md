@@ -88,7 +88,8 @@ went out. With `cleared: drop`, a page that never left is not sent and one that 
 already accepted the case isn't told, but a page about their step goes away.
 
 News that arrives late, as when a site's link comes back with hours of alarms, waits for `settle` first, because its
-close may be right behind it. So does whatever came due while Dispatch was down.
+close may be right behind it. So does whatever came due while Dispatch was down. After Dispatch was put back from a backup, old
+pages wait [longer](../reference/cli.md#after-a-backup-was-put-back).
 
 ## What it doesn't do
 
