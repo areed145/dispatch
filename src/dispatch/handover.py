@@ -465,7 +465,7 @@ class Handovers:
         """A handover of one step. Whoever has it keeps it until ``person`` accepts."""
         _a_person(by, "offer")
         _a_person(person, "accept")
-        self.svc.known(person)
+        self.svc.known(person, site_of(self.svc.case(task.case_id)))
         if task.assignee not in (None, by):
             raise WorkError(f"task {task.id} is {task.assignee}'s to hand over")
         if person == by:

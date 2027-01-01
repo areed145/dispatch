@@ -99,6 +99,29 @@ where their process says.
 `token` is Dispatch's bearer token there (one that may only read is enough), and `timeout` the seconds to wait for an answer (20):
 Sigint reads the historian for it. Without the address such a trigger's cases close when their alarms clear, and `/healthz` says so.
 
+## Badge
+
+`badge` has a site go by [Badge](https://github.com/areed145/badge)'s list of who acts there
+([decision 32](https://github.com/areed145/relay/pull/724)). A site it doesn't name goes by its setup alone, as without Badge.
+
+| Key | Sets |
+|---|---|
+| `badge.url` | Where Badge is. Off unless set |
+| `badge.sites` | The sites that go by its list. Needed with `url` |
+| `badge.token` | Dispatch's own token there. One that only reads those sites is enough |
+| `badge.every` | How often to ask who is there (`30s`) |
+| `badge.timeout` | Seconds to wait for an answer (3) |
+
+At such a site:
+
+- **A setup can't name somebody Badge doesn't have,** unless this node's file or a real site's setup names them too. `dry_run` only warns, because Badge
+  may be about to be told. Nor can a step be handed to such a name, also with `sign_in`.
+- **Somebody switched off gets no new work and no pages,** and can do nothing here. The steps they had wait in a queue again, and whoever is on call is
+  told. Their part of a rota goes to whoever else has the role.
+- **A list that would leave a role with nobody isn't taken.** The last good one stays, and `/healthz` says so.
+- **With Badge stopped nothing changes:** Dispatch keeps its copy, also when it starts again. `GET /api/info` has `badge.away` with why Badge doesn't
+  answer, and `badge.off` with who counts for nobody.
+
 ## Sites
 
 [Several sites](../explanation/sites.md) says how a hub and its sites share the work. Both need `relay.enabled`.

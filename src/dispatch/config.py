@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import Field, field_validator, model_validator
 
+from .badge import BadgeLink
 from .handover import HandoverConfig
 from .helm import HelmLink
 from .lattice import LatticeLink
@@ -78,6 +79,8 @@ class Config(NodeConfig):
     helm: HelmLink = Field(default_factory=HelmLink)
     # who says whether what a case took down is back; without it a case closes when its alarm clears
     sigint: SigintLink = Field(default_factory=SigintLink)
+    # who acts at the sites it names, and who is switched off; without it a setup's names are taken as given
+    badge: BadgeLink = Field(default_factory=BadgeLink)
     # which cases ask whoever worked them to look back once they are over; none without it
     retrospectives: RetrospectiveRule = Field(default_factory=RetrospectiveRule)
     # at a hub: the sites whose own Dispatch works their cases; this one keeps copies

@@ -18,6 +18,7 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 from relay import Envelope, matches, new_id
 
+from .badge import Badge, BadgeDown, Listed, roles_left_empty
 from .bus import Bus, Outbox, caused_by
 from .changes import (
     ChangePlan,
@@ -357,6 +358,8 @@ class DispatchService:
         self.lattice = Lattice(cfg.lattice)
         self.helm = Helm(cfg.helm)
         self.sigint = Sigint(cfg.sigint)
+        self.badge = Badge(cfg.badge, db)
+        self.off: set[str] = set()  # who counts for nobody: switched off in Badge, or not on its list for their site
         self.commands = Commands(self)
         self.handovers = Handovers(self, cfg.handover)
         self.shelf = Shelf(self)
@@ -408,6 +411,8 @@ class DispatchService:
         self._tasks.append(asyncio.create_task(self.commands.follow(), name="dispatch-commands"))
         self._tasks.append(asyncio.create_task(self._area_watch(), name="dispatch-areas"))
         self._tasks.append(asyncio.create_task(self._back_watch(), name="dispatch-recovery"))
+        if self.badge.link.url:
+            self._tasks.append(asyncio.create_task(self._badge_watch(), name="dispatch-badge"))
         if self.paging:
             self._catching_up = True
             self._tasks.append(asyncio.create_task(self._pager(), name="dispatch-pages"))
@@ -590,6 +595,7 @@ class DispatchService:
         self.visits.use(({self.file.site: self.file.visits} if self.file.visits else {}) | rules)
         if self.paging and run.cfg.paging:
             self.paging.use(run.cfg.paging)
+        self.off = self._off(self.badge.lists)
 
     # -- which project ---------------------------------------------------------------------------------------
     def project(self, site: str | None) -> str:
@@ -673,7 +679,13 @@ class DispatchService:
 
     def keep_apart(self, by: str, site: str | None, what: str) -> None:
         """Refuse somebody who is made up for an exercise anything about a site that is real (areed145/relay#493). Whoever
-        nothing here names is real, as when their roles come from their sign-in."""
+        nothing here names is real, as when their roles come from their sign-in. Refuse whoever is switched off in Badge
+        anything at all."""
+        if (a := self.badge.actor(by)) is not None:
+            if not a.active:
+                raise WorkError(f"{by} is switched off in Badge, or whoever answers for them is")
+            if a.made_up and self.project(site) != a.project:
+                raise WorkError(f"{by} is made up for the exercise at {a.site}, and {what} isn't part of it")
         if (only := self._only_at(by)) is not None:  # whatever it is: a person, an agent or a service
             if site not in only or self.exercise(site) is None:
                 raise WorkError(f"{by} is made up for the exercise at {' and '.join(only)}, and {what} isn't part of it")
@@ -737,6 +749,89 @@ class DispatchService:
             if r["process"] not in have and r["process"] in {p.name for p in self.processes.all()}:
                 raise WorkError(f"{r['n']} open case(s) are running process {r['process']!r}: close them, or keep it")
 
+    # -- who acts, as Badge has it ----------------------------------------------------------------------------
+    def _others(self, site: str) -> set[str]:
+        """Everyone that the file or the setup of a site outside ``site``'s project names, who take part as themselves."""
+        rows = [r for r in self.setups.rows() if self.project(r["site"]) != self.project(site)]
+        elsewhere = (_everyone(*_people(r["body"])) for r in rows if not r["body"].get("exercise"))
+        return _everyone(self.file.roles, self.file.on_call.rotas).union(*elsewhere)
+
+    def _off(self, lists: dict[str, Listed]) -> set[str]:
+        """Whoever counts for nobody by these lists: switched off, or named in a site's setup and not on its list."""
+        out = {a.name for listed in lists.values() for a in listed.values() if not a.active}
+        for r in self.setups.rows():
+            if (listed := lists.get(r["site"])) is not None:
+                out |= _everyone(*_people(r["body"])) - set(listed) - self._others(r["site"])
+        return out
+
+    def _emptied(self, site: str, body: dict[str, Any], listed: Listed) -> str | None:
+        """Why a list can't be gone by: a role of the site's setup would have nobody."""
+        roles, rotas = _people(body)
+        off = {p for p in _everyone(roles, rotas) - self._others(site) if (a := listed.get(p)) is None or not a.active}
+        on = {role: {p for s in some for p in Shift.model_validate(s).people} for role, some in rotas.items()}
+        empty = roles_left_empty(roles, on, off)
+        return f"Badge's list for {site} leaves nobody for {', '.join(empty)}" if empty else None
+
+    async def _not_in_badge(self, site: str, body: dict[str, Any]) -> tuple[Listed | None, str | None]:
+        """Badge's list for a site, asked for now, and what is wrong with its setup by that. Else the copy."""
+        if site not in self.badge.link.sites:
+            return None, None
+        try:
+            listed = await self.badge.ask(site)
+        except BadgeDown as e:
+            if (had := self.badge.lists.get(site)) is None:
+                return None, f"{site} goes by Badge's list, and there is none yet: {e}"
+            listed = had
+        named = _everyone(*_people(body)) | set(body.get("taking_part") or [])
+        if unknown := sorted(named - set(listed) - self._others(site)):
+            return listed, f"Badge doesn't have {', '.join(unknown)} at {site}: send it the site's people first"
+        return listed, self._emptied(site, body, listed)
+
+    async def ask_badge(self) -> None:
+        """Take Badge's list for each site that goes by it. Whoever is off from now has their steps put back in a queue."""
+        for site in self.badge.link.sites:
+            try:
+                listed = await self.badge.ask(site)
+            except BadgeDown as e:
+                if self.badge.away is None:
+                    log.warning("going by the last list of who is at %s: %s", site, e)
+                self.badge.away = str(e)
+                return  # the others would wait for as long
+            self.badge.away = None
+            async with self._setting_up:
+                self._take_list(site, listed)
+        self.page()
+
+    def _take_list(self, site: str, listed: Listed) -> None:
+        body: dict[str, Any] = next((r["body"] for r in self.setups.rows() if r["site"] == site), {})
+        if why := self._emptied(site, body, listed):
+            if self.badge.refused.get(site) != why:
+                log.error("%s, so the last one stays", why)
+            self.badge.refused[site] = why
+            return
+        self.badge.refused.pop(site, None)
+        if listed == self.badge.lists.get(site):
+            return
+        before = self.off
+        with self.db.transaction():
+            self.badge.keep(site, listed)
+            self.off = self._off(self.badge.lists)
+            for name in sorted(self.off - before):
+                rows = self.db.query(
+                    "SELECT * FROM dispatch_tasks WHERE assignee = ? AND state IN ('ready', 'claimed') ORDER BY created", (name,)
+                )
+                for task in map(_task, rows):
+                    self._put_back(task, self.case(task.case_id), "service:badge")
+                log.warning("%s is off in Badge: %d step(s) of theirs wait in a queue again", name, len(rows))
+
+    async def _badge_watch(self) -> None:
+        while True:
+            try:
+                await self.ask_badge()
+            except Exception:
+                log.exception("taking Badge's list failed")
+            await asyncio.sleep(parse_duration(self.badge.link.every).total_seconds())
+
     def setup(self, site: str) -> Stored:
         for s in self.setups.all():
             if s.site == site:
@@ -766,7 +861,10 @@ class DispatchService:
             body = loads(dumps(setup.stored()))
             changed = body != next((r["body"] for r in rows if r["site"] == site), None)
             plan = Plan(site=site, changed=changed, names=setup.names())
-            plan.warnings = warnings(run, setup, lambda role: self._held(run.cfg, role))
+            listed, misfit = await self._not_in_badge(site, body)
+            if misfit and changed and not dry_run:
+                raise WorkError(misfit)
+            plan.warnings = warnings(run, setup, lambda role: self._held(run.cfg, role)) + ([misfit] if misfit else [])
             theirs = {str(t.get("name")) for t in setup.triggers}
             for t in run.triggers:
                 if t.name in theirs and isinstance(t, RuleTrigger) and (a := t.cfg.areas):
@@ -795,6 +893,8 @@ class DispatchService:
                     self.outbox.record("setup.changed", f"setup:{site}", {"site": site, "by": by, **plan.names}, actor=by)
             self.left_out = left
             await self._put_to_work(run)
+            if listed is not None:
+                self._take_list(site, listed)
             self._areas_changed.set()
             if only is None:
                 plan.warnings += [f"can't listen to {why}" for why in self.unheard.values()]
@@ -1516,6 +1616,7 @@ class DispatchService:
         await self.lattice.close()
         await self.helm.close()
         await self.sigint.close()
+        await self.badge.close()
         await self.bus.close()
 
     def health(self) -> dict[str, Any]:
@@ -1525,6 +1626,8 @@ class DispatchService:
         wrong = [f"{n} event{'s' if n > 1 else ''} refused before reaching Relay; see the log, fix it and restart"] if n else []
         wrong += [f"{site}'s setup is left out: {why}" for site, why in self.left_out.items()]
         wrong += [f"can't listen to {why}" for why in self.unheard.values()]
+        wrong += [f"{why}, so the last one stays" for why in self.badge.refused.values()]
+        wrong += [f"{s} goes by Badge's list, and there is none yet" for s in self.badge.link.sites if s not in self.badge.lists]
         wrong += self._lost_rules()
         wrong += self._lost_areas()
         wrong += self._lost_words()
@@ -1570,6 +1673,7 @@ class DispatchService:
             "triggers": [t.name for t in self.triggers],
             "setups": [r["site"] for r in self.setups.rows()],
             "sites": self.sites.status(),
+            "badge": {"sites": self.badge.link.sites, "away": self.badge.away, "off": sorted(self.off)},
         }
 
     # -- reads -----------------------------------------------------------------------------------------------
@@ -1847,16 +1951,23 @@ class DispatchService:
         is held by whoever is on call."""
         t, overrides = now(), self.overrides()
         timed = {*self.cfg.on_call.rotas, *(o.role for o in overrides)}
+        if person in self.off:
+            return []
         held = [r for r in (self.cfg.roles.get(person, []) if given is None else given) if r not in timed]
-        return held + sorted(r for r in timed if person in holders(r, t, self.cfg.on_call, self.cfg.roles, overrides)[0])
+        cfg = self.cfg
+        return held + sorted(r for r in timed if person in holders(r, t, cfg.on_call, cfg.roles, overrides, self.off)[0])
 
     def roles(self) -> list[str]:
         """Every role someone can hold here."""
         return sorted({*self.cfg.on_call.rotas, *(r for rs in self.cfg.roles.values() for r in rs)})
 
-    def known(self, person: str) -> None:
+    def known(self, person: str, site: str | None = None) -> None:
         """Refuse a name nobody here has: work or pages sent to a misspelled one reach nobody. With sign-in, people come
-        from the provider, so the config can't say who exists."""
+        from the provider, so the config can't say who exists. Badge can, for a ``site`` that goes by its list."""
+        if person in self.off or ((a := self.badge.actor(person)) is not None and not a.active):
+            raise LookupError(f"{person} is switched off in Badge")
+        if (listed := self.badge.lists.get(site or "")) is not None and person not in {*listed, *self._others(str(site))}:
+            raise LookupError(f"no person {person!r} at {site}: Badge doesn't have them")
         if why := stranger(self.cfg, person):
             raise LookupError(why)
 
@@ -1888,7 +1999,7 @@ class DispatchService:
 
     def on_call(self, role: str, at: datetime | None = None) -> OnCall:
         """Who holds a role now (or ``at``), and who is next."""
-        return on_call(role, at or now(), self.cfg.on_call, self.cfg.roles, self.overrides(at))
+        return on_call(role, at or now(), self.cfg.on_call, self.cfg.roles, self.overrides(at), self.off)
 
     def rota(self, at: datetime | None = None) -> list[OnCall]:
         """:meth:`on_call` for every role anyone can hold."""
@@ -1918,6 +2029,8 @@ class DispatchService:
         self._on_call_apart(by, role)
         self._on_call_apart(person, role)
         people = self.people()
+        if person in self.off:
+            raise LookupError(f"{person} is switched off in Badge")
         if person not in people:  # a misspelled name would send every page to nobody
             raise LookupError(f"no person {person!r} in roles or a rota (have: {', '.join(sorted(people))})")
         t = now()
@@ -2432,6 +2545,7 @@ class DispatchService:
         if for_people or step.command or self._asks(case, step):  # whoever started the case can have named an agent
             assignee = None if str(assignee or "").startswith("agent:") else assignee
             given = None if str(given or "").startswith("agent:") else given
+        assignee = None if assignee in self.off else assignee
         queue = step.role or (f"agent:{step.agent}" if step.agent else None) or given or self.cfg.default_queue
         to = case.data.get(TO)
         # the first step that is not an agent's
@@ -2968,18 +3082,22 @@ class DispatchService:
             self.theirs_too(person, case)
             if task.assignee not in (person, None):
                 raise WorkError(f"task {task_id} is {task.assignee}'s to release")
-            queue = self.back_to(case, task.step, task.queue)
-            self.db.execute(
-                "UPDATE dispatch_tasks SET state = 'ready', assignee = NULL, queue = ?, updated = ? WHERE id = ?",
-                (queue, iso(now()), task_id),
-            )
-            self.event("released", task, case, person, **({"to_queue": queue} if queue != task.queue else {}))
-            if self.paging and (task.assignee is not None or queue != task.queue):  # one nobody had is still being paged
-                self.answered(task, person)  # a page that it is theirs may not have gone out yet
-                back = self.task(task_id)
-                self.paging.waiting(back, case, ring=self.chose(case, back))
+            self._put_back(task, case, person)
         self.page()
         return self.task(task_id)
+
+    def _put_back(self, task: Task, case: Case, by: str) -> None:
+        """A step waits in its queue again, in the caller's transaction."""
+        queue = self.back_to(case, task.step, task.queue)
+        self.db.execute(
+            "UPDATE dispatch_tasks SET state = 'ready', assignee = NULL, queue = ?, updated = ? WHERE id = ?",
+            (queue, iso(now()), task.id),
+        )
+        self.event("released", task, case, by, **({"to_queue": queue} if queue != task.queue else {}))
+        if self.paging and (task.assignee is not None or queue != task.queue):  # one nobody had is still being paged
+            self.answered(task, by)  # a page that it is theirs may not have gone out yet
+            back = self.task(task.id)
+            self.paging.waiting(back, case, ring=self.chose(case, back))
 
     def chose(self, case: Case, task: Task) -> bool:
         """Whether a step waits for a role that neither it nor whoever started its case named, so Dispatch found it (``back_to``)
