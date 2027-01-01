@@ -2239,6 +2239,8 @@ class DispatchService:
                     new = not on
                     if apart and self.shelf.another(existing, member, alarm, on=on):
                         new = True
+                    if on and self.rebuilt.is_news(existing, (source or {}).get("time")):
+                        new = True  # it was on in the backup, and tripped again since
                     alerts[member] = "open"
                     existing.data[ALERTS] = alerts
                     self.db.execute("UPDATE dispatch_cases SET data = ? WHERE id = ?", (dumps(existing.data), existing.id))
@@ -2480,6 +2482,8 @@ class DispatchService:
         does if it is more urgent than the first one was: else it says nothing new, and a person may have lowered the case."""
         alerts = dict(case.data.get(ALERTS) or {})
         if alerts.get(member) == "open":
+            if self.paging and self.rebuilt.is_news(case, (start.get("source") or {}).get("time")):
+                self.paging.after_rebuild(case, member, start)  # it was on in the backup, and tripped again since
             return  # the same message again
         group = start["group"] or {}
         if group and group.get("same") not in alerts and (named := self._named_by(group["trigger"], member)):

@@ -113,6 +113,39 @@ async def test_a_new_alarm_that_joins_an_old_case_rings_once(again: dict[str, An
     await s.outbox.stop()
 
 
+async def test_an_alarm_that_was_on_in_the_backup_rings_when_it_trips_again() -> None:
+    """Its trigger knows alarms only by the case's key, so the new one looks like the old one told twice."""
+    s = await _svc(triggers=[{k: v for k, v in RULE.items() if k not in ("feedback", "group_by")} | {"key": ["data.key"]}])
+    old = alert("opened", "a-0", key="k")
+    await deliver(s, old)
+    s.page()
+    s = await _put_back(s)
+    s.rebuilt.wait(now(), after(hours=1))
+    was = len(pages(s))
+    await deliver(s, old)  # only the message again
+    s.page(after(minutes=1))
+    assert len(pages(s)) == was
+    await deliver(s, alert("opened", "a-1", key="k"))
+    s.page(after(minutes=2))
+    assert [p["title"] for p in pages(s)[was:] if p["event"] == "requested"] == ["Alarm a-1"]
+    await s.outbox.stop()
+
+
+async def test_an_old_alarm_told_again_doesnt_keep_a_new_one_quiet() -> None:
+    s = await _svc()
+    await deliver(s, alert("opened", "a-0", "ent_ROOT"))
+    s.page()
+    s = await _put_back(s)
+    s.rebuilt.wait(now(), after(hours=1))
+    was = len(pages(s))
+    old = alert("opened", "a-1", "ent_1", root_entity="ent_ROOT", priority="high")
+    old.time = now() - timedelta(minutes=30)
+    await deliver(s, old, alert("opened", "a-2", "ent_2", root_entity="ent_ROOT", priority="high"))
+    s.page(after(minutes=2))
+    assert [p["title"] for p in pages(s)[was:] if p["event"] == "requested"] == ["Alarm a-2"]
+    await s.outbox.stop()
+
+
 async def test_somebody_who_isnt_heard_from_is_never_kept_quiet() -> None:
     svc, _ = await field()
     await out(svc)

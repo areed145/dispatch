@@ -83,5 +83,9 @@ class Rebuilt:
         stopped, since = self.stopped(), parse_time(time)
         if stopped is None or since is None or not began(case) <= stopped < since:
             return False
-        rang = "SELECT id FROM dispatch_pages WHERE case_id = ? AND ref LIKE ? AND created > ?"
-        return self.db.one(rang, (case.id, "raised:%", iso(stopped))) is None
+        rows = self.db.query(
+            "SELECT data, created FROM dispatch_pages WHERE case_id = ? AND ref LIKE ? AND created >= ? "
+            "AND (sent IS NOT NULL OR state = 'waiting')",
+            (case.id, "raised:%", iso(stopped)),
+        )
+        return not any((parse_time(loads(r["data"]).get("began")) or stopped) > stopped for r in rows)  # the others wait too
