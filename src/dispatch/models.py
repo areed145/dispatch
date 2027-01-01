@@ -229,7 +229,7 @@ class Finding(BaseModel):
     high: float | None = Field(None, description="A number above it is bad")
     bad: list[str | bool | int | float] | None = Field(None, min_length=1, description="The answers that are bad, such as [true]")
     title: str | None = Field(None, min_length=1, max_length=200, description="What the case is called; `{value}` is the answer")
-    entities: list[str] | None = Field(None, description="The things it is about; those of the case with the step when left out")
+    entities: list[str] | None = Field(None, description="Lattice ids or references; the case's own things when left out")
     process: str = "task"
     queue: str | None = Field(None, min_length=1, description="Who has a step that names nobody")
     priority: Priority = Priority.NORMAL

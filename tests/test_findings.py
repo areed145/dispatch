@@ -15,6 +15,8 @@ from dispatch.models import Case, CaseState, Finding, Step
 from dispatch.service import DispatchService
 from dispatch.setups import Setup
 
+from .test_areas import NORTH, Field
+
 WALK: dict[str, Any] = {
     "name": "walk", "title": "Walk the round", "role": "operator",
     "form": {"type": "object", "required": ["oil"], "properties": {
@@ -131,3 +133,22 @@ async def test_it_names_a_field_and_a_process_that_are_there() -> None:
 
 def test_a_step_without_one_is_kept_as_it_was() -> None:
     assert plain([Step(name="look")]) == [{"name": "look"}]
+
+
+async def test_things_are_named_by_reference_and_work_opens_without_one_that_isnt_known(caplog: pytest.LogCaptureFixture) -> None:
+    finding = {"oil": {"low": 20, "entities": [NORTH]}}
+    svc = node(
+        lattice={"url": "http://lattice", "namespace": "field"},
+        processes={"round": {"steps": [WALK | {"findings": finding}]}},
+        routines={"walk": {"title": "Walk", "at": "06:00", "process": "round", "entities": [NORTH, "element=gone", "lt-x"]}},
+    )
+    lattice = Field(svc)
+    due = svc.routines.find()[0].next
+    [case_id] = await svc.routines.sweep(due)
+    assert svc.case(case_id).entities == ["lt-north0", "lt-x"] and "element=gone" in caplog.text
+    lattice.down = True
+    await svc.complete(svc.open_tasks(svc.case(case_id))[0].id, "omar", {"oil": 1})
+    assert others(svc)[0].entities == ["lt-north0"]  # as Lattice said before
+    other = {"routines": {"x": {"title": "x", "at": "06:00", "entities": ["element=other"]}}}
+    plan = await svc.set_up("field", Setup.model_validate(other), "omar", dry_run=True)
+    assert any("element=other" in w for w in plan.warnings)

@@ -61,7 +61,7 @@ class ProjectList(ModalScreen[str | None]):
         return Option(
             Text.assemble(
                 ("● " if r["name"] == self.here else "  ", accent),
-                (named(r["name"]), "bold"),
+                (named(r), "bold"),
                 ("  " + " · ".join(x for x in says if x), "dim"),
             ),
             id=r["name"],
@@ -85,8 +85,9 @@ class ProjectList(ModalScreen[str | None]):
             self.dismiss(name)
 
 
-def named(project: str) -> str:
-    return "all" if project == ALL else project
+def named(r: Row) -> str:
+    """What a person calls a project: its label in Lattice, where the piece gives it, or the name it is asked by."""
+    return "all" if r["name"] == ALL else str(r.get("label") or r["name"])
 
 
 class Picking(Switching[T]):
@@ -128,12 +129,13 @@ class Picking(Switching[T]):
         if len(self.projects) > 1:
             pick = Style.parse(f"bold {look['accent']}") + Style(meta={"@click": "app.projects"})
             line = Text.assemble((" N ", f"bold {look['background']} on {look['accent']}"), (" Project  ", "dim"))
-            line.append(f"{named(self.project)} ▾", style=pick)
+            shown = next((r for r in self.projects if r["name"] == self.project), {"name": self.project})
+            line.append(f"{named(shown)} ▾", style=pick)
             lines.append(line)
         for r in self.elsewhere():
             color = look["error" if r.get("urgent") else "warning"]
             go = Style(meta={"@click": f"app.show_project({r['name']!r})"})  # drawn in a link's color: the dot has its own
-            note = Text.assemble(("● ", color), (f"{r['name']}: {r['open']:,} {self.OPEN_SAYS[r['open'] != 1]}", go))
+            note = Text.assemble(("● ", color), (f"{named(r)}: {r['open']:,} {self.OPEN_SAYS[r['open'] != 1]}", go))
             if lines[-1].cell_len + 3 + note.cell_len <= self.size.width - 2:
                 lines[-1] = Text.assemble(lines[-1], "   ", note)
             else:

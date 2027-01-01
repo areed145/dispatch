@@ -15,7 +15,7 @@ A routine opens a case at a set time, by the clock of the site whose setup bring
         at: "09:00"
         every: 90d                 # days, weeks (w), months (mo) or years (y), counted from `since`
         since: 2027-01-09
-        entities: [lt-furnace]
+        entities: [lt-furnace]     # by Lattice's id, or a reference such as `element=home/furnace`
 
 What it holds to:
 
@@ -80,7 +80,7 @@ class Routine(Model):
     process: str = "task"
     queue: str | None = Field(None, min_length=1, description="Who has a step that names nobody")
     priority: Priority = Priority.NORMAL
-    entities: list[str] = Field(default_factory=list, description="The things it is about, by their Lattice ids")
+    entities: list[str] = Field(default_factory=list, description="The things it is about, by Lattice id or reference")
     within: str | None = Field(None, description="Each step is due this long after the case opened, whatever its own time limit")
 
     @field_validator("at", mode="before")
@@ -256,6 +256,9 @@ class Routines:
         return [c for c in out if c]
 
     async def _open(self, name: str, routine: Routine, due: datetime, seen: str | None) -> str | None:
+        things, lost = await self.svc.lattice.ids(routine.entities, namespace=self.svc.project(self.sites[name]))
+        if lost:
+            log.warning("routine %s opens without %s, which Lattice doesn't say", name, ", ".join(lost))
         with self.db.transaction():
             if not self.db.execute(  # another process on the same store may have been first
                 "UPDATE dispatch_routines SET seen = ?, last = ? WHERE name = ? AND seen = ?", (iso(due), iso(due), name, seen)
@@ -264,7 +267,7 @@ class Routines:
             case = await self.svc.start_case(
                 routine.process,
                 routine.called(due, self._zone(routine)),
-                entities=routine.entities,
+                entities=things,
                 data={"routine": name, "planned": iso(due)},
                 priority=routine.priority,
                 key=None if routine.each else f"routine:{name}",

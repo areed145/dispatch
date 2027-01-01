@@ -155,6 +155,23 @@ class Lattice:
         await asyncio.gather(*(self._one(ns, p) for p in places if again or (ns, p) not in self._places))
         return {p: self._places[ns, p] for p in places}
 
+    async def ids(self, things: list[str], *, namespace: str | None = None) -> tuple[list[str], list[str]]:
+        """The ids of things that a setup names, each by its id or by a reference such as ``element=northfield/W-1``, and the
+        references that name no one thing or can't be asked about now. Work about them opens all the same: this never raises,
+        and never takes longer than ``timeout`` in all."""
+        ns, refs = namespace or self.link.namespace, [t for t in things if "=" in t]
+        found: dict[str, str | None] = {}
+        if refs and self._asks("ids"):
+            try:
+                async with asyncio.timeout(self.link.timeout):  # one that named nothing may be there by now
+                    found = await self._resolve(ns, refs, again=any(self._places.get((ns, r)) is None for r in refs))
+            except Exception as err:
+                log.warning("Lattice didn't say which things are %s: %s", ", ".join(refs), _plain(err))
+                self._leave("ids")
+                found = {r: self._places.get((ns, r)) for r in refs}  # what it said before
+        ids = [found.get(t) if "=" in t else t for t in things]
+        return list(dict.fromkeys(i for i in ids if i)), [r for r in refs if not found.get(r)]
+
     async def area(
         self, entities: list[str], places: list[str], hierarchy: str | None = None, *, namespace: str | None = None
     ) -> Found:

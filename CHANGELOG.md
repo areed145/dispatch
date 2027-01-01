@@ -9,6 +9,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 - A real person can take a seat in an exercise (#209, areed145/relay#745): whoever puts themselves on call for one of its roles hears its pages for as long as that
   lasts. Nobody else can turn that on for them. A caller for exercises can end an override of a role that is only its sites'.
+- The console's project picker shows a project's label where there is one, and its name where there isn't (areed145/relay#798). The file is Relay's, the same in every piece.
 - This node's own site can go by Badge's list too (areed145/relay#752), which has the real people who can sign in. Somebody whose account is off or gone is no
   longer paged or given work, and a step can't be handed to a name that nobody has, also with `sign_in` (#192).
 - A bad reading on a round opens a case of its own (areed145/relay#786): `findings` on a step says what a field of its form must not be, by `low`, `high` or
@@ -17,6 +18,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 - Work that starts by the clock (areed145/relay#784): `routines` in the config file or a site's setup open a case at a time of day, on days of the week or
   every so many days, weeks, months or years, by the site's own clock. `GET /routines` and `list_routines` in MCP say what comes next. Nothing starts by the
   clock without one.
+- The things of a routine or a finding can be named by a reference, such as `element=northfield/NCS-A` (#200), as a site's setup doesn't know Lattice's ids.
 - A routine with `each: true` opens a case of its own every time, as for a daily report, also while the last one is open (areed145/relay#789). `{date}` in a
   routine's title is the day it is for.
 - The lake's config says when the air filters at both homes are due (#198), and a routine in a config file can be for another `site` that the node works.
