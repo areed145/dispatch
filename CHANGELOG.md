@@ -9,6 +9,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 - A site can go by Badge's list of who acts there (areed145/relay#755): `badge.url` and `badge.sites`. A setup or a hand-off can't name somebody who isn't on
   it. Somebody switched off gets no work or pages, and their steps go back in the queue. Dispatch keeps a copy, so nothing waits on Badge.
+- `dispatch mcp --transport http` takes `--host` (areed145/relay#738), so that agents on other machines can reach it. It doesn't start on an address open to
+  others without `http.callers`.
 - Several teams can work one case at the same time (areed145/relay#579): a `branch` on a step. Branches that stand together open together, each step with its own
   queue, time limit, page and escalation, and the step after them waits for all of them. An open task says which other teams' steps the case waits for (`beside`).
   Where a hub shows another site's work, update the hub first.
