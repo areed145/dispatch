@@ -198,6 +198,46 @@ async def test_one_that_fails_is_tried_again_and_keeps_no_other_back(monkeypatch
     assert [svc.case(c).title for c in await svc.routines.sweep(due)] == ["bad"]
 
 
+async def test_each_day_has_a_report_of_its_own() -> None:
+    report = ROUND | {"title": "Report {date}", "each": True, "timezone": "America/Chicago", "at": "20:00"}
+    svc = node(routines={"report": report})
+    due = svc.routines.find()[0].next
+    assert due
+    day = due.astimezone(CHICAGO).date()
+    [first] = await svc.routines.sweep(due)
+    [second] = await svc.routines.sweep(due + DAY)
+    assert [svc.case(c).title for c in (first, second)] == [f"Report {day}", f"Report {day + DAY}"]
+    assert svc.case(first).occurrences == 1
+    later = await svc.routines.sweep(due + 4 * DAY + timedelta(hours=2))  # it was down for two of them
+    assert [svc.case(c).title for c in later] == [f"Report {day + n * DAY}" for n in (2, 3, 4)]
+    assert await svc.routines.sweep(due + 4 * DAY + timedelta(hours=3)) == []
+
+
+async def test_reports_missed_go_back_a_week_at_most_and_a_rare_one_isnt_lost() -> None:
+    yearly = ROUND | {"each": True, "every": "1y", "since": "2026-12-01"}
+    svc = node(routines={"report": ROUND | {"each": True}, "yearly": yearly})
+    start = utc("2026-11-30T00:00")
+    since(svc, start)
+    opened = [svc.case(c).data["routine"] for c in await svc.routines.sweep(utc("2027-01-05T07:00"))]
+    assert opened.count("report") == 7 and opened.count("yearly") == 1
+
+
+async def test_one_report_that_fails_keeps_the_later_ones_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = node(routines={"report": ROUND | {"each": True}})
+    since(svc, now() - 3 * DAY)
+    start, calls = svc.start_case, []
+
+    async def once(*a: Any, **kw: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("the store is busy")
+        return await start(*a, **kw)
+
+    monkeypatch.setattr(svc, "start_case", once)
+    assert len(await svc.routines.sweep()) == 1
+    assert len(await svc.routines.sweep()) == 2
+
+
 # -- whose it is -------------------------------------------------------------------------------------------------
 async def test_a_setup_brings_and_takes_its_routines() -> None:
     svc = node()

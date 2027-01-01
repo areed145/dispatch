@@ -40,6 +40,32 @@ claimed, pages whoever its queue's [escalation](paging.md) names, runs late and 
 
 `GET /routines` and the MCP tool `list_routines` say when each opens a case next, when it last came due, and whether that case is still open.
 
+## A report every day
+
+Tuesday's report isn't Monday's, however late Monday's is. With `each: true` every time has a case of its own, and `{date}` in the title is the day it
+is for, by the site's clock. After Dispatch was down, each time that was missed gets its case too, up to a week back.
+
+```yaml
+routines:
+  daily-report:
+    title: "Daily report, {date}"
+    at: "06:30"
+    each: true
+    process: daily-report
+processes:
+  daily-report:
+    steps:
+      - {name: draft, title: "Write the daily report: what happened in the last 24 hours, what is still open, and what to watch today", agent: seer, sla: 15m, escalate_to: foreman}
+      - name: sign
+        title: Correct the draft and sign it
+        role: foreman
+        sla: 2h
+        form: {type: object, required: [report], properties: {report: {type: string, title: The report as it goes out}}}
+```
+
+[Seer](https://areed145.github.io/seer/explanation/dispatch/) works the first step, and its answer is on it. When it doesn't within the `sla`, the step goes to the
+role under `escalate_to`. The case keeps what was signed, by whom and when.
+
 ## Whose it is
 
 A routine is its site's: the one whose setup has it, or the one it names under `site` in a config file. So its case is part of that site's project, and an exercise's is marked as one. A site with a Dispatch of its own has
@@ -50,5 +76,4 @@ its routines there. Its hub opens nothing for it, and says so in its health chec
 - **Counting from when it was last done,** or by running hours ([relay#524](https://github.com/areed145/relay/issues/524)).
 - **A bad reading on a round** that opens a case of its own ([relay#524](https://github.com/areed145/relay/issues/524)).
 - **A date in a record,** such as an inspection that is overdue ([relay#516](https://github.com/areed145/relay/issues/516)).
-- **Reports** that are due by a date and signed by a person ([relay#529](https://github.com/areed145/relay/issues/529)). Each needs its own
-  case, also while the last one is open.
+- **A report as a page,** with figures that lead to their records ([relay#529](https://github.com/areed145/relay/issues/529)).
