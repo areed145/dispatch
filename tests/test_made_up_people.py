@@ -18,6 +18,7 @@ from dispatch.rules import RuleChange
 from dispatch.service import DispatchService, WorkError
 from dispatch.setups import Setup
 
+from .test_paging import pages
 from .test_projects import FIELD, HOME, PRACTICE, alarm, deliver, node
 
 CREW = PRACTICE | {"roles": {"nora": ["pumper"], "omar": ["pumper"]}}
@@ -186,3 +187,27 @@ async def test_what_follows_an_exercises_case_is_part_of_the_exercise() -> None:
         await svc.look_back(case.id, who, said)
     follow = {c.data["follow_up_of"]: c.exercise for c in svc.cases() if "follow_up_of" in c.data}
     assert follow == {field.id: True, house.id: False}
+
+
+async def test_a_real_person_who_takes_a_seat_hears_the_exercise_and_nobody_else_can_make_them() -> None:
+    """areed145/relay#745"""
+
+    async def rings(svc: DispatchService, alert: str) -> tuple[list[str], bool]:
+        await deliver(svc, alarm(alert, "lake", site="field", record=alert))
+        svc.page()
+        last = [p for p in pages(svc) if p["event"] == "requested"][-1]
+        return last["to"], last["quiet"]
+
+    svc, _, _ = await both()
+    await svc.override("pumper", "adam", "kate", ends=SOON)
+    assert await rings(svc, "f-2") == (["adam"], True)
+    [o] = svc.overrides()
+    await svc.restore(o.id, "nora")
+    o = await svc.override("pumper", "adam", "adam", ends=SOON)
+    assert await rings(svc, "f-3") == (["adam"], False)
+    assert svc.seated("field") == {"adam"} and svc.seated("lake") == set()
+    await svc.restore(o.id, "nora")
+    assert await rings(svc, "f-4") == (["nora", "omar"], True)
+    await svc.set_up("field", Setup.model_validate(CREW | {"exercise": True, "roles": {"nora": ["pumper", "on-call"]}}), "adam")
+    await svc.override("on-call", "adam", "adam", ends=SOON)  # a shift of real work, which an exercise has a role for too
+    assert svc.seated("field") == set()

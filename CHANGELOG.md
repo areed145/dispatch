@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A real person can take a seat in an exercise (#209, areed145/relay#745): whoever puts themselves on call for one of its roles hears its pages for as long as that
+  lasts. Nobody else can turn that on for them. A caller for exercises can end an override of a role that is only its sites'.
 - The console's project picker shows a project's label where there is one, and its name where there isn't (areed145/relay#798). The file is Relay's, the same in every piece.
 - This node's own site can go by Badge's list too (areed145/relay#752), which has the real people who can sign in. Somebody whose account is off or gone is no
   longer paged or given work, and a step can't be handed to a name that nobody has, also with `sign_in` (#192).
