@@ -13,7 +13,8 @@ from dispatch.cli import main
 from dispatch.db import now
 from dispatch.service import DispatchService
 
-from .test_paging import _svc, after, alert, command, deliver, pages
+from .test_paging import GAS, _svc, after, alert, command, deliver, looks, pages
+from .test_visits import field, out, rung
 
 
 async def _put_back(s: DispatchService) -> DispatchService:
@@ -71,12 +72,46 @@ async def test_a_backlog_is_as_old_as_its_alarms_and_news_pages_at_once() -> Non
     await s.outbox.stop()
 
 
+async def test_what_is_new_about_an_old_case_pages_at_once() -> None:
+    """Its next step, a more urgent alarm that joins it, and a command that waits for approval."""
+    steps = looks({"name": "look", "role": "on-call"}, {"name": "fix", "role": "on-call"})
+    s = await _svc(**steps)
+    await deliver(s, alert("opened", "a-0", "ent_ROOT", priority="high"))
+    [case] = s.cases()
+    s.page()
+    s.rebuilt.wait(now(), after(hours=1))
+    was = len(pages(s))
+    await deliver(s, alert("opened", "a-2", "ent_2", **GAS))
+    await deliver(s, command("requested", case.correlation))
+    s.page()
+    assert sorted(p["title"] for p in pages(s)[was:] if p["event"] == "requested") == ["Approve boiler.reset", "Gas at GL-12"]
+    was = len(pages(s))
+    await s.accept(case.id, "adam")  # which is the first step
+    fix = next(t for t in s.case_detail(case.id)["tasks"] if t["step"] == "fix")
+    if fix["assignee"]:
+        await s.release(fix["id"], fix["assignee"])
+    s.page(after(minutes=2))
+    assert any(p.get("task_id") == fix["id"] for p in pages(s)[was:] if p["event"] == "requested")
+    await s.outbox.stop()
+
+
+async def test_somebody_who_isnt_heard_from_is_never_kept_quiet() -> None:
+    svc, _ = await field()
+    await out(svc)
+    due = now() + timedelta(minutes=60)
+    svc.rebuilt.wait(due + timedelta(minutes=5), due + timedelta(hours=1))
+    await svc.visits.sweep(due + timedelta(minutes=11))
+    assert any("hasn't checked in" in title for title, _ in await rung(svc))
+
+
 def test_the_command_lists_what_to_look_at(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     conf = tmp_path / "d.yaml"
     conf.write_text(json.dumps({"site": "lake", "store": f"sqlite:///{tmp_path}/d.db", "relay": {"enabled": False}}))
     with pytest.raises(SystemExit, match="time zone"):
         main(["-c", str(conf), "rebuilt", "--stopped", "2027-01-01T14:05"])
-    main(["-c", str(conf), "rebuilt", "--stopped", "2027-01-01T14:05-06:00"])
+    with pytest.raises(SystemExit, match="still to come"):
+        main(["-c", str(conf), "rebuilt", "--stopped", after(hours=6).isoformat()])
+    main(["-c", str(conf), "rebuilt", "--stopped", "2026-10-01T14:05-06:00"])
     said = json.loads(capsys.readouterr().out)
-    assert said["stopped"] == "2027-01-01T20:05:00.000+00:00" and said["cases"] == []
+    assert said["stopped"] == "2026-10-01T20:05:00.000+00:00" and said["cases"] == []
     main(["-c", str(conf), "rebuilt", "--done"])

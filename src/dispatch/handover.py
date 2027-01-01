@@ -682,10 +682,10 @@ class Handovers:
         self._record("escalated", h, "sla")
         holder = h.tasks[0].holder if h.task_id else h.by
         still = f"{h.size().capitalize()}: still {holder}'s." if holder else "It is still in its queue."
-        self._page(h, f"{h.to} hasn't accepted your handover", still, person=h.by)
+        self._page(h, f"{h.to} hasn't accepted your handover", still, person=h.by, began=h.offered)
         unreal = self._exercise(h)
         if self.cfg.escalate_to and (unreal is None or self.svc.has_role(unreal, self.cfg.escalate_to)):
-            self._page(h, f"{h.to} hasn't accepted {h.by}'s handover", still, queue=self.cfg.escalate_to)
+            self._page(h, f"{h.to} hasn't accepted {h.by}'s handover", still, queue=self.cfg.escalate_to, began=h.offered)
         return True
 
     # -- telling -----------------------------------------------------------------------------------------------
@@ -736,10 +736,15 @@ class Handovers:
             actor=actor,
         )
 
-    def _page(self, h: Handover, title: str, message: str, *, person: str | None = None, queue: str | None = None) -> None:
+    def _page(
+        self, h: Handover, title: str, message: str, *, person: str | None = None, queue: str | None = None,
+        began: datetime | None = None,
+    ) -> None:  # fmt: skip
         if self.svc.paging:
             entities, correlation = self._about(h)
-            data = {"handover_id": h.id, "entities": entities, "correlation": correlation}
+            data: dict[str, Any] = {"handover_id": h.id, "entities": entities, "correlation": correlation}
+            if began:
+                data |= {"began": iso(began)}
             if (unreal := self._exercise(h)) is not None:
                 data["exercise"] = unreal
             self.svc.paging.tell(h.id, "handover", title, message, person=person, queue=queue, data=data)

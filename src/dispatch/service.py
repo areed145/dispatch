@@ -3802,7 +3802,7 @@ class DispatchService:
             )
             for r in rows:
                 task, case = _task(r), self.case(r["case_id"])
-                if self.shelf.aside(case) or self.rebuilt.quiet(case, at):
+                if self.shelf.aside(case) or self.rebuilt.quiet_step(case, task, at):
                     continue
                 to = r["escalate_to"]
                 if str(to or "").startswith("agent:") and self._undecided(case, task) is not None:

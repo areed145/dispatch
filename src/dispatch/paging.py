@@ -446,7 +446,8 @@ class Paging:
             case=case,
             title=start["title"],
             message=message,
-            data={"alert": alert, "queues": [start.get("to"), start.get("queue")], "afresh": afresh},
+            data={"alert": alert, "queues": [start.get("to"), start.get("queue")], "afresh": afresh,
+                  "began": (start.get("source") or {}).get("time")},  # fmt: skip
             priority=priority,
             published=parse_time((start.get("source") or {}).get("sent")),
             prefix=RAISED,
@@ -500,9 +501,7 @@ class Paging:
         After Dispatch was put back from a backup, every page about what began before the old one stopped waits a while."""
         if r["state"] == "clearing":
             return False
-        if r["case_id"] is None and self.svc.rebuilt.quiet_page(r, at):
-            return True
-        if r["case_id"] and self.svc.rebuilt.quiet(self.svc.case(r["case_id"]), at):
+        if self.svc.rebuilt.quiet_page(r, self.svc.case(r["case_id"]) if r["case_id"] else None, at):
             return True
         if r["reason"] == "event" and not r["id"].startswith(RAISED):
             about = loads(r["data"])
@@ -569,7 +568,7 @@ class Paging:
         whose = "You" if note.by == note.holder else note.by
         what = case.title if case else note.entity_name
         about = f"{what}. " if what else ""
-        data = {"note_id": note.id, "site": self.svc.cfg.site}
+        data = {"note_id": note.id, "site": self.svc.cfg.site, "began": iso(note.remind)}
         if case is None and (site := self.svc.exercise_of(note.holder)) is not None:
             data["exercise"] = site
         self._add(

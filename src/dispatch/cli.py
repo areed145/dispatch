@@ -120,6 +120,8 @@ def _rebuilt(cfg: Config, a: argparse.Namespace) -> None:
         sys.exit(f"dispatch: {e}")
     if stopped is None or stopped.tzinfo is None:
         sys.exit("dispatch: say with --stopped when the old Dispatch stopped, with its time zone: 2027-01-01T14:05-06:00")
+    if stopped > now():
+        sys.exit(f"dispatch: {a.stopped} is still to come, and alarms until then would page nobody")
     svc.rebuilt.wait(stopped, until := now() + wait)
     look = [c for c in svc.cases(state=CaseState.OPEN, limit=10_000) if c.copied is None and began(c) <= stopped]
     print(json.dumps({"stopped": iso(stopped), "until": iso(until), "cases": [

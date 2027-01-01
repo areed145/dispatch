@@ -5,19 +5,20 @@ tell those from the ones that really wait, except a person. So whoever rebuilt i
 while nothing that began before then pages or runs late. They go through the cases and close what is done. Whatever is left
 when the time is over pages as it always did, so a case that was forgotten isn't lost.
 
-What began later is news, also when there was no Dispatch to hear it, and pages at once.
+What began later is news, also about an old case and when there was no Dispatch to hear it, and pages at once.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from .db import Database, iso, loads, now, parse_time
 
 if TYPE_CHECKING:
-    from .models import Case
+    from .models import Case, Task
 
+AT_ONCE = timedelta(seconds=2)  # a case and its first step open together
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_rebuilt (
   id      INTEGER PRIMARY KEY,
@@ -53,12 +54,25 @@ class Rebuilt:
         r = self.db.one("SELECT stopped FROM dispatch_rebuilt WHERE until > ?", (iso(at or now()),))
         return parse_time(r["stopped"]) if r else None
 
-    def quiet(self, case: Case, at: datetime | None = None) -> bool:
-        stopped = self.stopped(at)
-        return stopped is not None and began(case) <= stopped
+    def _quiet(self, case: Case, since: datetime, stopped: datetime) -> bool:
+        """Whether something about a case that came up at ``since`` is from before. A backlog opens its case and the first step
+        just now, about an alarm that is as old as it says; any step after that is news. Somebody who isn't heard from is never
+        kept quiet: one page too many is the smaller mistake."""
+        if "_not_heard" in case.data:
+            return False
+        backlog = case.opened > stopped >= began(case) and since - case.opened < AT_ONCE
+        return since <= stopped or backlog
 
-    def quiet_page(self, page: dict[str, Any], at: datetime | None = None) -> bool:
-        """Whether a page about no case waits: another piece's event that came before the old Dispatch stopped."""
+    def quiet_step(self, case: Case, task: Task, at: datetime | None = None) -> bool:
+        """Whether a step isn't late for now: it was there before the old Dispatch stopped."""
         stopped = self.stopped(at)
-        since = parse_time(loads(page["data"]).get("began") or page["created"])
-        return stopped is not None and since is not None and since <= stopped
+        return stopped is not None and self._quiet(case, task.created, stopped)
+
+    def quiet_page(self, page: dict[str, Any], case: Case | None, at: datetime | None = None) -> bool:
+        """Whether a page waits. It goes by what it is about, so what is new about an old case rings."""
+        if (stopped := self.stopped(at)) is None:
+            return False
+        said, since = loads(page["data"]).get("began"), parse_time(page["created"])
+        if said or case is None or since is None:
+            return (parse_time(said) or since or stopped) <= stopped
+        return self._quiet(case, since, stopped)
