@@ -23,6 +23,7 @@ from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.theme import Theme
 from textual.widget import Widget
@@ -625,9 +626,10 @@ class DispatchConsole(Picking[None]):
     @work(exclusive=True, group="poll")
     async def poll(self) -> None:
         """Read the current tab now and then every few seconds."""
-        while True:
-            await self._read(self.tab)
-            await asyncio.sleep(self.every)
+        with contextlib.suppress(NoMatches):  # the console closed before the answer came
+            while True:
+                await self._read(self.tab)
+                await asyncio.sleep(self.every)
 
     async def _read(self, tid: str) -> None:
         try:
@@ -747,13 +749,14 @@ class DispatchConsole(Picking[None]):
     @work(exclusive=True, group="detail")
     async def _fetch(self, tid: str, key: str, case_id: str) -> None:
         await asyncio.sleep(0.15)  # rows passed on the way to another aren't read
-        try:
-            got = await self.server.get(f"/cases/{case_id}")
-        except Unreachable as e:
-            self.say(str(e), BAD)
-            return
-        if self.shown.get(tid) == key:
-            self._base(f"#{tid}-detail", Static).update(C.case_view(got))
+        with contextlib.suppress(NoMatches):  # the console closed before the answer came
+            try:
+                got = await self.server.get(f"/cases/{case_id}")
+            except Unreachable as e:
+                self.say(str(e), BAD)
+                return
+            if self.shown.get(tid) == key:
+                self._base(f"#{tid}-detail", Static).update(C.case_view(got))
 
     @on(DataTable.RowHighlighted)
     def _moved(self, ev: DataTable.RowHighlighted) -> None:

@@ -573,3 +573,25 @@ async def test_closing_a_case_says_what_is_still_on_and_can_set_it_aside_or_leav
         assert svc.case_detail(cases["a-3"])["opens_again"]
         await pick(app, p, "cases", cases["a-3"])
         assert "a case opens again at" in shown(app, "#cases-detail")
+
+
+@pytest.mark.parametrize("path", ["/cases/", "/api/projects"])
+async def test_an_answer_that_comes_once_its_pane_is_gone_does_nothing(console: Make, path: str) -> None:
+    app = console(tab="cases")
+    asked, go_on, get = asyncio.Event(), asyncio.Event(), app.server.get
+
+    async def slow(where: str, **params: Any) -> Any:
+        if where.startswith(path):
+            asked.set()
+            await go_on.wait()
+        return await get(where, **params)
+
+    async with app.run_test(size=(120, 40)) as p:
+        await settle(app, p)
+        app.server.get = slow  # type: ignore[method-assign]
+        app.shown.clear()
+        await p.press("r")
+        await asyncio.wait_for(asked.wait(), 10)
+        await app.screen.query("#tabs").remove()  # as when the console closes before the answer is here
+        go_on.set()
+        await p.pause(0.3)
