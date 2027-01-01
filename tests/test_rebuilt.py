@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,7 +14,7 @@ from dispatch.cli import main
 from dispatch.db import now
 from dispatch.service import DispatchService
 
-from .test_paging import GAS, _svc, after, alert, command, deliver, looks, pages
+from .test_paging import GAS, RULE, _svc, after, alert, command, deliver, looks, pages
 from .test_visits import field, out, rung
 
 
@@ -92,6 +93,23 @@ async def test_what_is_new_about_an_old_case_pages_at_once() -> None:
         await s.release(fix["id"], fix["assignee"])
     s.page(after(minutes=2))
     assert any(p.get("task_id") == fix["id"] for p in pages(s)[was:] if p["event"] == "requested")
+    await s.outbox.stop()
+
+
+@pytest.mark.parametrize("again", [{"root_entity": "ent_ROOT"}, {"key": "trip"}])
+async def test_a_new_alarm_that_joins_an_old_case_rings_once(again: dict[str, Any]) -> None:
+    """The case may have been closed since the backup, and then this alarm would have had one of its own."""
+    s = await _svc(triggers=[RULE | {"key": ["data.key"]}] if "key" in again else [RULE])
+    await deliver(s, alert("opened", "a-0", "ent_ROOT", **again))
+    s.page()
+    s = await _put_back(s)
+    s.rebuilt.wait(now(), after(hours=1))
+    was = len(pages(s))
+    for i in range(1, 4):
+        await deliver(s, alert("opened", f"a-{i}", "ent_ROOT", **again))
+    s.page(after(minutes=2))
+    assert len(s.cases()) == 1
+    assert [p["title"] for p in pages(s)[was:] if p["event"] == "requested"] == ["Alarm a-1"]
     await s.outbox.stop()
 
 

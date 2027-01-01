@@ -76,3 +76,12 @@ class Rebuilt:
         if said or case is None or since is None:
             return (parse_time(said) or since or stopped) <= stopped
         return self._quiet(case, since, stopped)
+
+    def is_news(self, case: Case, time: str | None) -> bool:
+        """Whether an alarm that joins a case has to ring for itself: it is new, the case is from before, so that its own page
+        waits, and no other alarm of it rang since. A flood rings once."""
+        stopped, since = self.stopped(), parse_time(time)
+        if stopped is None or since is None or not began(case) <= stopped < since:
+            return False
+        rang = "SELECT id FROM dispatch_pages WHERE case_id = ? AND ref LIKE ? AND created > ?"
+        return self.db.one(rang, (case.id, "raised:%", iso(stopped))) is None

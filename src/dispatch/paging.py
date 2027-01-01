@@ -542,6 +542,7 @@ class Paging:
                     person=person,
                     title=f"Still open: {case.title}",
                     message=f"{ended}{was.by} {what} until {self._clock(was.until)}: {was.reason}",
+                    data={} if ended else {"began": iso(was.until)},
                     priority=case.priority,
                 )
         if people and all(t.assignee for t in steps):
@@ -563,6 +564,12 @@ class Paging:
             afresh=True,
         )
 
+    def after_rebuild(self, case: Case, alert: str, start: dict[str, Any]) -> None:
+        """A new alarm joined a case whose own page waits, because Dispatch was put back from a backup. It rings as a raised
+        one does."""
+        message = f"It went off in a case from before Dispatch was put back from a backup: {case.title}"
+        self._rings(case, alert, start, case.priority, message, afresh=True)
+
     def remind_of(self, note: ShiftNote, case: Case | None) -> None:
         """What its holder wanted to be reminded of, or took over with a shift."""
         whose = "You" if note.by == note.holder else note.by
@@ -582,7 +589,7 @@ class Paging:
             data=data,
         )
 
-    def fell_due(self, case: Case, ref: str, by: str, reason: str) -> None:
+    def fell_due(self, case: Case, ref: str, by: str, reason: str, due: datetime) -> None:
         """A repair is due and no step is a person's: whoever put it off hears."""
         self._add(
             f"due:{ref}",
@@ -591,6 +598,7 @@ class Paging:
             person=by,
             title=f"Due now: {case.title}",
             message=f"You put its repair off until today: {reason}",
+            data={"began": iso(due)},
             priority=case.priority,
         )
 

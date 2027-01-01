@@ -32,6 +32,7 @@ dispatch rebuilt --stopped 2027-01-01T14:05-06:00
 ```
 
 with the time at which the old Dispatch stopped. For an hour (`--wait`), nothing that began before then is late or pages anyone,
-also when a site sends it again. What began later pages at once. The command prints the open cases it is about, as JSON, to go
+also when a site sends it again. What began later pages at once, also when it joins one of those
+cases, and so does the next step once somebody, or an agent, did one of theirs. Somebody who is late to check in is never kept quiet. The command prints the open cases it is about, as JSON, to go
 through and close where the work is done. `dispatch rebuilt --done` ends the wait early. What is still open then pages as it
 always did.

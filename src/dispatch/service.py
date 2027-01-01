@@ -2529,8 +2529,12 @@ class DispatchService:
     def _no_longer_quiet(self, case: Case, was: Aside | None, member: str, start: dict[str, Any], about: list[str]) -> None:
         """An alarm joined a case. When a person had set that aside and this alarm isn't part of it, somebody hears now: the
         case's page was answered long ago, and its steps may not be due for weeks. While a repair is put off, so does each one
-        after it, once for as long as it is on."""
+        after it, once for as long as it is on. So it is with an old case after Dispatch was put back from a backup: its own page
+        waits, and it may well have been closed since."""
         if not self.paging or self.shelf.aside(case) is not None:
+            return
+        if was is None and self.rebuilt.is_news(case, (start.get("source") or {}).get("time")):
+            self.paging.after_rebuild(case, member, start)
             return
         alarm, site = start.get("alarm"), (start.get("source") or {}).get("site") or case.site
         if was is None:
