@@ -23,7 +23,8 @@ What it holds to:
 - A routine that is new, or whose time was changed, counts from now. Sending a setup opens nothing by itself.
 - Each time opens one case, once. After Dispatch was down, the last time that was missed opens late, and any before it
   are passed over: one round that is late is work, and a week of them is noise.
-- While the case of the last time is still open, no second one opens. The open one is counted again.
+- While the case of the last time is still open, no second one opens. The open one is counted again. With ``each: true`` every
+  time has a case of its own, as for a report: also those missed, up to a week back. ``{date}`` in a title is the day it is for.
 - A time that the clock skips in spring opens an hour later, and one that it has twice in autumn opens the first time.
 """
 
@@ -62,17 +63,19 @@ CREATE TABLE IF NOT EXISTS dispatch_routines (
 
 _EVERY = re.compile(r"^([1-9]\d{0,3})(d|w|mo|y)$")
 LONGEST = 3660  # days between two times: ten years
+BACK = timedelta(days=7)  # how long ago a missed time may be that still gets a case of its own
 
 
 class Routine(Model):
     """When it opens a case, and which."""
 
-    title: str = Field(min_length=1, description="What the case is called")
+    title: str = Field(min_length=1, description="What the case is called; `{date}` is the day it is for")
     at: Annotated[list[str], Field(min_length=1)] = Field(description="The times of day, such as 06:00")
     days: list[str] = Field(default_factory=list, description="The days of the week; every day when left out")
     every: str | None = Field(None, description="Days, weeks, months or years apart instead, such as 90d, 2w, 1mo or 1y")
     since: date | None = Field(None, description="The first day, from which `every` counts")
     timezone: str | None = Field(None, description="The clock it goes by; its site's when left out")
+    each: bool = Field(False, description="Every time has a case of its own, also while the last one is open")
     site: str | None = Field(None, description="In a config file: the site it is for, when that isn't the node's own")
     process: str = "task"
     queue: str | None = Field(None, min_length=1, description="Who has a step that names nobody")
@@ -154,6 +157,22 @@ class Routine(Model):
         """Its newest time that has come by ``at``."""
         return max((t for t in self._times(at, tz) if t <= at), default=None)
 
+    def missed(self, seen: datetime, at: datetime, tz: ZoneInfo) -> list[datetime]:
+        """The times to open a case for, of those after ``seen`` and up to ``at``, in order: the newest, or all with ``each``."""
+        last = self.last(at, tz)
+        if last is None or last <= seen:
+            return []
+        if not self.each:
+            return [last]
+        out, t = [], self.next(max(seen, at - BACK), tz)
+        while t is not None and t <= at:
+            out.append(t)
+            t = self.next(t, tz)
+        return out or [last]
+
+    def called(self, due: datetime, tz: ZoneInfo) -> str:
+        return self.title.replace("{date}", due.astimezone(tz).date().isoformat())
+
     def next(self, at: datetime, tz: ZoneInfo) -> datetime | None:
         """Its first time after ``at``."""
         return min((t for t in self._times(at, tz) if t > at), default=None)
@@ -175,10 +194,11 @@ class SeenRoutine(BaseModel):
     priority: Priority
     entities: list[str]
     within: str | None
+    each: bool
     next: datetime | None = Field(description="When it opens a case next; null where the site's own Dispatch does")
     last: datetime | None = Field(description="The last time it came due, whenever the case was opened")
     case_id: str | None = Field(description="The case of that time")
-    open: bool = Field(description="That case is still open, so the next time opens no other")
+    open: bool = Field(description="That case is still open, so the next time opens no other, but with `each`")
     exercise: bool = Field(description="The site isn't real")
 
 
@@ -225,16 +245,17 @@ class Routines:
             row = rows.get(name)
             if row is None or self.svc.sites.works(self.sites[name]):
                 continue
-            due = routine.last(at, self._zone(routine))
-            if due is None or due <= (parse_time(row["seen"]) or at):
-                continue
-            try:
-                out.append(await self._open(name, routine, due, row["seen"]))
-            except Exception:
-                log.exception("routine %s couldn't open its case of %s yet", name, iso(due))
+            seen = row["seen"]
+            for due in routine.missed(parse_time(seen) or at, at, self._zone(routine)):
+                try:
+                    out.append(await self._open(name, routine, due, seen))
+                except Exception:
+                    log.exception("routine %s couldn't open its case of %s yet", name, iso(due))
+                    break  # the later ones wait for it, or it would be passed over
+                seen = iso(due)
         return [c for c in out if c]
 
-    async def _open(self, name: str, routine: Routine, due: datetime, seen: str) -> str | None:
+    async def _open(self, name: str, routine: Routine, due: datetime, seen: str | None) -> str | None:
         with self.db.transaction():
             if not self.db.execute(  # another process on the same store may have been first
                 "UPDATE dispatch_routines SET seen = ?, last = ? WHERE name = ? AND seen = ?", (iso(due), iso(due), name, seen)
@@ -242,11 +263,11 @@ class Routines:
                 return None
             case = await self.svc.start_case(
                 routine.process,
-                routine.title,
+                routine.called(due, self._zone(routine)),
                 entities=routine.entities,
                 data={"routine": name, "planned": iso(due)},
                 priority=routine.priority,
-                key=f"routine:{name}",
+                key=None if routine.each else f"routine:{name}",
                 queue=routine.queue,
                 respond_within=parse_duration(routine.within) if routine.within else None,
                 actor=f"routine:{name}",

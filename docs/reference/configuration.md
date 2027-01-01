@@ -187,7 +187,8 @@ for a case only when the command was requested with the case's `correlation`, wh
 | `deferral.longest` | How long a [repair may be put off](../explanation/shelving.md#deferring-a-repair) (90d) |
 | `deferral.approve_by` | The role whose holder may do that. Any person, without it |
 | `routines.<name>` | A [case that opens by the clock](../explanation/routines.md). Nothing does without one. A site's setup takes the same keys |
-| `routines.<name>.title` | What the case is called. Needed |
+| `routines.<name>.title` | What the case is called. `{date}` in it is the day it is for. Needed |
+| `routines.<name>.each` | Every time has [a case of its own](../explanation/routines.md#a-report-every-day), also while the last one is open (false) |
 | `routines.<name>.at` | The time of day, such as `"06:00"`, or a list of them. Needed |
 | `routines.<name>.days` | The days of the week, such as `[mon, fri]` (every day) |
 | `routines.<name>.every`, `since` | Instead of `days`: how far apart, as `90d`, `2w`, `1mo` or `1y`, and the first day |
