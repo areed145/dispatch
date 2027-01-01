@@ -893,6 +893,12 @@ class DispatchService:
                 if t.name in theirs and isinstance(t, RuleTrigger) and (a := t.cfg.areas):
                     wrong, unasked = await self._misplaced(t, a, setup.namespace or run.cfg.lattice.namespace)
                     plan.warnings += wrong + ([unasked] if unasked else [])
+            named = [e for r in setup.routines.values() for e in r.entities]
+            its = (run.processes.get(p) for p in setup.processes)
+            steps = [s for p in its if isinstance(p, StepsProcess) for s in p.steps]
+            named += [e for s in steps for f in (s.findings or {}).values() for e in f.entities or []]
+            _, lost = await self.lattice.ids(named, namespace=setup.namespace)
+            plan.warnings += [f"Lattice knows no one thing by {e!r}, or can't be asked, so work opens without it" for e in lost]
             about = len(plan.warnings)  # those after these can name what is somebody else's
             plan.warnings += self._lost_rules(run) + self._changed_steps(run, setup) + self._lost_steps(run)
             plan.warnings += [
@@ -3240,6 +3246,7 @@ class DispatchService:
         is still on. When something the case took down isn't back, it waits for that (:mod:`dispatch.recovery`), unless
         ``close_anyway`` says why not."""
         result = result or {}
+        things = await self._things_found(task_id, result)  # Lattice is asked before the store is held
         with self.db.transaction():
             task, case = self._open_task_or_fail(task_id)
             self.theirs_too(by, case)
@@ -3259,12 +3266,25 @@ class DispatchService:
             elif (asked := self._undecided(case, task)) is not None:
                 choose = f": {', '.join(asked.options)}, or something else and why" if asked.options else ", and why"
                 raise WorkError(f"say what was decided on {task.title!r}{choose}")
-            await self._look_at(task, case, by, result)
+            await self._look_at(task, case, by, result, things)
             self.finish(task, case, by, result, stay_closed, close_anyway)
         self.page()
         return self.case_detail(case.id)
 
-    async def _look_at(self, task: Task, case: Case, by: str, result: dict[str, Any]) -> None:
+    async def _things_found(self, task_id: str, result: dict[str, Any]) -> dict[str, list[str]]:
+        """What the case about each bad reading is about, by field, where its finding says so."""
+        task, case = self._open_task_or_fail(task_id)
+        step, out = self._step_of(case, task), dict[str, list[str]]()
+        for field, f in ((step.findings if step else None) or {}).items():
+            if f.entities is not None and field in result and f.found(result[field]):
+                out[field], lost = await self.lattice.ids(f.entities, namespace=self.project(site_of(case)))
+                if lost:
+                    log.warning("the case about %s opens without %s, which Lattice doesn't say", field, ", ".join(lost))
+        return out
+
+    async def _look_at(
+        self, task: Task, case: Case, by: str, result: dict[str, Any], things: dict[str, list[str]]
+    ) -> None:
         """Open a case for each bad reading on a step's form, or count it on the one that is still open for the same reading."""
         step, out = self._step_of(case, task), []
         for field, f in ((step.findings if step else None) or {}).items():
@@ -3288,7 +3308,7 @@ class DispatchService:
             found = await self.start_case(
                 process,
                 (f.title or f"{label}: {{value}}").replace("{value}", shown),
-                entities=case.entities if f.entities is None else f.entities,
+                entities=things.get(field, case.entities),
                 data={"reading": reading},
                 priority=f.priority,
                 key=key,
