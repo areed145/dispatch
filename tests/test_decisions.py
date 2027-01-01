@@ -38,7 +38,8 @@ ALARMS: dict[str, Any] = {
 
 
 def config(**kw: Any) -> Config:
-    raw = {"site": "lake", "store": "memory", "processes": {"cold": COLD}, "triggers": [ALARMS], "roles": {"adam": ["ops"]}}
+    raw: dict[str, Any] = {"site": "lake", "store": "memory", "processes": {"cold": COLD}, "triggers": [ALARMS]}
+    raw["roles"] = {"adam": ["ops"], "kim": []}
     return Config.model_validate(raw | kw)
 
 

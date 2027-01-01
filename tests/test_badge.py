@@ -24,7 +24,8 @@ CREW = PRACTICE | {"roles": {"nora": ["pumper"], "omar": ["pumper"]}, "on_call":
 class FakeBadge:
     """Badge's ``GET /api/actors``, for one site."""
 
-    def __init__(self, *names: str) -> None:
+    def __init__(self, *names: str, project: str = "field", made_up: bool = True) -> None:
+        self.about = {"project": project, "made_up": made_up}
         self.people = {n: True for n in names}
         self.down = False
 
@@ -33,7 +34,7 @@ class FakeBadge:
             raise httpx.ConnectError("no route")
         assert request.headers["authorization"] == "Bearer reads"
         site = request.url.params["site"]
-        more = {"kind": "person", "made_up": True, "site": site, "project": "field", "listed": True, "added": "x"}
+        more = {"kind": "person", "site": site, **self.about, "listed": True, "added": "x"}
         return httpx.Response(200, json={"items": [{"name": n, "active": on, **more} for n, on in self.people.items()]})
 
 
