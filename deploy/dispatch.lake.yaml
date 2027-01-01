@@ -78,7 +78,29 @@ retrospectives:
   alerts: 3
   unconfirmed: true
 
+# What starts by the clock. Only what Adam asked for: nothing else may open or page by itself here.
+routines:
+  lake-filter:
+    title: Change the air filter at the lake
+    at: "10:00"
+    every: 90d
+    since: 2027-04-01               # 90 days after January 1, 2027
+    process: chore
+  hewie-filter:
+    title: Change the air filter at Hewie
+    site: hewie
+    timezone: America/New_York
+    at: "10:00"
+    every: 1y
+    since: 2027-01-31
+    process: chore
+
 processes:
+  # Something to do around a house. One page that it is there, and one more if it is still open two weeks later.
+  chore:
+    description: Do something that is due at a house
+    steps:
+      - {name: do, title: "Do it, then mark it done", person: adam, sla: 14d}
   # Release 1: an alarm is triaged by whoever is on call (paged through the notify bridge), then responded to by
   # whoever accepted it, and closes when Sigint clears the alarm.
   alarm:

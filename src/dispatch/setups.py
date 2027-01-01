@@ -213,6 +213,8 @@ def merge(file: Config, setups: dict[str, Setup]) -> Config:
             triggers.append(raw)
         for name, routine in s.routines.items():
             take("routine", name, who)
+            if routine.site not in (None, site):
+                raise WorkError(f"routine {name!r} of {who} is for {routine.site}: give it to that site's setup")
             routines[name] = routine.model_copy(update={"timezone": routine.timezone or s.on_call.timezone})
         for person, held in s.roles.items():
             roles[person] = list(dict.fromkeys([*roles.get(person, []), *held]))

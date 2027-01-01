@@ -192,6 +192,7 @@ for a case only when the command was requested with the case's `correlation`, wh
 | `routines.<name>.days` | The days of the week, such as `[mon, fri]` (every day) |
 | `routines.<name>.every`, `since` | Instead of `days`: how far apart, as `90d`, `2w`, `1mo` or `1y`, and the first day |
 | `routines.<name>.timezone` | The clock it goes by (`on_call.timezone`) |
+| `routines.<name>.site` | The site it is for, in the config file of a node that works several (the node's own). Give it a `timezone` too when that site has another clock |
 | `routines.<name>.process` | The process it starts (`task`, one step) |
 | `routines.<name>.queue` | Who has a step that names nobody (`default_queue`) |
 | `routines.<name>.priority`, `entities` | The case's priority (normal), and the things it is about, by their Lattice ids |
