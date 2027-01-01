@@ -7,6 +7,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The console's project picker shows a project's label where there is one, and its name where there isn't (areed145/relay#798). The file is Relay's, the same in every piece.
 - This node's own site can go by Badge's list too (areed145/relay#752), which has the real people who can sign in. Somebody whose account is off or gone is no
   longer paged or given work, and a step can't be handed to a name that nobody has, also with `sign_in` (#192).
 - A bad reading on a round opens a case of its own (areed145/relay#786): `findings` on a step says what a field of its form must not be, by `low`, `high` or
