@@ -27,7 +27,7 @@ ROUTES = {
     "GET": {"/api/me", "/api/setups/{site}", "/api/on-call", "/cases", "/cases/{case_id}", "/cases/{case_id}/visits", "/visits",
             "/visits/sites", "/routines", "/handovers/draft", "/handovers/{handover_id}"},
     "PUT": {"/api/setups/{site}"},
-    "DELETE": {"/api/setups/{site}"},
+    "DELETE": {"/api/setups/{site}", "/api/on-call/overrides/{override_id}"},
     "POST": {
         *(f"/cases/{{case_id}}/{does}" for does in ("accept", "decline", "merge", "decisions", "shelve", "defer", "resume",
                                                    "retrospective", "retrospective/skip")),
@@ -111,6 +111,10 @@ class Sight:
         if not any(v.id == visit_id and self.of(v.site) for v in self.svc.visits.find(ended=True)):
             raise LookupError(f"no visit {visit_id!r}")
 
+    def override(self, override_id: str) -> None:
+        if not any(o.id == override_id and self.role(o.role) for o in self.svc.overrides()):
+            raise LookupError(f"no override {override_id!r}")
+
     def cases(self, limit: int, **which: Any) -> list[Case]:
         """The newest of their cases: however many newer ones there are elsewhere, they get ``limit`` of their own."""
         read = max(limit, AT_ONCE)
@@ -139,7 +143,8 @@ def fence(request: Request, name: str | None, sight: Sight) -> None:
     """Refuse a caller for exercises a route that isn't for it, and what isn't its own on one that is."""
     open_to(getattr(request.scope.get("route"), "path", None), request.method, name)
     ids = request.path_params
-    looks = {"case_id": sight.case, "task_id": sight.task, "handover_id": sight.handover, "visit_id": sight.visit}
+    looks = {"case_id": sight.case, "task_id": sight.task, "handover_id": sight.handover, "visit_id": sight.visit,
+             "override_id": sight.override}  # fmt: skip
     try:
         for what, look in looks.items():
             if what in ids:

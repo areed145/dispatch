@@ -81,6 +81,20 @@ async def test_a_real_step_isnt_there_for_it(does: str) -> None:
     assert ask(svc, "POST", f"/tasks/{step(svc, field).id}/claim", "n", person="nora").status_code == 200
 
 
+async def test_it_ends_an_override_of_its_own_role_and_no_other() -> None:
+    """A made-up person takes the seat back from a real one who practiced (areed145/relay#745)."""
+    svc, _, _ = await both()
+    ends = now() + timedelta(hours=1)
+    home = await svc.override("on-call", "adam", "adam", ends=ends)
+    seat = await svc.override("pumper", "adam", "adam", ends=ends)
+    for gone in (home.id, "override_x"):
+        r = ask(svc, "DELETE", f"/api/on-call/overrides/{gone}", "n")
+        assert r.status_code == 404 and "on-call" not in r.text
+    assert ask(svc, "DELETE", f"/api/on-call/overrides/{seat.id}", "s").status_code == 403
+    assert ask(svc, "DELETE", f"/api/on-call/overrides/{seat.id}", "n").json()["person"] == "adam"
+    assert [o.id for o in svc.overrides()] == [home.id]
+
+
 async def test_a_name_no_setup_has_is_made_up_all_the_same() -> None:
     svc, house, _ = await both()
     await svc.set_up("field", Setup.model_validate(FIELD | {"exercise": True, "roles": {"omar": ["pumper"]}}), "adam")

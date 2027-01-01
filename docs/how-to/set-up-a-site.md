@@ -76,7 +76,8 @@ node nor a real site's setup has. Then
 
 - its cases have `exercise: true`,
 - every page about it begins with "Exercise:" and says `exercise: true`, so that Relay sends it to nobody it doesn't name,
-- its pages make no sound, except for people in `taking_part: [nora]`, who hear them as they would real ones, and
+- its pages make no sound, except for people in `taking_part: [nora]`, who hear them as they would real ones, and for whoever puts
+  themselves on call for one of its roles (`POST /api/on-call/overrides`), for as long as that lasts, and
 - they never share a page with something real, and never make one wait.
 
 A page to several people makes a sound only when all of them are taking part.
@@ -97,7 +98,8 @@ http:
     - {name: "service:onboard", token: "${ONBOARD_TOKEN}", may: [setup], exercises: [northfield, harbor]}
 ```
 
-Such a caller sees the cases, steps, handovers, visits, routines and setups of those sites and nothing else, and gets `404` for the id of
+Such a caller sees the cases, steps, handovers, visits, routines and setups of those sites and nothing else, may end an on-call override
+of a role that only they have, and gets `404` for the id of
 anything else. A route that isn't about one of these is `403`, and so is the MCP server. With `setup` it may only add, change and
 remove those sites, each with `exercise: true` and a namespace of its own, naming only people, roles and queues that nothing else here uses. When something else is refused, the answer says only that Dispatch's
 log has the reason, as the reason can name what is real.
