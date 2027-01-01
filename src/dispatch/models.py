@@ -219,6 +219,37 @@ class TaskCommand(StepCommand):
     cause: str | None = None  # the event that opened the step
 
 
+class Finding(BaseModel):
+    """What a field of a step's form must not say, and the case that opens when it does. The limits are the site's, as the form
+    is: nobody judges behavior here (areed145/relay#786)."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    low: float | None = Field(None, description="A number below it is bad")
+    high: float | None = Field(None, description="A number above it is bad")
+    bad: list[str | bool | int | float] | None = Field(None, min_length=1, description="The answers that are bad, such as [true]")
+    title: str | None = Field(None, min_length=1, max_length=200, description="What the case is called; `{value}` is the answer")
+    entities: list[str] | None = Field(None, description="The things it is about; those of the case with the step when left out")
+    process: str = "task"
+    queue: str | None = Field(None, min_length=1, description="Who has a step that names nobody")
+    priority: Priority = Priority.NORMAL
+
+    @model_validator(mode="after")
+    def _says_what(self) -> Finding:
+        if self.low is None and self.high is None and self.bad is None:
+            raise ValueError("a finding says what is bad: low, high or bad")
+        if self.low is not None and self.high is not None and self.low > self.high:
+            raise ValueError("low is above high, so every number would be bad")
+        return self
+
+    def found(self, value: Any) -> bool:
+        if any(type(value) is type(b) and value == b for b in self.bad or []):
+            return True
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return False
+        return (self.low is not None and value < self.low) or (self.high is not None and value > self.high)
+
+
 class Step(BaseModel):
     """One step of a process: who it goes to, how long they have, and the form they fill in.
 
@@ -236,6 +267,7 @@ class Step(BaseModel):
     sla: str | None = None
     escalate_to: str | None = None
     form: dict[str, Any] | None = None
+    findings: dict[str, Finding] | None = Field(None, description="By a field of the form: what is bad, and the case that opens")
     decision: StepDecision | None = None
     command: StepCommand | None = None
     branch: str | None = Field(
@@ -251,6 +283,13 @@ class Step(BaseModel):
         if v is not None and (not v.strip() or not v.isprintable()):
             raise ValueError("a branch needs a name, or leave it out")
         return v.strip() if v is not None else None
+
+    @model_validator(mode="after")
+    def _of_its_form(self) -> Step:
+        fields = (self.form or {}).get("properties")
+        if strange := sorted(set(self.findings or {}) - set(fields if isinstance(fields, dict) else ())):
+            raise ValueError(f"step {self.name!r} has a finding for {strange[0]!r}, which isn't a field of its form")
+        return self
 
     @model_validator(mode="after")
     def _decides(self) -> Step:

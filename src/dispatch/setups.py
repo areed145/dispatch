@@ -36,7 +36,7 @@ from .db import Database, dumps, iso, loads, now
 from .errors import WorkError
 from .oncall import Shift, known_zone
 from .paging import Level, PageRule
-from .processes import BUILTIN, ProcessConfig, Processes, StepsProcess
+from .processes import BUILTIN, ProcessConfig, Processes, StepsProcess, astray_findings
 from .routines import Routine
 from .settings import Model
 from .triggers import RuleTrigger, Trigger, build
@@ -286,6 +286,8 @@ def check(run: Running, file: Config, setups: dict[str, Setup]) -> None:
         for name, r in s.routines.items():
             if r.process not in known:
                 raise WorkError(f"routine {name!r} starts process {r.process!r}, which isn't here (have: {sorted(known)})")
+    if astray := astray_findings(run.processes):
+        raise WorkError(astray[0])
     for t in run.triggers:
         if t.name in own or not isinstance(t, RuleTrigger):
             continue

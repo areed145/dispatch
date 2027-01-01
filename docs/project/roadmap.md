@@ -15,6 +15,7 @@ Dispatch's work is tracked in Relay's milestones for [phase 3](https://github.co
 | Decisions kept on a case | Built, tested |
 | Retrospectives on big cases | Built, tested |
 | Routines: cases that open at a set time, by the site's clock | Built, tested; off unless a site has one |
+| A bad reading on a round opens a case of its own | Built, tested |
 | Visits: who is out at a place, and a case for a missed check-in | Built, tested |
 | A case waits until what it took down is back | Built, tested; off unless a trigger asks |
 | Notes and reminders on a case, a thing or the shift | Built, tested |

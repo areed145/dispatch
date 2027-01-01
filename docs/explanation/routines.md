@@ -40,6 +40,35 @@ claimed, pages whoever its queue's [escalation](paging.md) names, runs late and 
 
 `GET /routines` and the MCP tool `list_routines` say when each opens a case next, when it last came due, and whether that case is still open.
 
+## A round, and what it finds
+
+A round is a routine whose process has a form for its readings. `findings` on the step says what a reading must not be, and a bad one opens
+a case of its own. The round goes on.
+
+```yaml
+processes:
+  round:
+    steps:
+      - name: walk
+        title: Walk the round
+        role: operator
+        form:
+          type: object
+          required: [oil, leak]
+          properties:
+            oil: {type: number, title: "Oil level on P-101, %"}
+            leak: {type: boolean, title: Any leak}
+        findings:
+          oil: {low: 20, high: 80, title: "Oil on P-101 is at {value} %", entities: [lt-p101], priority: high}
+          leak: {bad: [true], queue: mechanic}
+```
+
+- **One case for one bad reading.** While it is open, the same reading that is bad on the next round is counted on it, with the new value in its history.
+- **Each leads to the other.** The new case has the value, its limits and its round under `data.reading`, and the round lists its cases under `found`.
+- **The limits are the site's,** as the points are. Whether a reading from a historian is normal stays Sigint's to say.
+
+Any step with a form can have them, also one that no routine opened.
+
 ## Whose it is
 
 A routine is its site's. So its case is part of that site's project, and an exercise's is marked as one. A site with a Dispatch of its own has
@@ -48,7 +77,6 @@ its routines there. Its hub opens nothing for it, and says so in its health chec
 ## What it leaves out
 
 - **Counting from when it was last done,** or by running hours ([relay#524](https://github.com/areed145/relay/issues/524)).
-- **A bad reading on a round** that opens a case of its own ([relay#524](https://github.com/areed145/relay/issues/524)).
 - **A date in a record,** such as an inspection that is overdue ([relay#516](https://github.com/areed145/relay/issues/516)).
 - **Reports** that are due by a date and signed by a person ([relay#529](https://github.com/areed145/relay/issues/529)). Each needs its own
   case, also while the last one is open.
