@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `dispatch rebuilt --stopped <when>` after the store was put back from a backup (#211): for an hour nobody is paged about what began before the old
+  Dispatch stopped, and it lists those cases to go through.
 - The console's project picker shows a project's label where there is one, and its name where there isn't (areed145/relay#798). The file is Relay's, the same in every piece.
 - This node's own site can go by Badge's list too (areed145/relay#752), which has the real people who can sign in. Somebody whose account is off or gone is no
   longer paged or given work, and a step can't be handed to a name that nobody has, also with `sign_in` (#192).

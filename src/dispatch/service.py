@@ -65,6 +65,7 @@ from .notes import Notes
 from .oncall import OnCall, Override, Shift, holders, on_call
 from .paging import NEWS, Level, PageRule, Paging, site_of
 from .processes import NextSteps, Process, Processes, StepsProcess, astray_findings, together
+from .rebuilt import Rebuilt
 from .recipients import RecipientPlan, RecipientRule, RecipientStore, StoredRecipient
 from .recovery import Recoveries
 from .retired import CONSUMER as RETIRED_CONSUMER
@@ -378,6 +379,7 @@ class DispatchService:
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
         self.decisions = DecisionStore(db)
+        self.rebuilt = Rebuilt(db)
         self.retrospectives = RetrospectiveStore(db)
         self.changes = ChangeStore(db)
         self.rule_changes = RuleChanges(db)
@@ -3800,7 +3802,7 @@ class DispatchService:
             )
             for r in rows:
                 task, case = _task(r), self.case(r["case_id"])
-                if self.shelf.aside(case):
+                if self.shelf.aside(case) or self.rebuilt.quiet(case, at):
                     continue
                 to = r["escalate_to"]
                 if str(to or "").startswith("agent:") and self._undecided(case, task) is not None:

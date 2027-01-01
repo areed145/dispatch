@@ -494,11 +494,16 @@ class Paging:
         alerts = case.data.get("_alerts") or {}
         return case.state is not CaseState.OPEN or alerts.get(loads(r["data"])["alert"]) != "open"
 
-    def _held(self, r: dict[str, Any]) -> bool:
+    def _held(self, r: dict[str, Any], at: datetime | None = None) -> bool:
         """Whether a page is about a case whose alarms are shelved or whose repair is deferred, or is a page rule's about an alarm
-        that is shelved. What another piece asks about such a case, such as a command to approve, still goes out."""
+        that is shelved. What another piece asks about such a case, such as a command to approve, still goes out.
+        After Dispatch was put back from a backup, every page about what began before the old one stopped waits a while."""
         if r["state"] == "clearing":
             return False
+        if r["case_id"] is None and self.svc.rebuilt.quiet_page(r, at):
+            return True
+        if r["case_id"] and self.svc.rebuilt.quiet(self.svc.case(r["case_id"]), at):
+            return True
         if r["reason"] == "event" and not r["id"].startswith(RAISED):
             about = loads(r["data"])
             return "alarm" in about and self.svc.shelf.covers(about["alarm"], about["entities"], about["site"])
@@ -789,7 +794,8 @@ class Paging:
         if rule.person and (named := self._named(rule, env)):
             queue, person = None, named
         priority = case.priority if case else Priority.NORMAL
-        about = {"entities": env.entities, "correlation": env.correlation or env.id, "site": env.source.site}
+        about = {"entities": env.entities, "correlation": env.correlation or env.id, "site": env.source.site,
+                 "began": iso(env.time)}  # fmt: skip
         if rule.quiet:
             about["quiet"] = True
         if rule.not_to and (cannot := rule.not_to.named(env)):
@@ -853,7 +859,7 @@ class Paging:
         groups: dict[tuple[str, bool, tuple[str, ...]], list[dict[str, Any]]] = {}
         for r in rows:
             try:
-                if self._held(r):  # it goes out when the case isn't quiet any more
+                if self._held(r, at):  # it goes out when the case isn't quiet any more
                     continue
                 over, to = self._over(r), self._recipients(r, at)
             except Exception:  # one that can't be worked out never keeps the others from going

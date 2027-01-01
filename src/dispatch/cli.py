@@ -101,6 +101,35 @@ def _check(cfg: Config, a: argparse.Namespace) -> None:
                       "on_call": on, "pages": pages}, indent=2, default=str))
 
 
+def _rebuilt(cfg: Config, a: argparse.Namespace) -> None:
+    """Nobody is paged for a while about what began before the old Dispatch stopped, and here is what that is."""
+    from .app import build_service
+    from .db import iso, now, parse_time
+    from .models import CaseState
+    from .paging import site_of
+    from .rebuilt import began
+    from .settings import parse_duration
+
+    svc = build_service(cfg)
+    if a.done:
+        svc.rebuilt.over()
+        return
+    try:
+        stopped, wait = parse_time(a.stopped), parse_duration(a.wait)
+    except ValueError as e:
+        sys.exit(f"dispatch: {e}")
+    if stopped is None or stopped.tzinfo is None:
+        sys.exit("dispatch: say with --stopped when the old Dispatch stopped, with its time zone: 2027-01-01T14:05-06:00")
+    svc.rebuilt.wait(stopped, until := now() + wait)
+    look = [c for c in svc.cases(state=CaseState.OPEN, limit=10_000) if c.copied is None and began(c) <= stopped]
+    print(json.dumps({"stopped": iso(stopped), "until": iso(until), "cases": [
+        {"id": c.id, "title": c.title, "site": site_of(c), "opened": iso(c.opened),
+         "quiet": c.aside.kind if c.aside else None,
+         "steps": [{"title": t["title"], "assignee": t["assignee"], "queue": t["queue"]}
+                   for t in svc.case_detail(c.id)["tasks"] if t["state"] in ("ready", "claimed")]}
+        for c in look]}, indent=2))
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="dispatch", description="Dispatch: who does what about it, and by when. "
                                 "With no command, opens the terminal console on a running Dispatch.")
@@ -122,9 +151,14 @@ def main(argv: list[str] | None = None) -> None:
     m.add_argument("--port", type=int)
     sub.add_parser("demo", help="open and close a case from a fake alert, in memory")
     sub.add_parser("check", help="load the config and list its processes, triggers and routines")
+    r = sub.add_parser("rebuilt", help="after the store was put back from a backup, and before serving: page nobody for a "
+                                       "while about what began before the old Dispatch stopped, and list it")
+    r.add_argument("--stopped", help="when the old Dispatch stopped, such as 2027-01-01T14:05-06:00")
+    r.add_argument("--wait", default="1h", help="how long there is to go through the list (1h)")
+    r.add_argument("--done", action="store_true", help="it was gone through: what is left pages now")
     a = p.parse_args(argv)
     try:
         cfg = load_config(a.config)
     except Exception as e:  # a bad config is the commonest first-run problem: say what's wrong, plainly
         sys.exit(f"dispatch: {e}")
-    {None: _console, "serve": _serve, "mcp": _mcp, "demo": _demo, "check": _check}[a.cmd](cfg, a)
+    {None: _console, "serve": _serve, "mcp": _mcp, "demo": _demo, "check": _check, "rebuilt": _rebuilt}[a.cmd](cfg, a)
