@@ -13,8 +13,9 @@ queues are configuration, never code.
 ## Ops OS
 
 Dispatch is one of the seven pieces of Ops OS: Lattice (identity), Relay (messages), Sigint (behavior), Dispatch
-(work), Helm (control), Seer (reasoning and lessons) and Conn (one screen). The pieces talk over HTTP, MCP and Relay,
-never by importing each other's code. Lattice ids are the only keys they share.
+(work), Helm (control), Seer (reasoning and lessons) and Conn (one screen). The pieces connect through Relay,
+with events on NATS and requests over HTTP, never by importing each other's code. Lattice ids are the only keys they
+share.
 
 The architecture, with the subjects each piece publishes and what is built or planned, is
 https://areed145.github.io/relay/ops-os/ (source: `docs/ops-os.md` in the relay repo).
