@@ -12,13 +12,14 @@ from fastapi.testclient import TestClient
 
 from dispatch.app import create_app
 from dispatch.bus import MemoryBus
-from dispatch.config import Config
+from dispatch.config import Config, load_config
 from dispatch.db import Database, iso, now
 from dispatch.errors import WorkError
 from dispatch.models import CaseState
+from dispatch.paging import site_of
 from dispatch.routines import Routine
 from dispatch.service import DispatchService
-from dispatch.setups import Setup
+from dispatch.setups import Setup, merge
 
 CHICAGO = ZoneInfo("America/Chicago")
 DAY = timedelta(days=1)
@@ -257,3 +258,34 @@ def test_the_api_says_what_comes_next_and_only_to_who_may_see_it() -> None:
         assert [r["next"] for r in both] == sorted(r["next"] for r in both)
         assert [r["name"] for r in get(client, "sim").json()] == ["round"]
         assert get(client, "one").status_code == 403
+
+
+def test_a_setups_routine_is_its_own_sites() -> None:
+    with pytest.raises(WorkError, match="for hewie"):
+        merge(Config.model_validate(NODE), {"field": Setup.model_validate({"routines": {"x": ROUND | {"site": "hewie"}}})})
+
+
+async def test_the_homes_hear_of_their_filters_once_when_they_are_due(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The only work that starts by the clock at Adam's homes (#198)."""
+    monkeypatch.setenv("DISPATCH_TOKEN", "t")
+    raw = load_config(Path(__file__).parent.parent / "deploy" / "dispatch.lake.yaml").model_dump(exclude_unset=True)
+    cfg = Config.model_validate(raw | {"store": "memory", "relay": {"enabled": False}})
+    svc = DispatchService(cfg, Database("memory"), MemoryBus("dispatch", "lake"))
+    await svc.connect()
+    start = utc("2027-01-01T20:00")
+    since(svc, start)
+    hewie, lake = svc.routines.find(at=start)
+    assert (hewie.site, hewie.next) == ("hewie", utc("2027-01-31T15:00"))
+    assert (lake.site, lake.next) == ("lake", utc("2027-04-01T15:00"))
+    assert await svc.routines.sweep(utc("2027-01-31T14:59")) == []
+    [case_id] = await svc.routines.sweep(utc("2027-01-31T15:00"))
+    assert await svc.routines.sweep(utc("2027-04-01T14:59")) == []
+    case = svc.case(case_id)
+    [task] = svc.open_tasks(case)
+    assert (case.title, site_of(case)) == ("Change the air filter at Hewie", "hewie")
+    assert (task.assignee, task.priority) == ("adam", "normal")
+    for minutes in range(0, 180, 5):
+        svc.page(now() + timedelta(minutes=minutes))
+    await svc.outbox.flush()
+    pages = [e for e in svc.bus.published if e.kind == "work.page.requested"]  # type: ignore[attr-defined]
+    assert len(pages) == 1

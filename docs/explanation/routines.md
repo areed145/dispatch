@@ -42,7 +42,7 @@ claimed, pages whoever its queue's [escalation](paging.md) names, runs late and 
 
 ## Whose it is
 
-A routine is its site's. So its case is part of that site's project, and an exercise's is marked as one. A site with a Dispatch of its own has
+A routine is its site's: the one whose setup has it, or the one it names under `site` in a config file. So its case is part of that site's project, and an exercise's is marked as one. A site with a Dispatch of its own has
 its routines there. Its hub opens nothing for it, and says so in its health check when a setup there has one.
 
 ## What it leaves out

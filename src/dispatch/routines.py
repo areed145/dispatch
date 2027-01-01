@@ -73,6 +73,7 @@ class Routine(Model):
     every: str | None = Field(None, description="Days, weeks, months or years apart instead, such as 90d, 2w, 1mo or 1y")
     since: date | None = Field(None, description="The first day, from which `every` counts")
     timezone: str | None = Field(None, description="The clock it goes by; its site's when left out")
+    site: str | None = Field(None, description="In a config file: the site it is for, when that isn't the node's own")
     process: str = "task"
     queue: str | None = Field(None, min_length=1, description="Who has a step that names nobody")
     priority: Priority = Priority.NORMAL
@@ -195,7 +196,8 @@ class Routines:
         theirs = {str(name): str(r["site"]) for r in rows for name in r["body"].get("routines") or {}}
         had = {r["name"]: r for r in self.db.query("SELECT * FROM dispatch_routines")}
         t = iso(now())
-        self.sites = {name: theirs.get(name, self.svc.file.site) for name in self.svc.cfg.routines}
+        own = self.svc.file.site
+        self.sites = {name: theirs.get(name) or r.site or own for name, r in self.svc.cfg.routines.items()}
         with self.db.transaction():
             for name, routine in self.svc.cfg.routines.items():
                 site, schedule = self.sites[name], dumps(routine.schedule() | {"clock": str(self._zone(routine))})
@@ -268,7 +270,7 @@ class Routines:
             tz, case_id = self._zone(routine), row.get("case_id")
             out.append(
                 SeenRoutine.model_validate(
-                    routine.model_dump(exclude={"timezone"})
+                    routine.model_dump(exclude={"timezone", "site"})
                     | {
                         "name": name,
                         "site": where,
