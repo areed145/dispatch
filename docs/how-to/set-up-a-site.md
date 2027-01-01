@@ -77,7 +77,7 @@ node nor a real site's setup has. Then
 - its cases have `exercise: true`,
 - every page about it begins with "Exercise:" and says `exercise: true`, so that Relay sends it to nobody it doesn't name,
 - its pages make no sound, except for people in `taking_part: [nora]`, who hear them as they would real ones, and for whoever puts
-  themselves on call for one of its roles (`POST /api/on-call/overrides`), for as long as that lasts, and
+  themselves on call for a role that only it has (`POST /api/on-call/overrides`), for as long as that lasts, and
 - they never share a page with something real, and never make one wait.
 
 A page to several people makes a sound only when all of them are taking part.

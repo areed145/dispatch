@@ -613,10 +613,15 @@ class DispatchService:
         return self._exercises.get(self.project(site))
 
     def seated(self, site: str) -> set[str]:
-        """Who put themselves on call for a role of the exercise that a site is part of. They asked for its pages, and hear
-        them for as long as that lasts (areed145/relay#745). Whoever somebody else put on call didn't ask."""
+        """Who put themselves on call for a role that only the exercise of a site has. They asked for its pages, and hear them
+        for as long as that lasts (areed145/relay#745). Whoever somebody else put on call didn't ask, nor did whoever takes a
+        shift of a role that real work has too."""
         t = now()
-        return {o.person for o in self.overrides() if o.by == o.person and o.starts <= t and self.has_role(site, o.role)}
+        own = {o.person: o.role for o in self.overrides() if o.by == o.person and o.starts <= t and self.has_role(site, o.role)}
+        if not own:
+            return set()
+        real = self.others_names({r["site"] for r in self.setups.rows() if self.project(r["site"]) in self._exercises})
+        return {person for person, role in own.items() if role not in real}
 
     def exercise_of(self, person: str) -> str | None:
         """A site of an exercise that someone is made up for. None for whoever the file or a real site names too."""

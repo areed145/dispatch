@@ -208,3 +208,6 @@ async def test_a_real_person_who_takes_a_seat_hears_the_exercise_and_nobody_else
     assert svc.seated("field") == {"adam"} and svc.seated("lake") == set()
     await svc.restore(o.id, "nora")
     assert await rings(svc, "f-4") == (["nora", "omar"], True)
+    await svc.set_up("field", Setup.model_validate(CREW | {"exercise": True, "roles": {"nora": ["pumper", "on-call"]}}), "adam")
+    await svc.override("on-call", "adam", "adam", ends=SOON)  # a shift of real work, which an exercise has a role for too
+    assert svc.seated("field") == set()
