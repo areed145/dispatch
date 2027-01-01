@@ -1162,11 +1162,11 @@ class Paging:
         return out
 
     def _exercise(self, r: dict[str, Any]) -> set[str] | None:
-        """Who is taking part in the exercise a page is about. None when it is about something real."""
-        if r["case_id"]:
-            return self.svc.exercise(site_of(self.svc.case(r["case_id"])))
-        site = loads(r["data"]).get("exercise")
-        return (self.svc.exercise(site) or set()) if site else None
+        """Who hears a page about an exercise as they would a real one. None when it is about something real."""
+        site = site_of(self.svc.case(r["case_id"])) if r["case_id"] else loads(r["data"]).get("exercise")
+        if not site or (part := self.svc.exercise(site)) is None:
+            return set() if site and not r["case_id"] else None
+        return part | self.svc.seated(site)
 
     def _record(self, kind: str, rows: list[dict[str, Any]], body: dict[str, Any]) -> None:
         if (part := self._exercise(rows[0])) is not None:
