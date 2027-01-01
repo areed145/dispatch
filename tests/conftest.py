@@ -27,7 +27,7 @@ ALERTS: dict[str, Any] = {"name": "alerts", "open": "sigint.*.alert.opened", "cl
 
 def config(**kw: Any) -> Config:
     raw: dict[str, Any] = {"site": "lake", "store": "memory", "processes": {"triage": TRIAGE},
-                           "triggers": [ALERTS], "roles": {"adam": ["ops"]}}
+                           "triggers": [ALERTS], "roles": {"adam": ["ops"], "kim": []}}
     raw.update(kw)
     return Config.model_validate(raw)
 
