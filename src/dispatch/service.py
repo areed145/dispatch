@@ -80,6 +80,7 @@ from .retrospectives import (
     alarm_of,
     facts,
 )
+from .routines import Routines
 from .rules import WORDS, KeptChange, RuleChange, RuleChanges, RulePlan, StandingRule, rule_id
 from .settings import TOKEN, parse_duration
 from .settling import Settling
@@ -370,6 +371,7 @@ class DispatchService:
         self.recovery = Recoveries(self)
         self.retired = RetiredThings(self)
         self.visits = Visits(self)
+        self.routines = Routines(self)
         self.setups = SetupStore(db)
         self.recipients = RecipientStore(db)
         self.decisions = DecisionStore(db)
@@ -593,6 +595,7 @@ class DispatchService:
         kept = {str(r["site"]): r["body"].get("visits") for r in rows if r["site"] not in self.left_out}
         rules = {s: VisitsConfig.model_validate(v) for s, v in kept.items() if v}
         self.visits.use(({self.file.site: self.file.visits} if self.file.visits else {}) | rules)
+        self.routines.use(rows)
         if self.paging and run.cfg.paging:
             self.paging.use(run.cfg.paging)
         self.off = self._off(self.badge.lists)
@@ -640,6 +643,7 @@ class DispatchService:
             out |= {str(q) for q in (t.get("queue"), *areas.values()) if q}
             if t.get("type", "rule") != "rule":  # only the plug-in knows which of its options is a role
                 out |= set[str]().union(*(words(v) for k, v in t.items() if k not in ("type", "name")))
+        out |= {r.queue for r in cfg.routines.values() if r.queue}
         if cfg.paging:
             levels = [x.to for rungs in cfg.paging.escalation.values() for x in rungs]
             out |= {*cfg.paging.escalation, *levels, *(r.to for r in cfg.paging.events if r.to)}
@@ -1567,6 +1571,10 @@ class DispatchService:
             except Exception:
                 log.exception("looking for missed check-ins failed")
             try:
+                await self.routines.sweep()
+            except Exception:
+                log.exception("starting routines failed")
+            try:
                 if await self.shelf.give_back():
                     self.page()
             except Exception:
@@ -1633,6 +1641,7 @@ class DispatchService:
         wrong += self._lost_words()
         wrong += self._lost_steps()
         wrong += self.visits.wrong()
+        wrong += self.routines.wrong()
         wrong += self.recovery.wrong()
         if not self.helm.configured:
             wrong += [
@@ -1671,6 +1680,7 @@ class DispatchService:
             "refused_events": self.outbox.refused(),
             "processes": [p.name for p in self.processes.all()],
             "triggers": [t.name for t in self.triggers],
+            "routines": sorted(self.cfg.routines),
             "setups": [r["site"] for r in self.setups.rows()],
             "sites": self.sites.status(),
             "badge": {"sites": self.badge.link.sites, "away": self.badge.away, "off": sorted(self.off)},

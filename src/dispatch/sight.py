@@ -25,7 +25,7 @@ log = logging.getLogger("dispatch.sight")
 
 ROUTES = {
     "GET": {"/api/me", "/api/setups/{site}", "/api/on-call", "/cases", "/cases/{case_id}", "/cases/{case_id}/visits", "/visits",
-            "/visits/sites", "/handovers/draft", "/handovers/{handover_id}"},
+            "/visits/sites", "/routines", "/handovers/draft", "/handovers/{handover_id}"},
     "PUT": {"/api/setups/{site}"},
     "DELETE": {"/api/setups/{site}"},
     "POST": {

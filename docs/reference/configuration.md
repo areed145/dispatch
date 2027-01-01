@@ -37,6 +37,7 @@ lattice: {url: "http://lattice:8095", namespace: home, token: "...", timeout: 3}
 
 processes: {...}                    # see Processes
 triggers: [...]                     # see Triggers
+routines: {...}                     # see Work by the clock
 ```
 
 | Variable | Sets |
@@ -185,6 +186,16 @@ for a case only when the command was requested with the case's `correlation`, wh
 | `notes.night` | When a [reminder](../explanation/cases.md#notes-and-reminders) waits for the morning, on the clock of `on_call.timezone`, such as `22:00-07:00`. Not when its person chose the time, or said a while of three hours or less. Without it a reminder is sent at any hour |
 | `deferral.longest` | How long a [repair may be put off](../explanation/shelving.md#deferring-a-repair) (90d) |
 | `deferral.approve_by` | The role whose holder may do that. Any person, without it |
+| `routines.<name>` | A [case that opens by the clock](../explanation/routines.md). Nothing does without one. A site's setup takes the same keys |
+| `routines.<name>.title` | What the case is called. Needed |
+| `routines.<name>.at` | The time of day, such as `"06:00"`, or a list of them. Needed |
+| `routines.<name>.days` | The days of the week, such as `[mon, fri]` (every day) |
+| `routines.<name>.every`, `since` | Instead of `days`: how far apart, as `90d`, `2w`, `1mo` or `1y`, and the first day |
+| `routines.<name>.timezone` | The clock it goes by (`on_call.timezone`) |
+| `routines.<name>.process` | The process it starts (`task`, one step) |
+| `routines.<name>.queue` | Who has a step that names nobody (`default_queue`) |
+| `routines.<name>.priority`, `entities` | The case's priority (normal), and the things it is about, by their Lattice ids |
+| `routines.<name>.within` | Each step is due this long after the case opened, whatever its own `sla` |
 | `visits.process` | The process that works a [missed check-in](../explanation/visits.md). A site without `visits` keeps none. A site's setup takes the same keys |
 | `visits.every` | The longest between two check-ins (1h). `null` asks only at the end |
 | `visits.grace` | How long after a check-in was due, and its reminder, a case opens (10m) |
