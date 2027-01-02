@@ -1357,6 +1357,7 @@ class DispatchService:
         row |= {"id": rule_id(kind, name), "kind": kind, "name": name, "site": site, "own": own, "can": can, "change": change}
         row["unread"] = unread is not None
         row |= {"version": kept.version if kept else 0, "at": kept.at if kept else None, "by": kept.by if kept else None}
+        row["longest"] = self.second.longest(row["id"], site) if row["id"] in two else None
         row |= {"second_person": row["id"] in two, "weakened": self.second.tag(f"rule:{row['id']}") if row["id"] in two else None}
         return StandingRule.model_validate(row)
 
@@ -1572,6 +1573,7 @@ class DispatchService:
         out, site, c = self.processes.get(name).describe(), self.run.sites.get(name), self.changes.get(name)
         starts = started_by(name, self.triggers)
         out |= {"can_change": site is not None, "version": c.version, "started_by": starts, "changed": None, "draft": None}
+        out["second_person"] = bool(self._two_for_process(name))
         if site is None:
             return out
         base = plain(site.steps)

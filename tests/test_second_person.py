@@ -107,12 +107,13 @@ async def test_a_case_with_a_listed_alarm_waits_and_so_does_its_repair() -> None
     w = await asked(svc.shelf.shelve_case(case.id, "adam", until=now() + HOUR, reason="Known"))
     assert w.alarms[0]["id"] == "front-door" and svc.shelf.aside(case) is None
     await svc.second.agree(w.id, "sam")
-    assert svc.shelf.aside(case) is not None
+    assert (aside := svc.shelf.aside(case)) is not None and aside.agreed_by == ["sam"]
     due = now() + timedelta(days=10)
     w = await asked(svc.shelf.defer(case.id, "adam", due=due, reason="The part comes in ten days"))
     assert svc.shelf.deferrals() == []
     await svc.second.agree(w.id, "sam")
     [d] = svc.shelf.deferrals()
+    assert (aside := svc.shelf.aside(case)) and aside.agreed_by == ["sam"]
     assert d.agreed_by == ["sam"] and d.due == due.replace(microsecond=due.microsecond // 1000 * 1000)
     with pytest.raises(WorkError, match="say override, and why"):
         await svc.shelf.resume(case.id, "sam")
@@ -166,7 +167,7 @@ async def test_the_role_on_the_list_agrees_and_is_paged() -> None:
 async def test_a_listed_rule_is_off_for_a_while_and_comes_back() -> None:
     svc = await two(second_person=TWO | {"rules": ["page:gas"]}, paging=NODE["paging"] | {"events": [PAGE]})
     rule = svc.standing_rule("page:gas")
-    assert rule.second_person and rule.weakened is None
+    assert rule.second_person and rule.weakened is None and rule.longest == "4h"
     dry = await svc.change_rule("page:gas", RuleChange(on=False), "adam", version=0, dry_run=True)
     assert any("two people" in x for x in dry.warnings) and svc.second.waiting() == []
     await svc.change_rule("page:gas", RuleChange(title="Gas!"), "adam", version=0)  # new words wait for nobody
@@ -361,6 +362,7 @@ async def test_the_steps_of_a_listed_process() -> None:
     svc = await node(second_person={"processes": ["alarm"]})
     steps = [s | ({"sla": "3h"} if s["name"] == "triage" else {}) for s in NODE["processes"]["alarm"]["steps"]]
     change = ProcessChange.model_validate({"steps": steps, "stage": "on"})
+    assert svc.process("alarm")["second_person"] and not (await node()).process("alarm")["second_person"]
     w = await asked(svc.change_process("alarm", change, "adam", version=0, why="Too short"))
     await svc.second.agree(w.id, "sam")
     assert svc.processes.get("alarm").describe()["steps"][0]["sla"] == "3h"

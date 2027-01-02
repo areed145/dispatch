@@ -243,6 +243,9 @@ class SecondPeople:
         """``site`` is the one whose setup brings it, None for the node's own file."""
         return [x for x in self._lists(site or self.svc.file.site) if has_rule(x, rule)]
 
+    def longest(self, rule: str, site: str | None) -> str | None:
+        return min((x.longest for x in self.rule(rule, site)), key=parse_duration, default=None)
+
     def rules(self, sites: dict[str, str | None]) -> set[str]:
         """Of the rules by their id, each with the site whose setup brings it, those that take two people."""
         lists = {at: self._lists(at or self.svc.file.site) for at in set(sites.values())}

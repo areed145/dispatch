@@ -353,6 +353,7 @@ class Shelf:
                 reason=put_off["reason"],
                 limits=loads(put_off["limits"]),
                 case_id=case.id,
+                agreed_by=loads(put_off["agreed"]) or [],
             )
         if not by:
             by = [s for s in shelved if s["case_id"] == case.id]
@@ -371,6 +372,7 @@ class Shelf:
             by=first["by"],
             reason=first["reason"],
             case_id=first["case_id"],
+            agreed_by=loads(first["agreed"]) or [],
         )
 
     def _alerts(self, case: Case) -> dict[str, dict[str, Any]]:
