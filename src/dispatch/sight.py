@@ -24,8 +24,8 @@ if TYPE_CHECKING:
 log = logging.getLogger("dispatch.sight")
 
 ROUTES = {
-    "GET": {"/api/me", "/api/setups/{site}", "/api/on-call", "/cases", "/cases/{case_id}", "/cases/{case_id}/visits", "/visits",
-            "/visits/sites", "/routines", "/handovers/draft", "/handovers/{handover_id}"},
+    "GET": {"/api/cards", "/api/me", "/api/setups/{site}", "/api/on-call", "/cases", "/cases/{case_id}",
+            "/cases/{case_id}/visits", "/visits", "/visits/sites", "/routines", "/handovers/draft", "/handovers/{handover_id}"},
     "PUT": {"/api/setups/{site}"},
     "DELETE": {"/api/setups/{site}", "/api/on-call/overrides/{override_id}"},
     "POST": {
@@ -36,7 +36,7 @@ ROUTES = {
         "/visits", *(f"/visits/{{visit_id}}/{does}" for does in ("check-in", "end")),
     },
 }  # fmt: skip
-CASE_ROUTES = {"/api/projects", "/cases", "/cases/{case_id}", "/decisions", "/work"}  # to read
+CASE_ROUTES = {"/api/cards", "/api/projects", "/cases", "/cases/{case_id}", "/decisions", "/work"}  # to read
 ONLY_CASES = "{} may only read the cases of {}"
 AT_ONCE = 500  # cases read at a time while looking for enough of theirs
 
