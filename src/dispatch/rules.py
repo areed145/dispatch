@@ -140,6 +140,7 @@ class StandingRule(BaseModel):
     by: str | None
     note: str | None = Field(None, description="Why part of the change isn't used")
     second_person: bool = Field(False, description="Whether it takes two people to turn off, hush or send elsewhere")
+    longest: str | None = Field(None, description="How long two people may turn it off or hush it for")
     weakened: Weakened | None = Field(None, description="Who turned it off or made it quiet, why and until when")
 
 

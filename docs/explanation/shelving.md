@@ -100,7 +100,7 @@ Nothing is listed unless a site says so. Then these wait until two people want t
 Until then nothing changes, and it still rings. What makes a thing louder, or only gives it other words, is done at once. An agent or a service may
 ask too, and then two people agree. `GET /waiting-changes` lists what waits. Without a yes it lapses after 24 hours, and whoever asked is told.
 
-What was agreed shows who asked, who agreed (`agreed_by`), why and until when: on the shelved alarm, the deferral, and the rule (`weakened`). It ends by
+What was agreed shows who asked, who agreed (`agreed_by`), why and until when: on the shelved alarm, the deferral, the case (`aside`) and the rule (`weakened`). It ends by
 itself. To keep it longer, somebody asks again and somebody else agrees again. A deferral lasts until the due date that both agreed on, and
 new steps, other recipients and a setup are for good. Whoever asked may end it sooner. Anyone else says `override` and why, and the first person is told.
 

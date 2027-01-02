@@ -330,6 +330,7 @@ class Aside(BaseModel):
     reason: str
     limits: list[str] = Field(default_factory=list)  # what holds while the repair is deferred
     case_id: str | None = None  # the case it was set aside from: none when a person shelved the alarm itself
+    agreed_by: list[str] = Field(default_factory=list)  # who agreed, when it took two people: then only ``by`` ends it alone
 
 
 class StillOnAlarm(BaseModel):

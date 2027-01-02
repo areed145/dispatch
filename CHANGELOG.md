@@ -10,7 +10,7 @@ versions follow [Semantic Versioning](https://semver.org/).
 - What takes two people to put out of service (areed145/relay#748): `second_person` in the config file or a site's setup lists alarms, standing rules and
   processes. Shelving or putting off a listed alarm, turning its rule off or making it quiet, other steps, and a setup that does so wait until somebody else
   agrees. What was agreed says who, why and until when, and ends by itself. `GET /waiting-changes` with `agree` and `turn-down`, `work.change.*` and the fields
-  `agreed_by`, `second_person` and `weakened` are new. Without such a list nothing changes.
+  `agreed_by`, `second_person`, `longest` and `weakened` are new. Without such a list nothing changes.
 - `GET /api/cards?entity=<id>` has the open and past cases about a thing, and with `inside` those about what is in it, as cards that any screen can draw
   (areed145/relay#32).
 - `dispatch rebuilt --stopped <when>` after the store was put back from a backup (#211): for an hour nobody is paged about what began before the old
