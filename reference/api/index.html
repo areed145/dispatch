@@ -1,0 +1,2407 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="The work system: cases, tasks, queues, SLAs and escalation, started from events on Relay.">
+      
+      
+      
+        <link rel="canonical" href="https://areed145.github.io/dispatch/reference/api/">
+      
+      
+        <link rel="prev" href="../configuration/">
+      
+      
+        <link rel="next" href="../mcp/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>HTTP API - Dispatch</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=DM+Sans:300,300i,400,400i,700,700i%7CJetBrains+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"DM Sans";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/brand.css">
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#http-api" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Dispatch" class="md-header__button md-logo" aria-label="Dispatch" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Dispatch
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              HTTP API
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Dark mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/areed145/dispatch" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    areed145/dispatch
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../tutorials/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Tutorials
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../how-to/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  How-to guides
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../explanation/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Explanation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../project/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Project
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Dispatch" class="md-nav__button md-logo" aria-label="Dispatch" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    Dispatch
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/areed145/dispatch" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    areed145/dispatch
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../tutorials/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorials
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tutorials
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../how-to/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    How-to guides
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_3" id="__nav_3_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    How-to guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/run-at-home/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Run at home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/set-up-a-site/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Set up a site
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/start-cases-from-events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Start cases from events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/add-a-process-type/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Add a process type
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/connect-an-agent/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect an agent
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/sign-in/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Know who is calling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_4" id="__nav_4_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../console/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Console
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Command line
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    HTTP API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mcp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MCP server
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Events on Relay
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../explanation/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Explanation
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5" id="__nav_5_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Explanation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/scope/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Principle and scope
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/cases/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cases and tasks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/processes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Processes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/triggers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Triggers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/handover/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Handover
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/shelving/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Living with a known fault
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/routines/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Work by the clock
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/visits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Who is out there
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/paging/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    On call and paging
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/sites/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Several sites
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/measures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Measures
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_13" >
+        
+          
+          <label class="md-nav__link" for="__nav_5_13" id="__nav_5_13_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Decisions
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_13_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5_13">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Decisions
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/decisions/0001-closes-before-its-decision/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    1. An alarm's case closes before its decision
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/decisions/0002-big-cases-are-looked-back-on/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    2. A big case is asked about once it is over
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/decisions/0003-a-step-asks-helm-once/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    3. A step asks Helm once, and follows the answer by looking
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/decisions/0004-what-is-set-aside-comes-back/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    4. What is set aside comes back
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/decisions/0005-a-retired-thing-closes-no-case/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    5. A retired thing closes no case
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/decisions/0006-an-alarm-still-on-is-heard-again/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    6. An alarm that is still on is heard again
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/decisions/0007-where-people-are-is-what-they-say/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    7. Where people are is what they say
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/decisions/0008-a-case-waits-until-things-are-back/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    8. A case waits until things are back
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../explanation/decisions/0009-teams-work-side-by-side-in-branches/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    9. Teams work side by side in branches
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../project/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6" id="__nav_6_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Project
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../project/plan/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plan
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../project/roadmap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../project/gaps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Gaps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="http-api">HTTP API<a class="headerlink" href="#http-api" title="Permanent link">&para;</a></h1>
+<p><code>dispatch serve</code> serves the API and the <a href="../console/">consoles</a> on port 8100. With any <a href="../configuration/#who-is-calling">kind of token</a>
+set, every route except <code>/healthz</code>, <code>/</code>, <code>/web</code> and <code>/terminal/*</code> needs <code>Authorization: Bearer &lt;token&gt;</code>. A running node serves its OpenAPI page at <code>/docs</code>.</p>
+<p><code>person</code>, <code>by</code> and <code>actor</code> below say who is asking. Leave them out when the token says so: a caller's own token or a
+person's sign-in. A name that isn't the token's is refused with <code>403</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Route</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /</code></td>
+<td>The <a href="../console/">terminal console</a>, or a redirect to <code>/web</code> when it is off or not installed</td>
+</tr>
+<tr>
+<td><code>GET /web</code></td>
+<td>The <a href="../console/#the-web-page">web page</a></td>
+</tr>
+<tr>
+<td><code>GET</code>, <code>POST /terminal/session</code>, <code>/terminal/ws</code></td>
+<td>How the console's page signs in and runs; not for other callers</td>
+</tr>
+<tr>
+<td><code>POST /cases</code></td>
+<td>Start a case: <code>process</code>, <code>title</code>, <code>entities</code>, <code>data</code>, <code>priority</code>, <code>key</code>, <code>queue</code>, <code>assignee</code></td>
+</tr>
+<tr>
+<td><code>GET /api/projects</code></td>
+<td>The projects this Dispatch has work of, its own first: <code>name</code> (the namespace in Lattice), <code>sites</code>, whether it is an <code>exercise</code>, <code>own</code>, how many cases are <code>open</code> (not those put off or shelved), and how many of those are <code>urgent</code>: of the highest priority, or still in triage. <code>/cases</code>, <code>/work</code>, <code>/queues</code>, <code>/handovers</code>, <code>/api/on-call</code> and <code>/api/processes</code> take <code>?project=</code> to give one project's</td>
+</tr>
+<tr>
+<td><code>GET /cases?state=&amp;process=&amp;entity=&amp;triage=&amp;decision_owed_by=&amp;retrospective_owed_by=&amp;site=&amp;project=&amp;limit=</code></td>
+<td>Cases, newest first, with the copies a hub has of <a href="../../explanation/sites/">other sites' cases</a> (<code>copied</code>: the <code>site</code>, whether it is <code>reachable</code>, when it was last <code>heard</code>); an open one's <code>loss</code> is what its open alerts are losing now, a <code>value</code> and a <code>unit</code>; <code>triage=pending</code> for the triage queue. <code>entity</code> finds cases about it, and cases that hold an alert about it. <code>decision_owed_by</code> finds those that closed by themselves before that person said what they decided, and <code>retrospective_owed_by</code> the big ones that person hasn't looked back on</td>
+</tr>
+<tr>
+<td><code>GET /cases/{id}</code></td>
+<td>One case with its <code>tasks</code> (each with <code>beside</code>, the titles of the other teams' open steps, while <a href="../../explanation/processes/#several-teams-at-once">several teams</a> work it), all the <code>steps</code> it goes through and what its process is <code>about</code>, <code>history</code>, <code>alerts</code> (each with its <code>title</code>, <code>entities</code>, <code>state</code> and how it <code>joined</code>: <code>opened</code>, <code>repeated</code>, <code>grouped</code>, <code>same</code> (one alarm, seen two ways) or <code>merged</code>), <code>impact</code> (what Lattice says is downstream), <code>impact_truncated</code> (whether there is more than it lists) and <code>pages</code> (why each went out, who was <code>paged</code>, and how it ended), and its <code>decisions</code>. A task's <code>decision</code> is set while the task can't be done without one, with the <code>options</code> to choose from and, when the step has them, the <a href="../../explanation/processes/#what-each-option-costs"><code>estimates</code>, <code>worth</code>, <code>loses</code> and <code>opens</code></a> of those. <code>unsafe</code> is set while an alarm makes <a href="../../explanation/processes/#what-isnt-safe-now">some of the options unsafe</a>: for each, the <code>alarm</code>, its <code>title</code> and <code>why</code>. A task's <code>mark</code> is something its holder should know, such as a command that wasn't approved in time. <code>aside</code>, on the case and on each open task, is set while nobody is paged about it: its <code>kind</code> (<code>shelved</code> or <code>deferred</code>), <code>until</code>, <code>by</code>, who agreed (<code>agreed_by</code>, for a listed alarm), <code>reason</code>, <code>limits</code> and <code>case_id</code> (none when a person shelved the alarm itself). <code>deferral</code> is its repair that is put off, also while another alarm makes the case loud, with the alarms that <code>still_ring</code>. <code>retired</code> lists what it is about that Lattice no longer has: <code>id</code>, <code>name</code>, <code>kind</code>, <code>at</code>, and <code>by</code> and <code>why</code> when a person retired it. <code>still_on</code>, on an open case and on a task whose end closes it, is set while <a href="../../explanation/cases/#closing-a-case-while-its-alarm-is-on">an alarm is on</a>: the <code>alarms</code> (<code>id</code>, <code>title</code> and <code>alarm</code>, its name), <code>again_after_s</code> (how long after the close they open a case again; none when they don't) and <code>may_stay_closed</code>. On a closed case, <code>opens_again</code> is when that is, <code>stay_closed</code> who (<code>by</code>) closed it for good and the <code>reason</code>, and <code>again_as</code> the case that opened since; that one's <code>again_of</code> is this case. <code>recovery</code>, on an open case that waits <a href="../../explanation/cases/#until-everything-is-back">until everything is back</a>, has how many things went down (<code>of</code>), how many are <code>back</code>, those <code>missing</code> (<code>id</code>, <code>name</code>, <code>state</code>: <code>down</code> or <code>silent</code>, <code>since</code>), whether it is open only for them (<code>waiting</code>), when it <code>closes</code> by itself, <code>back_for_s</code>, when Sigint was last <code>checked</code>, and the <code>trouble</code> when it can't say. A task whose end would close the case has their names in <code>not_back</code>. On a closed case, <code>close_anyway</code> is who (<code>by</code>) closed it before they were back, the <code>reason</code>, and what was <code>missing</code>. <code>found</code> has the cases that <a href="../../explanation/routines/#a-round-and-what-it-finds">bad readings</a> on it opened or were counted on: each <code>case_id</code>, <code>field</code> and <code>value</code></td>
+</tr>
+<tr>
+<td><code>GET /notes?for=&amp;entity=&amp;ended=&amp;limit=</code></td>
+<td>What people <a href="../../explanation/cases/#notes-and-reminders">noted</a>, newest first: all, what the person <code>for</code> has, or what is about the thing <code>entity</code>. Each has its <code>text</code>, who wrote it (<code>by</code>, <code>at</code>), whose it is (<code>holder</code>), its <code>case_id</code> and <code>case_title</code> when it is about a case, its <code>entity</code> and <code>entity_name</code> when it is about a thing, when to <code>remind</code>, when that was done (<code>reminded</code>), and <code>done</code> and <code>done_by</code>. <code>ended</code> adds those that are over. A case has its own in <code>notes</code></td>
+</tr>
+<tr>
+<td><code>POST /notes</code>, <code>POST /cases/{id}/notes</code></td>
+<td><code>{"by": ..., "text": ..., "remind": "20m"}</code>: write one on the shift, or on a case. With <code>entity</code> (a Lattice id) and <code>entity_name</code> the first is about that thing. <code>remind</code> is optional: a while (<code>20m</code>), a time on the site's clock (<code>15:00</code>), a day (<code>tomorrow</code>, <code>Friday 14:00</code>) or a date and time, at most 90 days ahead. 409 for an agent</td>
+</tr>
+<tr>
+<td><code>POST /notes/{id}/remind</code></td>
+<td><code>{"by": ..., "remind": ...}</code>: be reminded again, or at another time; null for not at all. Whoever asks has the note from then on</td>
+</tr>
+<tr>
+<td><code>POST /notes/{id}/done</code></td>
+<td><code>{"person": ...}</code>: nobody needs it any more</td>
+</tr>
+<tr>
+<td><code>PATCH /cases/{id}</code></td>
+<td>Change priority, <code>close</code> with an outcome, or <code>cancel</code>. With <code>decision</code> it says what was decided at the same time; 409 when the process requires one and the case has none. <code>stay_closed</code> is why it stays closed though an alarm of it is still on: 409 for an agent, and for an alarm under <code>shelving.never</code>. <code>close_anyway</code> is why it closes though something it took down isn't back: 409 without it then, and for an agent</td>
+</tr>
+<tr>
+<td><code>POST /cases/{id}/decisions</code></td>
+<td><code>{"by": ..., "decided": ..., "why": ..., "options": [...], "evidence": [{"kind", "source", "ref", "text"}]}</code>: say what was <a href="../../explanation/cases/#decisions">decided</a>, also on a case that has ended. <code>why</code> is needed unless <code>decided</code> is one of the open step's options. 409 for an agent</td>
+</tr>
+<tr>
+<td><code>GET /decisions?entity=&amp;case_id=&amp;process=&amp;limit=</code></td>
+<td>What was decided before, newest first</td>
+</tr>
+<tr>
+<td><code>GET /api/cards?entity=&amp;inside=</code></td>
+<td><code>{cards: [...]}</code>: the open and past cases about a thing, in <a href="https://areed145.github.io/relay/reference/cards/">the shape every piece uses</a>. <code>inside</code> can be there up to 1,000 times, for the open cases about those things, which are in it</td>
+</tr>
+<tr>
+<td><code>POST /cases/{id}/retrospective</code></td>
+<td><code>{"by": ..., "lesson": ..., "why": ..., "follow_ups": [...]}</code>: <a href="../../explanation/cases/#retrospectives">look back</a> on a case that has ended. Only <code>lesson</code> is needed. Each follow-up opens a case for who wrote it. Answers the case, with its <code>retrospective</code> and the <code>facts</code>. 409 while the case is open, and for an agent</td>
+</tr>
+<tr>
+<td><code>POST /cases/{id}/retrospective/skip</code></td>
+<td><code>{"by": ..., "reason": ...}</code>: say that a big case has nothing to teach. 409 when nobody is asked about it</td>
+</tr>
+<tr>
+<td><code>GET /retrospectives?entity=&amp;case_id=&amp;process=&amp;limit=</code></td>
+<td>What was learned before, newest first, one for each case</td>
+</tr>
+<tr>
+<td><code>GET /api/measures?days=</code></td>
+<td><a href="../../explanation/measures/">How well</a> alarms and cases were handled in the last <code>days</code> (7, up to 90)</td>
+</tr>
+<tr>
+<td><code>GET /api/retrospective-rule</code></td>
+<td>Which cases are big: the <code>rule</code> in use, the config file's <code>own</code>, whether it was <code>changed</code>, <code>at</code>, <code>by</code>, and the <code>version</code> to send back</td>
+</tr>
+<tr>
+<td><code>PUT /api/retrospective-rule?version=&amp;dry_run=&amp;by=</code></td>
+<td><code>{"priority", "lasted", "alerts", "unconfirmed"}</code>: say which cases are big, in place of the config file. <code>{}</code> asks about none. 409 when someone changed it since, and for an agent</td>
+</tr>
+<tr>
+<td><code>DELETE /api/retrospective-rule?version=&amp;by=</code></td>
+<td>Go by the config file again</td>
+</tr>
+<tr>
+<td><code>POST /cases/{id}/accept</code></td>
+<td><code>{"person": ...}</code>: take a case out of <a href="../../explanation/cases/#triage">triage</a>; 409 if it isn't in triage. A triage step that waits for a decision stays open, claimed by them</td>
+</tr>
+<tr>
+<td><code>POST /cases/{id}/decline</code></td>
+<td><code>{"by": ..., "reason": ...}</code>: close a case in triage as not a real problem</td>
+</tr>
+<tr>
+<td><code>POST /cases/{id}/merge</code></td>
+<td><code>{"by": ..., "into": &lt;case id&gt;}</code>: close a case in triage into another open case. When that one's repair is deferred, this one's alarms are out of service with it only if <code>by</code> holds <code>deferral.approve_by</code></td>
+</tr>
+<tr>
+<td><code>POST /cases/{id}/shelve</code></td>
+<td><code>{"by": ..., "until": ..., "reason": ...}</code>: <a href="../../explanation/shelving/">shelve</a> the alarms that opened a case, so that nobody is paged about it until then. 409 for longer than <code>shelving.longest</code>, for an alarm that is never shelved, when no alarm with a name opened the case, and for an agent</td>
+</tr>
+<tr>
+<td><code>POST /cases/{id}/defer</code></td>
+<td><code>{"by": ..., "due": ..., "reason": ..., "limits": [...]}</code>: <a href="../../explanation/shelving/#deferring-a-repair">put its repair off</a>. Again: change that. 409 while it is in triage, for longer than <code>deferral.longest</code>, for anyone without the role <code>deferral.approve_by</code>, and for an agent</td>
+</tr>
+<tr>
+<td><code>POST /cases/{id}/resume</code></td>
+<td><code>{"person": ..., "override": ..., "why": ...}</code>: take a deferred or shelved case up again now, with <code>override</code> and <code>why</code> as for a shelved alarm</td>
+</tr>
+<tr>
+<td><code>GET /shelved?ended=</code></td>
+<td>The alarms that are shelved, the first to come back first: <code>alarm</code>, <code>entity</code>, <code>title</code>, <code>reason</code>, <code>by</code>, <code>until</code>, how many <code>times</code> it went off meanwhile and how many of those are still <code>on</code>, the <code>case_id</code> it was shelved from, the <code>deferral_id</code> it is out of service for, and the <code>site</code> it is shelved at (none for every site worked here). <code>ended</code> adds those that are back, with <code>why</code></td>
+</tr>
+<tr>
+<td><code>POST /shelved</code></td>
+<td><code>{"by": ..., "alarm": ..., "until": ..., "reason": ..., "entity": ..., "title": ..., "site": ...}</code>: shelve one alarm by its name, only on <code>entity</code> and only at <code>site</code> when given. With an <code>entity</code> and no case open about it, <code>until</code> may be as far off as a repair may be <a href="../../explanation/shelving/#putting-an-alarm-off-that-has-no-case">put off</a>, and the reason is a note that reminds you then, about <code>entity_name</code>. <code>put_off: true</code> keeps that note for a shorter time too. 409 as for a case, and when another Dispatch works the <code>site</code></td>
+</tr>
+<tr>
+<td><code>POST /shelved/{id}/return</code></td>
+<td><code>{"person": ..., "override": ..., "why": ...}</code>: return it to service now. What somebody else asked for and two people agreed on needs <code>override</code> and <code>why</code>. 409 for one that is out of service for a deferral</td>
+</tr>
+<tr>
+<td><code>GET /waiting-changes</code></td>
+<td>What one person asked for and <a href="../../explanation/shelving/#a-second-person">a second has to agree to</a>, the oldest first: <code>id</code>, <code>what</code>, <code>title</code>, <code>alarms</code>, <code>site</code>, <code>by</code>, <code>why</code>, <code>until</code>, <code>lapses</code>, <code>agreed</code>, how many more it <code>needs</code>, and the <code>role</code> that agrees</td>
+</tr>
+<tr>
+<td><code>POST /waiting-changes/{id}/agree</code></td>
+<td><code>{"by": ...}</code>: want it too. <code>{"made", "waiting"}</code>. 409 for whoever asked, an agent, and somebody without the role</td>
+</tr>
+<tr>
+<td><code>POST /waiting-changes/{id}/turn-down</code></td>
+<td><code>{"by": ..., "why": ...}</code>: say no, with why, or take back your own</td>
+</tr>
+<tr>
+<td><code>GET /deferrals?ended=</code></td>
+<td>The repairs that are put off, the first due first: <code>case_id</code>, <code>title</code>, <code>reason</code>, <code>limits</code>, <code>by</code>, <code>due</code>, the <code>alarms</code> out of service for it, and those that <code>still_ring</code></td>
+</tr>
+<tr>
+<td><code>POST /cases/{id}/message</code></td>
+<td>Send a named message into a running case, such as <code>cleared</code></td>
+</tr>
+<tr>
+<td><code>GET /work?for=&lt;person&gt;&amp;roles=</code></td>
+<td>What's waiting on someone (or <code>agent:&lt;name&gt;</code>); the caller when <code>for</code> is left out</td>
+</tr>
+<tr>
+<td><code>GET /api/me</code></td>
+<td>Who this request is from: <code>name</code> (null if the token doesn't say), <code>kind</code>, <code>roles</code> held now, <code>may</code></td>
+</tr>
+<tr>
+<td><code>GET /api/on-call?role=&amp;at=</code></td>
+<td>Who holds each role now (or at <code>at</code>): <code>role</code>, <code>people</code>, <code>source</code> (<code>override</code>, <code>rota</code> or <code>role</code>), <code>until</code> and <code>next</code>. See <a href="../../explanation/paging/">On call</a></td>
+</tr>
+<tr>
+<td><code>GET /api/on-call/overrides</code></td>
+<td>Overrides that haven't ended</td>
+</tr>
+<tr>
+<td><code>POST /api/on-call/overrides</code></td>
+<td><code>{"role": ..., "person": ..., "by": ..., "ends": ..., "starts": ...}</code>: put someone on for a while, from now unless <code>starts</code> is given. Times carry their offset</td>
+</tr>
+<tr>
+<td><code>DELETE /api/on-call/overrides/{id}?by=</code></td>
+<td>Take an override away</td>
+</tr>
+<tr>
+<td><code>GET /api/setups</code>, <code>GET /api/setups/{site}</code></td>
+<td>What each site adds to this node: <code>site</code>, <code>at</code>, <code>by</code> and the <code>setup</code> as it was sent, with the <code>namespace</code> of its <a href="../../how-to/set-up-a-site/#several-projects-on-one-node">project</a> if it names one</td>
+</tr>
+<tr>
+<td><code>PUT /api/setups/{site}?dry_run=&amp;by=</code></td>
+<td>Set a site up, or change it, without a restart. See <a href="../../how-to/set-up-a-site/">Set up a site</a>. Answers <code>{"site", "changed", "names", "warnings"}</code>; <code>dry_run=true</code> only checks. 409 when a name is taken or open cases need what it drops, 422 when it doesn't load</td>
+</tr>
+<tr>
+<td><code>DELETE /api/setups/{site}?by=</code></td>
+<td>Take everything a site added away. 409 while open cases run its processes</td>
+</tr>
+<tr>
+<td><code>GET /api/triggers?subject=</code></td>
+<td>The triggers a recipient rule can name, or those that open a case on <code>subject</code> (<code>sigint.lake.alert.opened</code>): <code>name</code>, <code>open</code>, <code>when</code>, <code>process</code>, and <code>to</code>, whose queue its case goes to when no rule says otherwise (null when its first step names a <code>person</code>). <code>alarms</code> says the same of each alarm with a <a href="../../explanation/triggers/">process of its own</a>, and <code>areas</code> lists each <code>place</code> whose alarms go <code>to</code> <a href="../../explanation/triggers/#who-hears-by-where-it-is">a role of its own</a></td>
+</tr>
+<tr>
+<td><code>GET /api/recipients</code>, <code>GET /api/recipients/{alarm}</code></td>
+<td><a href="../../explanation/triggers/#who-hears-about-one-alarm">Who hears about single alarms</a>: <code>alarm</code>, <code>version</code>, <code>at</code>, <code>by</code> and the <code>rule</code></td>
+</tr>
+<tr>
+<td><code>PUT /api/recipients/{alarm}?version=&amp;dry_run=&amp;by=</code></td>
+<td>Say who hears about one alarm: <code>{"trigger", "to", "quiet"}</code>. Without <code>version</code> it only adds; a change names the version it changes. Answers <code>{"alarm", "changed", "version", "warnings"}</code>. 409 when someone changed it since, 409 for an agent too. 422 when nobody would hear</td>
+</tr>
+<tr>
+<td><code>DELETE /api/recipients/{alarm}?version=&amp;by=</code></td>
+<td>Take a rule away: the trigger and its process say who hears again</td>
+</tr>
+<tr>
+<td><code>GET /api/standing-rules</code>, <code>GET /api/standing-rules/{id}</code></td>
+<td>The page rules and triggers of the config file and the setups, by <code>page:&lt;name&gt;</code> or <code>trigger:&lt;name&gt;</code>: <a href="../../explanation/triggers/#changing-a-rule-from-a-file-or-a-setup">what each says now</a> (<code>on</code>, <code>to</code>, <code>quiet</code>, <code>title</code>, <code>message</code>), its <code>own</code> words, the <code>site</code> that brings it (null for the file), what it starts on (<code>match</code>, <code>when</code>), <code>named</code>, the event's field that says who hears before <code>to</code> does (null for most), for a trigger its <code>process</code> and the <code>alarms</code> with one of their own, what a change <code>can</code> say, the <code>change</code>, <code>version</code>, <code>at</code> and <code>by</code>. One that <a href="../../explanation/shelving/">takes two people</a> has <code>second_person</code>, the <code>longest</code> it may be off, and <code>weakened</code> while it is off or looser: who, why, who agreed and until when</td>
+</tr>
+<tr>
+<td><code>PUT /api/standing-rules/{id}?version=&amp;dry_run=&amp;by=</code></td>
+<td>Change one: <code>{"on", "to", "quiet", "title", "message"}</code>, in place of the change before. What is left out stays the site's. <code>version</code> is needed, 0 when nobody ever changed it. Answers <code>{"changed", "rule", "warnings"}</code>. 409 when someone changed it since or for an agent, 422 when nobody would hear or it can't be changed that way</td>
+</tr>
+<tr>
+<td><code>DELETE /api/standing-rules/{id}?version=&amp;by=</code></td>
+<td>Put one back as the site has it</td>
+</tr>
+<tr>
+<td><code>GET /queues</code></td>
+<td>Unclaimed tasks per queue</td>
+</tr>
+<tr>
+<td><code>GET /api/sites</code></td>
+<td>At a hub, each site whose own Dispatch works its cases: <code>site</code>, <code>reachable</code>, when it was last <code>heard</code>, and <code>problems</code> with what the hub sent. A change to such a case goes to that site, and is <code>503</code> when it can't be reached (nothing was changed) or <code>504</code> when it stopped answering (it may have been done)</td>
+</tr>
+<tr>
+<td><code>POST /tasks/{id}/claim</code></td>
+<td><code>{"person": ...}</code></td>
+</tr>
+<tr>
+<td><code>POST /tasks/{id}/release</code></td>
+<td><code>{"person": ...}</code>. A step that names no role goes <a href="../../explanation/cases/">to one that somebody holds</a> when nobody holds <code>default</code></td>
+</tr>
+<tr>
+<td><code>POST /tasks/{id}/handoff</code></td>
+<td><code>{"by": ..., "person" \| "queue" \| "agent": ..., "note": ...}</code>. A queue or an agent has it at once, and a queue that no role, process, trigger or escalation here names is refused (<code>404</code>), unless people <a href="../../how-to/sign-in/">sign in</a>; a person is offered it (the task's <code>offer</code>) and accepts by claiming it. See <a href="../../explanation/handover/">Handover</a></td>
+</tr>
+<tr>
+<td><code>GET /routines?site=&amp;project=</code></td>
+<td><a href="../../explanation/routines/">What starts by the clock</a>, the one that comes due first before the others: what it was given, whose <code>site</code> it is, and the <code>timezone</code> it goes by. <code>next</code> is when it opens a case next, null where the site's own Dispatch does. <code>last</code> is when it last came due, with the <code>case_id</code>, and <code>open</code> whether that case still is</td>
+</tr>
+<tr>
+<td><code>GET /visits?site=&amp;project=&amp;ended=</code></td>
+<td><a href="../../explanation/visits/">Who has said that they are out at a place</a>, the check-in that is due first before the others: <code>person</code>, <code>site</code>, <code>place</code>, <code>place_name</code>, <code>note</code>, <code>since</code>, <code>until</code>, when they were last <code>heard</code> and <code>heard_by</code> whom, when they are <code>due</code>, whether that is <code>late</code> or was <code>missed</code>, whether they <code>can_be_reminded</code>, whether it is an <code>exercise</code>, and the <code>case_id</code> once one opened. <code>ended</code> adds past ones</td>
+</tr>
+<tr>
+<td><code>GET /visits/sites?project=</code></td>
+<td>The sites that keep visits, each with <code>every</code> and <code>grace</code>, and whether it is an <code>exercise</code></td>
+</tr>
+<tr>
+<td><code>GET /cases/{id}/visits</code></td>
+<td>Who has said that they are where a case is: <code>visits</code>, each <code>because</code> they are <code>there</code> or at something <code>affected</code>, and what they are both <code>near</code>; whether the site keeps visits (<code>kept</code>); and why somebody may be missing (<code>unsure</code>)</td>
+</tr>
+<tr>
+<td><code>POST /visits</code></td>
+<td><code>{"by": ..., "person": ..., "place": ..., "until": ..., "every": ..., "note": ..., "site": ...}</code>: somebody is out there. It ends their visit elsewhere. 404 for a place Lattice doesn't know; 409 where a site keeps no visits, for check-ins further apart than it allows, for a second person of a name nobody can tell apart, and when an agent asks</td>
+</tr>
+<tr>
+<td><code>POST /visits/{id}/check-in</code></td>
+<td><code>{"by": ..., "until": ...}</code>: they were heard from. It clears the case about a check-in they missed</td>
+</tr>
+<tr>
+<td><code>POST /visits/{id}/end</code></td>
+<td><code>{"by": ...}</code>: they are out of there</td>
+</tr>
+<tr>
+<td><code>GET /handovers?for=&amp;state=&amp;limit=</code></td>
+<td>Handovers, newest first. <code>for</code> keeps those someone offered, was offered or accepted. <code>state</code> is <code>offered</code>, <code>accepted</code>, <code>declined</code>, <code>withdrawn</code> or <code>lapsed</code></td>
+</tr>
+<tr>
+<td><code>GET /handovers/draft?for=</code></td>
+<td>What someone would hand over now: <code>cases</code>, <code>tasks</code>, <code>commands</code>, a first <code>note</code>, who is <code>next</code>, what is <code>queued</code> for their roles, and what is <a href="../../explanation/shelving/">set <code>aside</code></a>. Nothing is stored</td>
+</tr>
+<tr>
+<td><code>POST /handovers</code></td>
+<td><code>{"by": ..., "person" \| "role": ..., "note": {"summary", "watch", "unusual"}, "scope": {"cases", "tasks", "commands"}}</code>: offer it. Everything they have, without a <code>scope</code></td>
+</tr>
+<tr>
+<td><code>GET /handovers/{id}</code></td>
+<td>One handover, with each command's <code>state</code> (<code>waiting</code>, <code>moved</code> or <code>refused</code>), what was <code>skipped</code>, and any <code>problems</code></td>
+</tr>
+<tr>
+<td><code>POST /handovers/{id}/accept</code></td>
+<td><code>{"person": ...}</code>: take it. 409 unless it is offered to them</td>
+</tr>
+<tr>
+<td><code>POST /handovers/{id}/decline</code></td>
+<td><code>{"by": ..., "reason": ...}</code></td>
+</tr>
+<tr>
+<td><code>POST /handovers/{id}/withdraw</code></td>
+<td><code>{"person": ...}</code>: take your own offer back</td>
+</tr>
+<tr>
+<td><code>POST /tasks/{id}/complete</code></td>
+<td><code>{"by": ..., "result": {...}}</code>; the result must fit the task's form. An agent or a service gets a <code>409</code> for a step a person has. <code>decision</code> (<code>decided</code>, <code>why</code>, <code>options</code>, <code>evidence</code>) is needed while the task's own is set, with <code>why</code> for an option that is unsafe now or that isn't one of the step's. <code>stay_closed</code> is as for closing a case, for a step whose end closes it; 409 for any other. So is <code>close_anyway</code>; without it a case with something not back stays open and waits</td>
+</tr>
+<tr>
+<td><code>GET /api/processes</code>, <code>GET /api/processes/{name}</code></td>
+<td>A process with the <code>steps</code> that new cases follow, its <code>version</code>, whether a person <code>can_change</code> it, whether changing it <a href="../../explanation/shelving/#a-second-person">takes two people</a> (<code>second_person</code>), and the triggers it is <code>started_by</code> (each with the only <code>alarms</code> it starts it for, or null for every alarm without a process of its own). <code>changed</code> says who <a href="../../explanation/processes/#changing-one-on-a-screen">changed it on a screen</a>, with the site's own steps; <code>draft</code> has steps nobody follows yet, and the <code>problems</code> that keep them from being turned on</td>
+</tr>
+<tr>
+<td><code>PUT /api/processes/{name}?version=&amp;dry_run=&amp;by=</code></td>
+<td>Change its steps: <code>{"steps": [...], "stage": "draft" \| "on"}</code>, all of them, naming the version it changes (0 for one nobody has changed). Answers <code>{"process", "changed", "version", "problems", "warnings"}</code>; <code>dry_run=true</code> only checks. An agent may keep a draft and nothing more, and not in place of a person's. 403 for an agent's own token with <code>on</code>, and for a person or service without <code>setup</code>. 409 when someone changed it since, when a person's draft is in an agent's way, and for a process that is built in or a plug-in's. 422 when they aren't steps, or when <code>on</code> would leave a case waiting for no one</td>
+</tr>
+<tr>
+<td><code>DELETE /api/processes/{name}?version=&amp;draft=&amp;by=</code></td>
+<td>Go back to the site's steps for the next case, and drop any draft. <code>draft=true</code> drops only the draft</td>
+</tr>
+<tr>
+<td><code>GET /api/info</code></td>
+<td>Site, Relay connection, unsent and refused events, processes and triggers</td>
+</tr>
+<tr>
+<td><code>GET /healthz</code></td>
+<td>Liveness: 200 while it can answer. <code>ok</code> is false, with a <code>detail</code>, while an event is refused by its check</td>
+</tr>
+</tbody>
+</table>
+<p>Changing a rule, a recipient, a process or a setup that <a href="../../explanation/shelving/#a-second-person">takes two people</a> answers <code>202</code> with
+<code>{"asked": true, "waiting": ...}</code>, as shelving does, and changes nothing yet. These routes take <code>why</code> for it in the query. Rules and recipients take <code>until</code>
+too, and <code>override</code> to end what somebody else asked for.</p>
+<p>Errors: <code>404</code> for an unknown case or task, <code>409</code> for work that can't be done as asked (a task someone else
+claimed, a closed case, a result that doesn't fit the form), <code>422</code> for a malformed request.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../configuration/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Configuration">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Configuration
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../mcp/" class="md-footer__link md-footer__link--next" aria-label="Next: MCP server">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                MCP server
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.top", "navigation.indexes", "navigation.footer", "content.code.copy", "content.tabs.link", "search.highlight"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../../javascripts/vendor/svg-pan-zoom.min.js"></script>
+      
+        <script src="../../javascripts/diagrams.js"></script>
+      
+    
+<script>
+  (function () {
+    var title = document.querySelector(".md-header__title");
+    if (!title || document.querySelector(".ar-home")) return;
+    var a = document.createElement("a");
+    a.className = "ar-home";
+    a.href = "https://areed145.github.io/";
+    a.title = "All of areed145's projects";
+    a.innerHTML = '<img src="https://areed145.github.io/assets/avatar.png" alt="" width="20" height="20"><span>All projects</span>';
+    title.after(a);
+  })();
+</script>
+
+  </body>
+</html>

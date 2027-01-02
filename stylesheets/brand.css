@@ -1,0 +1,30 @@
+/* Dispatch brand: a work board of T-cards in a stenciled ammo-can steel case, one urgent card pulled from its slot, in the same
+   skeuomorphic family as Sigint's radar scope and Relay's switchboard.
+   Everything brand-specific lives here and in the logo files (docs/assets/logo.svg, favicon.svg). The site chrome
+   follows the shared areed145 tokens in extra.css.
+
+   --br-1..3   the wordmark's gradient: the case paint, the brass, the jewel lamp
+   --br-glow   the faint glow behind the mark in dark mode
+*/
+:root, [data-md-color-scheme="default"] {
+  --br-1: #a33a1c;
+  --br-2: #8a6a1c;
+  --br-3: #c62a1a;
+}
+[data-md-color-scheme="slate"] {
+  --br-1: #8a4a2e;
+  --br-2: #b8913a;
+  --br-3: #ff4b3a;
+  --br-glow: rgba(255, 75, 58, .35);
+}
+
+[data-md-color-scheme="slate"] .md-header__button.md-logo img { filter: drop-shadow(0 0 3px var(--br-glow)); }
+[data-md-color-scheme="slate"] .md-typeset img.hero-logo {
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, .55)) drop-shadow(0 0 10px var(--br-glow));
+}
+
+/* Home page hero: the wordmark takes the mark's gradient in dark mode, the site's one gradient. */
+[data-md-color-scheme="slate"] .md-typeset .hero h1 {
+  background: linear-gradient(90deg, var(--br-1), var(--br-2) 55%, var(--br-3));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
