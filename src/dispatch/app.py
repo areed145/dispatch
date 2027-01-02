@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from starlette.routing import Match
 
-from . import __version__
+from . import __version__, cards
 from .by_project import MOST, ByProject
 from .changes import ChangeStage, ProcessChange
 from .config import Config
@@ -570,6 +570,15 @@ def create_app(
         else:
             rows = ByProject(svc).cases(project, limit, **which) if project else svc.cases(limit=limit, **which)
         return [c.model_dump(mode="json") for c in rows]
+
+    @app.get("/api/cards", summary="What to show about one thing")
+    async def things_cards(who: Reader, entity: str, inside: list[str] = Query([], max_length=1000)) -> dict[str, Any]:  # noqa: B008
+        """Its open and past cases, as the cards that every piece offers in one shape. ``inside`` has the ids of the things in it,
+        for the open cases about those."""
+        find: cards.Cases = svc.cases
+        if who.exercises is not None or who.cases_of is not None:
+            find = Sight(svc, who.exercises, who.cases_of).cases
+        return {"cards": cards.about(svc, find, entity, inside)}
 
     @app.get("/cases/{case_id}")
     async def case(who: Reader, case_id: str) -> dict[str, Any]:

@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `GET /api/cards?entity=<id>` has the open and past cases about a thing, and with `inside` those about what is in it, as cards that any screen can draw
+  (areed145/relay#32).
 - `dispatch rebuilt --stopped <when>` after the store was put back from a backup (#211): for an hour nobody is paged about what began before the old
   Dispatch stopped, and it lists those cases to go through.
 - A real person can take a seat in an exercise (#209, areed145/relay#745): whoever puts themselves on call for one of its roles hears its pages for as long as that
