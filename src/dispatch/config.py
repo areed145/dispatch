@@ -17,6 +17,7 @@ from .paging import PagingConfig
 from .processes import BUILTIN, ProcessConfig
 from .retrospectives import RetrospectiveRule
 from .routines import Routine
+from .second_person import SecondPersonConfig
 from .settings import HttpConfig, Model, NodeConfig, load
 from .shelf import DeferralConfig, ShelvingConfig
 from .sigint import SigintLink
@@ -72,6 +73,8 @@ class Config(NodeConfig):
     handover: HandoverConfig = Field(default_factory=HandoverConfig)
     # when its reminders wait for the morning
     notes: NotesConfig = Field(default_factory=NotesConfig)
+    # what it takes two people to put out of service; nothing without it
+    second_person: SecondPersonConfig = Field(default_factory=SecondPersonConfig)
     # how long an alarm may be shelved, and which never are
     shelving: ShelvingConfig = Field(default_factory=ShelvingConfig)
     # how long a repair may be deferred, and who may

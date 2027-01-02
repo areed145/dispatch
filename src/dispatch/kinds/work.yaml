@@ -110,10 +110,26 @@ kinds:
   - kind: work.alarm.shelved
     description: A person shelved one alarm until a time, so it opens no case and pages nobody; or changed until when
     versions:
-      1: &shelved {type: object, required: [shelved_id, alarm, title, reason, by, until], properties: {shelved_id: {type: string}, alarm: {type: string, description: "The alarm's name, its record"}, entity: {type: string, description: "Only when it is about this thing; empty is about none"}, site: {type: string, description: "Only at this site"}, title: {type: string}, reason: {type: string}, by: {type: string, description: "Who shelved it, or for a return who returned it: sla when its time was up"}, until: {type: string}, case_id: {type: string, description: "The case it was shelved from"}, deferral_id: {type: string, description: "The deferral it is out of service for"}, why: {enum: [expired, returned, resumed, due, closed, never]}, times: {type: integer, description: "How often it went off while shelved"}, "on": {type: integer, description: "How many of those are still on"}}}
+      1: &shelved {type: object, required: [shelved_id, alarm, title, reason, by, until], properties: {shelved_id: {type: string}, alarm: {type: string, description: "The alarm's name, its record"}, entity: {type: string, description: "Only when it is about this thing; empty is about none"}, site: {type: string, description: "Only at this site"}, title: {type: string}, reason: {type: string}, by: {type: string, description: "Who shelved it, or for a return who returned it: sla when its time was up"}, until: {type: string}, case_id: {type: string, description: "The case it was shelved from"}, deferral_id: {type: string, description: "The deferral it is out of service for"}, why: {enum: [expired, returned, resumed, due, closed, never]}, times: {type: integer, description: "How often it went off while shelved"}, "on": {type: integer, description: "How many of those are still on"}, agreed_by: {type: array, items: {type: string}, description: "Who agreed, for one that takes two people"}}}
   - kind: work.alarm.returned
     description: A shelved alarm is back in service, because its time was up, a person returned it, or its deferral ended
     versions: {1: *shelved}
+  - kind: work.change.asked
+    description: Somebody asked for a change that takes two people, such as shelving a listed alarm; nothing is changed until a second one agrees
+    versions:
+      1: &waiting {type: object, required: [change_id, what, target, title, asked_by, by, needs], properties: {change_id: {type: string}, what: {enum: [shelve, shelve-case, defer, rule, recipient, process, setup]}, target: {type: string}, title: {type: string, description: "What it would do, in words"}, site: {type: string}, asked_by: {type: string}, by: {type: string, description: "Who did this: asked, agreed, turned it down; sla when its time was up"}, why: {type: string}, until: {type: string, description: "When it would end by itself"}, lapses: {type: string}, needs: {type: integer, description: "How many more people have to agree"}, agreed_by: {type: array, items: {type: string}}, alarms: {type: array, items: {type: object}}, answer: {type: string, description: "Why it was turned down"}}}
+  - kind: work.change.agreed
+    description: A person agreed to a change that takes two people; with needs 0 it was made
+    versions: {1: *waiting}
+  - kind: work.change.turned_down
+    description: A person said no to a change that takes two people, and why
+    versions: {1: *waiting}
+  - kind: work.change.withdrawn
+    description: Whoever asked for a change that takes two people took it back
+    versions: {1: *waiting}
+  - kind: work.change.lapsed
+    description: Nobody agreed in time to a change that takes two people
+    versions: {1: *waiting}
   - kind: work.case.deferred
     description: A person put a case's repair off until a date, with the limits that hold meanwhile; or changed that
     versions:

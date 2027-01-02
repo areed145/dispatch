@@ -181,10 +181,12 @@ def build_server(svc: DispatchService) -> Any:
     @mcp.tool(annotations={"readOnlyHint": True})
     def list_set_aside() -> dict[str, list[dict[str, Any]]]:
         """What nobody is paged about for now: alarms a person shelved (until when, why, how often each went off since) and
-        repairs they deferred, with the limits that hold until each is due. Shelving and deferring are for people."""
+        repairs they deferred, with the limits that hold until each is due. Shelving and deferring are for people. ``changes``
+        are those that wait for a second person, which people answer."""
         return {
             "shelved": [s.model_dump(mode="json") for s in svc.shelf.shelved()],
             "deferrals": [d.model_dump(mode="json") for d in svc.shelf.deferrals()],
+            "changes": [w.model_dump(mode="json") for w in svc.second.waiting()],
         }
 
     @mcp.tool(annotations={"readOnlyHint": True})

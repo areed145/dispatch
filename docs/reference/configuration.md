@@ -185,6 +185,9 @@ for a case only when the command was requested with the case's `correlation`, wh
 |---|---|
 | `handover.accept_within` | How long an offered [handover](../explanation/handover.md) may wait before it is escalated (15m) |
 | `handover.escalate_to` | The role paged then, besides the person who offered it. For an [exercise](../how-to/set-up-a-site.md), only when its own setup has that role |
+| `second_person.alarms`, `.rules`, `.processes` | What [takes two people](../explanation/shelving.md#a-second-person) to put out of service: alarms by their record, standing rules by their id and processes by name, with wildcards. Nothing, when left out |
+| `second_person.longest` | How long one may be shelved, off or quiet before it is agreed again (24h) |
+| `second_person.role` | The role whose holder agrees, and is paged when something waits. Whoever may set a site up, without it |
 | `shelving.longest` | How long an alarm may be [shelved](../explanation/shelving.md) (24h). An alarm of one thing that has no case can be [put off](../explanation/shelving.md#putting-an-alarm-off-that-has-no-case) for as long as a repair can |
 | `shelving.never` | The alarms, by the name their trigger's `record` reads, that can't be shelved and still ring while a repair is deferred |
 | `notes.night` | When a [reminder](../explanation/cases.md#notes-and-reminders) waits for the morning, on the clock of `on_call.timezone`, such as `22:00-07:00`. Not when its person chose the time, or said a while of three hours or less. Without it a reminder is sent at any hour |

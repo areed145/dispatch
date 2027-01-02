@@ -33,6 +33,7 @@ from relay import Envelope, new_id
 from .db import dumps, iso, loads, now, parse_time
 from .errors import WorkError
 from .models import ActorKind, Aside, Case, CaseState, Triage
+from .second_person import SecondPersonConfig, WaitingChange, not_theirs
 from .settings import Model, parse_duration
 
 if TYPE_CHECKING:
@@ -57,7 +58,8 @@ CREATE TABLE IF NOT EXISTS dispatch_shelved (
   until       TEXT NOT NULL,
   ended       TEXT,
   ended_by    TEXT,
-  why         TEXT
+  why         TEXT,
+  agreed      TEXT
 );
 CREATE INDEX IF NOT EXISTS dispatch_shelved_ended ON dispatch_shelved (ended);
 CREATE TABLE IF NOT EXISTS dispatch_shelved_alerts (
@@ -85,7 +87,8 @@ CREATE TABLE IF NOT EXISTS dispatch_deferrals (
   due      TEXT NOT NULL,
   ended    TEXT,
   ended_by TEXT,
-  why      TEXT
+  why      TEXT,
+  agreed   TEXT
 );
 CREATE INDEX IF NOT EXISTS dispatch_deferrals_case ON dispatch_deferrals (case_id, ended)
 """
@@ -143,6 +146,7 @@ class Shelved(BaseModel):
     times: int = Field(0, description="How often it went off while shelved")
     on: int = Field(0, description="How many of those are still on")
     site: str | None = Field(None, description="Only when it is judged at this site; None is at every site worked here")
+    agreed_by: list[str] = Field(default_factory=list, description="Who agreed, for one that takes two people")
 
 
 class Deferral(BaseModel):
@@ -165,6 +169,7 @@ class Deferral(BaseModel):
         description="The case's alarms that still ring: never shelved here, or without a name to shelve them by",
     )
     site: str | None = Field(None, description="The site whose Dispatch has it, when that isn't this one")
+    agreed_by: list[str] = Field(default_factory=list, description="Who agreed, when it takes two people")
 
 
 def _said(what: str, text: str, need: str) -> str:
@@ -218,7 +223,7 @@ class Shelf:
                 (r["id"],),
             )
             times, on = (max((int(x[k]) for x in n), default=0) for k in ("n", "still"))
-            out.append(Shelved.model_validate(r | {"times": times, "on": on}))
+            out.append(Shelved.model_validate(r | {"times": times, "on": on, "agreed_by": loads(r["agreed"]) or []}))
         return out
 
     def shelved(self, *, ended: bool = False) -> list[Shelved]:
@@ -243,6 +248,7 @@ class Shelf:
                     r
                     | {
                         "limits": loads(r["limits"]),
+                        "agreed_by": loads(r["agreed"]) or [],
                         "alarms": [a["alarm"] for a in alarms if a["alarm"] not in self.svc.cfg.shelving.never],
                         "still_ring": still,
                     }
@@ -260,6 +266,7 @@ class Shelf:
         shelved, deferrals = self._shelved("ended IS NULL"), self._deferrals("ended IS NULL")
         return {
             "shelved": [s.model_dump(mode="json") for s in shelved],
+            "changes": [w.model_dump(mode="json") for w in self.svc.second.own()],
             "deferrals": [d.model_dump(mode="json") for d in deferrals],
         }
 
@@ -304,9 +311,13 @@ class Shelf:
         rows = self.db.query("SELECT * FROM dispatch_shelved WHERE ended IS NULL ORDER BY until DESC, id")
         return [r for r in rows if r["alarm"] not in self.svc.cfg.shelving.never]
 
+    def _covers(self, s: dict[str, Any], alarm: Any, entities: list[str], site: str | None) -> bool:
+        """What is shelved everywhere leaves out what an exercise lists for two people: there it is shelved by naming the site."""
+        return _covers(s, alarm, entities, site) and not (s["site"] is None and self.svc.second.only_there(str(alarm), site))
+
     def covers(self, alarm: Any, entities: list[str], site: str | None) -> bool:
         """Whether an alarm about these things at this site is shelved."""
-        return any(_covers(s, alarm, entities, site) for s in self._active())
+        return any(self._covers(s, alarm, entities, site) for s in self._active())
 
     def aside(self, case: Case) -> Aside | None:
         """Why a case is quiet now: it is deferred, or a person shelved every alarm in it that is still on. When none is on, it
@@ -367,7 +378,7 @@ class Shelf:
 
     def _names(self, s: dict[str, Any], r: dict[str, Any], case: Case) -> bool:
         """Whether what is shelved names the alarm that an alert in a case is from."""
-        return _covers(s, self.name_of(r, case), loads(r["entities"]), self._judged_at(r, case))
+        return self._covers(s, self.name_of(r, case), loads(r["entities"]), self._judged_at(r, case))
 
     def _on_shelf(self, case: Case) -> list[dict[str, Any]]:
         """What a person shelved that counts for a case: not what a deferral did, and once the case's repair has come due, only
@@ -428,6 +439,7 @@ class Shelf:
         members: list[str] | None = None,
         deferral_id: str | None = None,
         replaces: str | None = None,
+        agreed: WaitingChange | None = None,
     ) -> str:
         """Shelve one alarm in the caller's transaction, or change how long one that a person shelved already stays so. What is
         shelved for a deferral is that deferral's, or that of the one it ``replaces``: it ends with it, whatever else is."""
@@ -441,18 +453,18 @@ class Shelf:
         kept = dumps(
             list(dict.fromkeys([*(loads(old["members"]) if old and old["case_id"] == case_id else []), *(members or [])]))
         )
-        t = iso(now())
+        t, two = iso(now()), dumps(agreed.agreed if agreed else [])
         if old:
             self.db.execute(
-                "UPDATE dispatch_shelved SET case_id = ?, deferral_id = ?, members = ?, reason = ?, by = ?, said = ?, until = ? "
-                "WHERE id = ?",
-                (case_id, deferral_id, kept, reason, by, t, iso(until), ref),
+                "UPDATE dispatch_shelved SET case_id = ?, deferral_id = ?, members = ?, reason = ?, by = ?, said = ?, until = ?, "
+                "agreed = ? WHERE id = ?",
+                (case_id, deferral_id, kept, reason, by, t, iso(until), two, ref),
             )
         else:
             self.db.execute(
                 "INSERT INTO dispatch_shelved (id, alarm, entity, site, title, case_id, deferral_id, members, reason, by, "
-                "at, said, until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (ref, alarm, entity, site, title, case_id, deferral_id, kept, reason, by, t, t, iso(until)),
+                "at, said, until, agreed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (ref, alarm, entity, site, title, case_id, deferral_id, kept, reason, by, t, t, iso(until), two),
             )
         self._event("shelved", self._one(ref), by)
         return ref
@@ -478,14 +490,17 @@ class Shelf:
         put_off: bool = False,
         site: str | None = None,
         roles: Iterable[str] | None = None,
+        agreed: WaitingChange | None = None,
     ) -> Shelved:
         """Shelve one alarm by its name: everywhere it goes off, or only on ``entity``, and only at ``site`` when that is given.
         A site that another Dispatch works is refused, because that one opens its cases.
 
         For longer than ``shelving.longest``, or when ``put_off`` says so, it is *put off*, like a repair and by its rules: on
         one thing only, and while no case is open about it. Its reason is a note on that thing, so ``by`` is reminded when it
-        is over."""
-        self._a_person(by, "shelving an alarm")
+        is over. An alarm that takes two people waits for the second one (:mod:`dispatch.second_person`)."""
+        two = self.svc.second.alarm(alarm.strip(), site or None)
+        if not two:
+            self._a_person(by, "shelving an alarm")
         if site and self.svc.sites.works(site):
             raise WorkError(f"{site}'s own Dispatch opens its cases: shelve this alarm from one of its cases, or at {site}")
         why = _said("a reason", reason, "say why it is shelved")
@@ -500,18 +515,77 @@ class Shelf:
         for s in self._active():
             if s["deferral_id"] and (s["alarm"], s["entity"]) == (name, entity) and site in (None, s["site"]):
                 raise WorkError(f"{s['title']} is out of service already, until its deferred repair is due: resume that instead")
+        if two and agreed is None:
+            self._not_never(name)
+            if long and entity:
+                self._no_case_about(name, entity)
+            if not long:
+                end = self._no_longer(two, end)
+            args = {"alarm": name, "until": until, "reason": why, "entity": entity, "title": title, "entity_name": entity_name,
+                    "put_off": long, "site": site, "roles": list(roles) if roles is not None else None}  # fmt: skip
+            called = title.strip()[:LONG] or name
+            on = f" on {entity_name.strip()}" if entity_name.strip() else ""
+            self.svc.second.ask(
+                "shelve", "|".join([name, entity or "", site or ""]), f"{'Put off' if long else 'Shelve'} {called}{on}", args, by,
+                why, two, until=end, site=site or None,
+                alarms=[{"id": name, "name": called, "entity": entity or None, "site": site or None}],
+            )  # fmt: skip
         with self.db.transaction():
-            for case in self.svc.cases(state=CaseState.OPEN, entity=entity) if long else []:
-                if any((alarm, thing) == (name, entity) for alarm, thing, *_ in self._alarms(case)):
-                    raise WorkError(f"a case is open about it: put its repair off there instead ({case.title}, {case.id})")
+            if long and entity:
+                self._no_case_about(name, entity)
             before = self._quiet_now()
-            ref = self._put(name, entity or None, site or None, title.strip()[:LONG] or name, by, end, why)
+            ref = self._put(name, entity or None, site or None, title.strip()[:LONG] or name, by, end, why, agreed=agreed)
             self._changed(before)
             if long and entity:
                 self.svc.notes.why_put_off(ref, by, why, end, entity, (entity_name or title).strip()[:LONG] or name)
             else:
                 self.svc.notes.back(ref, by)  # what it was put off for before
         return self._one(ref)
+
+    def _no_case_about(self, name: str, entity: str) -> None:
+        for case in self.svc.cases(state=CaseState.OPEN, entity=entity):
+            if any((alarm, thing) == (name, entity) for alarm, thing, *_ in self._alarms(case)):
+                raise WorkError(f"a case is open about it: put its repair off there instead ({case.title}, {case.id})")
+
+    def _not_never(self, *alarms: str) -> None:
+        for alarm in alarms:
+            if alarm in self.svc.cfg.shelving.never:
+                raise WorkError(f"{alarm} is never shelved at this site")
+
+    @staticmethod
+    def _no_longer(two: list[SecondPersonConfig], end: datetime) -> datetime:
+        """Two people agree for a while, and then again. What is put off like a repair is as long as they agree on."""
+        longest = min((x.longest for x in two), key=parse_duration)
+        if end > now() + parse_duration(longest) + timedelta(minutes=5):
+            raise WorkError(f"this alarm is shelved for {longest} at most, and then it is agreed again")
+        return end
+
+    def _listed(self, alarms: list[tuple[str, str, str, str]]) -> tuple[list[SecondPersonConfig], list[dict[str, Any]]]:
+        """Those of a case's alarms that take two people, and the lists they are on."""
+        lists, hit = [], []
+        for alarm, entity, site, title in alarms:
+            if found := self.svc.second.alarm(alarm, site):
+                lists += found
+                hit.append({"id": alarm, "name": title, "entity": entity or None, "site": site})
+        return lists, hit
+
+    def _goes_quiet(self, case: Case, *, never: bool = True) -> list[tuple[str, str, str, str]]:
+        """Every alarm that setting a case aside takes out of service or makes quiet: its own, and its knock-ons that are on.
+        ``never`` leaves out its own that are never shelved, which a deferral does too."""
+        left = set() if never else set(self.svc.cfg.shelving.never)
+        out = {a[:3]: a[3] for a in self._alarms(case) if a[0] not in left}
+        on = set(self._open_members(case))
+        for member, r in self._alerts(case).items():
+            if member in on and (alarm := self.name_of(r, case)):
+                out.setdefault((alarm, next(iter(loads(r["entities"])), ""), self._judged_at(r, case)), r["title"])
+        return [(*what, title) for what, title in out.items()]
+
+    @staticmethod
+    def _as_agreed(agreed: WaitingChange | None, hit: list[dict[str, Any]]) -> None:
+        """Whoever agreed saw which alarms it was about. One that joined the case since was never agreed on."""
+        seen = [(a["id"], a.get("entity"), a.get("site")) for a in agreed.alarms] if agreed else []
+        if agreed and (new := [a for a in hit if (a["id"], a["entity"], a["site"]) not in seen]):
+            raise WorkError(f"{new[0]['name']} is in this case since it was asked for, and takes two people too: ask again")
 
     def _shelf_longest(self) -> timedelta:
         return parse_duration(self.svc.cfg.shelving.longest) + timedelta(minutes=5)  # as _until allows
@@ -527,11 +601,26 @@ class Shelf:
     def _shelf_end(self, until: datetime) -> datetime:
         return _until(until, self.svc.cfg.shelving.longest, "shelving", ". To live with a fault for longer, defer its repair")
 
-    async def shelve_case(self, case_id: str, by: str, *, until: datetime, reason: str) -> dict[str, Any]:
+    async def shelve_case(
+        self, case_id: str, by: str, *, until: datetime, reason: str, agreed: WaitingChange | None = None
+    ) -> dict[str, Any]:
         """Shelve a case's own alarms, each only on the thing it is about there. The case itself goes quiet with them, knock-ons
         and all, but a knock-on that goes off again rings."""
-        self._a_person(by, "shelving an alarm")
+        case = self.svc.case(case_id)
+        two, hit = self._listed(self._goes_quiet(case))
+        self._as_agreed(agreed, hit)
+        if not two:
+            self._a_person(by, "shelving an alarm")
         why, end = _said("a reason", reason, "say why it is shelved"), self._shelf_end(until)
+        if two and agreed is None:
+            self.svc.theirs_too(by, case)
+            if self.deferral_of(case.id):
+                raise WorkError("this case is deferred, so its alarms are out of service already")
+            self._not_never(*(a for a, *_ in self._alarms(case)))
+            self.svc.second.ask(
+                "shelve-case", case.id, f"Shelve {case.title}", {"case_id": case.id, "until": until, "reason": why}, by, why, two,
+                until=self._no_longer(two, end), site=hit[0]["site"], alarms=hit,
+            )  # fmt: skip
         with self.db.transaction():
             case = self.svc.case(case_id)
             self.svc.theirs_too(by, case)
@@ -542,7 +631,7 @@ class Shelf:
             before = self._quiet_now()
             members = self._open_members(case)
             for alarm, entity, site, title in alarms:
-                self._put(alarm, entity, site, title, by, end, why, case=case, members=members)
+                self._put(alarm, entity, site, title, by, end, why, case=case, members=members, agreed=agreed)
             self._changed(before, case.id)
         return self.svc.case_detail(case_id)
 
@@ -550,8 +639,9 @@ class Shelf:
     def _open_members(case: Case) -> list[str]:
         return [m for m, state in (case.data.get("_alerts") or {}).items() if state == "open"]
 
-    async def take_back(self, shelved_id: str, by: str) -> Shelved:
-        """Return an alarm to service before its time. One that is on opens its case now."""
+    async def take_back(self, shelved_id: str, by: str, *, override: bool = False, why: str = "") -> Shelved:
+        """Return an alarm to service before its time. One that is on opens its case now. What two people agreed on goes back by
+        whoever asked for it; anybody else says ``override`` and ``why``."""
         self._a_person(by, "returning an alarm")
         with self.db.transaction():
             s = self._one(shelved_id)
@@ -560,6 +650,7 @@ class Shelf:
                 raise WorkError(f"{s.title} is back already")
             if s.deferral_id:
                 raise WorkError(f"{s.title} is out of service for a deferred repair: resume that instead")
+            self._overrides([s], by, override, why)
             same = "alarm = ? AND COALESCE(entity, '*') = ? AND COALESCE(site, '*') = ? AND deferral_id IS NULL AND ended IS NULL"
             what = (s.alarm, "*" if s.entity is None else s.entity, "*" if s.site is None else s.site)
             back = self._shelved(same, what)  # from every case it was shelved from
@@ -569,6 +660,13 @@ class Shelf:
         await self.give_back()
         self.svc.page()
         return self._one(shelved_id)
+
+    def _overrides(self, agreed: Iterable[Shelved | Deferral], by: str, override: bool, why: str) -> None:
+        """Ending what two people agreed on is for whoever asked for it. They are told when somebody else does."""
+        for x in agreed:
+            if x.agreed_by and not_theirs(x.by, by, override, why):
+                about = [x.entity] if isinstance(x, Shelved) and x.entity else []
+                self.svc.second.ended(x.by, f"Back in service: {x.title}", by, why, x.site, about)
 
     # -- deferring ---------------------------------------------------------------------------------------------
     def _may_defer(self, by: str, roles: Iterable[str] | None) -> bool:
@@ -584,27 +682,34 @@ class Shelf:
         reason: str,
         limits: list[str] | None = None,
         roles: Iterable[str] | None = None,
+        agreed: WaitingChange | None = None,
     ) -> dict[str, Any]:
         """Put a case's repair off until ``due``. Its own alarms are out of service until then, and its open steps are due then
         too, so that they escalate. Deferring it again changes the date, the reason and the limits."""
-        self._a_person(by, "deferring a repair")
+        case = self.svc.case(case_id)
+        two, hit = self._listed(self._goes_quiet(case, never=False))
+        self._as_agreed(agreed, hit)
+        if not two:
+            self._a_person(by, "deferring a repair")
         cfg = self.svc.cfg.deferral
-        if not self._may_defer(by, roles):
+        if not self._may_defer(by, roles) and not (two and ActorKind.of(by) is not ActorKind.PERSON):
             raise WorkError(f"only whoever is {cfg.approve_by} may defer a repair here, and {by} isn't now")
         why = _said("a reason", reason, "say why the repair is deferred")
         kept = [_said("a limit", x, "a limit says something") for x in limits or [] if x.strip()]
         if len(kept) > MOST_LIMITS:
             raise WorkError(f"a deferral has at most {MOST_LIMITS} limits")
         end = _until(due, cfg.longest, "a deferral", "")
+        if two and agreed is None:
+            self._can_wait(case, by)
+            self.svc.second.ask(
+                "defer", case.id, f"Put off the repair: {case.title}",
+                {"case_id": case.id, "due": due, "reason": why, "limits": kept,
+                 "roles": list(roles) if roles is not None else None},
+                by, why, two, until=end, site=hit[0]["site"], alarms=hit,
+            )  # fmt: skip
         with self.db.transaction():
             case = self.svc.case(case_id)
-            self.svc.theirs_too(by, case)
-            if case.state is not CaseState.OPEN:
-                raise WorkError(f"case {case_id} is {case.state.value}")
-            if self.svc.visits.asked_again(case.id):
-                raise WorkError("somebody is still out there and hasn't been heard from, which can't be put off")
-            if case.triage is Triage.PENDING:
-                raise WorkError("accept the case first: deferring its repair says that the fault is real")
+            self._can_wait(case, by)
             before = self._quiet_now()
             self.svc.recovery.put_off(case.id)
             t, ref = now(), f"deferral_{new_id()}"
@@ -628,14 +733,16 @@ class Shelf:
                 )
             members = list(dict.fromkeys([*(loads(old["members"]) if old else []), *self._open_members(case)]))
             self.db.execute(
-                "INSERT INTO dispatch_deferrals (id, case_id, title, reason, limits, members, dues, by, at, due) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (ref, case.id, case.title, why, dumps(kept), dumps(members), dumps(dues), by, iso(t), iso(end)),
-            )
+                "INSERT INTO dispatch_deferrals (id, case_id, title, reason, limits, members, dues, by, at, due, agreed) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (ref, case.id, case.title, why, dumps(kept), dumps(members), dumps(dues), by, iso(t), iso(end),
+                 dumps(agreed.agreed if agreed else [])),
+            )  # fmt: skip
             replaces = str(old["id"]) if old else None
             for alarm, entity, site, title in self._alarms(case):
                 if alarm not in self.svc.cfg.shelving.never:
-                    self._put(alarm, entity, site, title, by, end, why, case=case, deferral_id=ref, replaces=replaces)
+                    self._put(alarm, entity, site, title, by, end, why, case=case, deferral_id=ref, replaces=replaces,
+                              agreed=agreed)  # fmt: skip
             for s in self._shelved("deferral_id = ? AND ended IS NULL", (replaces,)) if replaces else []:
                 # an alarm the case doesn't name any more, since another came in under the same alert: it goes on waiting too
                 self.db.execute(
@@ -653,14 +760,25 @@ class Shelf:
             self._changed(before, case.id)
         return self.svc.case_detail(case_id)
 
-    async def resume(self, case_id: str, by: str) -> dict[str, Any]:
+    def _can_wait(self, case: Case, by: str) -> None:
+        self.svc.theirs_too(by, case)
+        if case.state is not CaseState.OPEN:
+            raise WorkError(f"case {case.id} is {case.state.value}")
+        if self.svc.visits.asked_again(case.id):
+            raise WorkError("somebody is still out there and hasn't been heard from, which can't be put off")
+        if case.triage is Triage.PENDING:
+            raise WorkError("accept the case first: deferring its repair says that the fault is real")
+
+    async def resume(self, case_id: str, by: str, *, override: bool = False, why: str = "") -> dict[str, Any]:
         """Take the repair up again before it is due, or return the alarms a case was shelved with. Its steps have the time
         they had left."""
         self._a_person(by, "taking a case up again")
         with self.db.transaction():
             case, t = self.svc.case(case_id), now()
             self.svc.theirs_too(by, case)
-            if d := self.deferral_of(case.id):
+            d = self.deferral_of(case.id)
+            if d:
+                self._overrides([d], by, override, why)
                 self._end_deferral(d, case, "resumed", by, t)
             alarms = {(alarm, entity, site) for alarm, entity, site, _ in self._alarms(case)}
             shelved = [
@@ -668,6 +786,7 @@ class Shelf:
                 for s in self._shelved("deferral_id IS NULL AND ended IS NULL")
                 if s.case_id == case.id or s.case_id and (s.alarm, s.entity, s.site) in alarms
             ]
+            self._overrides(shelved, by, override, why)
             self._end(shelved, "returned", by, t)
             if not d and not shelved:
                 raise WorkError("this case isn't deferred, and nothing was shelved from it. Return the alarm itself instead")
@@ -682,7 +801,8 @@ class Shelf:
 
     def merged(self, case: Case, into: Case, by: str, roles: Iterable[str] | None = None) -> None:
         """A person merged a case into another: what was shelved from it is that one's now. When that one's repair is put off,
-        its alarms wait for the repair too, if ``by`` may defer one. If not, they stay in service."""
+        its alarms wait for the repair too, if ``by`` may defer one. If not, they stay in service. So does one that takes two
+        people."""
         self.db.execute(
             "UPDATE dispatch_shelved SET case_id = ? WHERE case_id = ? AND deferral_id IS NULL AND ended IS NULL",
             (into.id, case.id),
@@ -691,11 +811,21 @@ class Shelf:
         if r is None or not self._may_defer(by, roles):
             return
         joined = set(case.data.get("_alerts") or {})
-        kept = dumps(list(dict.fromkeys([*loads(r["members"]), *self._open_members(case)])))
+        about = self._alerts(into) | self._alerts(case)
+
+        def for_two(member: str) -> bool:
+            a = about.get(member)
+            name = self.name_of(a, case) if a else None
+            return bool(a and name and self.svc.second.alarm(name, self._judged_at(a, case)))
+
+        quiet = [m for m in self._open_members(case) if not for_two(m)]
+        kept = dumps(list(dict.fromkeys([*loads(r["members"]), *quiet])))
         self.db.execute("UPDATE dispatch_deferrals SET members = ? WHERE id = ?", (kept, r["id"]))
         have = {(s["alarm"], s["entity"], s["site"]) for s in self._active() if s["deferral_id"] == r["id"]}
         until = parse_time(r["due"]) or now()
         for alarm, entity, site, title in self._alarms(into, joined):
+            if self.svc.second.alarm(alarm, site):
+                continue
             if alarm not in self.svc.cfg.shelving.never and (alarm, entity, site) not in have:
                 self._put(alarm, entity, site, title, by, until, r["reason"], case=into, deferral_id=r["id"])
 
@@ -735,7 +865,7 @@ class Shelf:
         if not isinstance(alarm, str) or not alarm:
             return False
         t = iso(now())
-        s = next((r for r in self._active() if r["until"] > t and _covers(r, alarm, env.entities, env.source.site)), None)
+        s = next((r for r in self._active() if r["until"] > t and self._covers(r, alarm, env.entities, env.source.site)), None)
         if s is None:
             return False
         with self.db.transaction():
@@ -937,6 +1067,7 @@ class Shelf:
         data = s.model_dump(
             mode="json", include={"alarm", "entity", "site", "title", "reason", "until", "case_id", "deferral_id", "why"}
         )
+        data |= {"agreed_by": s.agreed_by} if s.agreed_by else {}
         data |= {"shelved_id": s.id, "by": by} | ({"times": s.times, "on": s.on} if what == "returned" else {})
         self.svc.outbox.record(
             f"alarm.{what}",

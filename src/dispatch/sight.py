@@ -25,7 +25,8 @@ log = logging.getLogger("dispatch.sight")
 
 ROUTES = {
     "GET": {"/api/cards", "/api/me", "/api/setups/{site}", "/api/on-call", "/cases", "/cases/{case_id}",
-            "/cases/{case_id}/visits", "/visits", "/visits/sites", "/routines", "/handovers/draft", "/handovers/{handover_id}"},
+            "/cases/{case_id}/visits", "/visits", "/visits/sites", "/routines", "/waiting-changes",
+            "/handovers/draft", "/handovers/{handover_id}"},
     "PUT": {"/api/setups/{site}"},
     "DELETE": {"/api/setups/{site}", "/api/on-call/overrides/{override_id}"},
     "POST": {
@@ -34,6 +35,7 @@ ROUTES = {
         *(f"/tasks/{{task_id}}/{does}" for does in ("claim", "release", "handoff", "complete")),
         "/handovers", *(f"/handovers/{{handover_id}}/{does}" for does in ("accept", "decline", "withdraw")),
         "/visits", *(f"/visits/{{visit_id}}/{does}" for does in ("check-in", "end")),
+        *(f"/waiting-changes/{{change_id}}/{does}" for does in ("agree", "turn-down")),
     },
 }  # fmt: skip
 CASE_ROUTES = {"/api/cards", "/api/projects", "/cases", "/cases/{case_id}", "/decisions", "/work"}  # to read
@@ -111,6 +113,10 @@ class Sight:
         if not any(v.id == visit_id and self.of(v.site) for v in self.svc.visits.find(ended=True)):
             raise LookupError(f"no visit {visit_id!r}")
 
+    def change(self, change_id: str) -> None:
+        if not any(w.id == change_id and self.of(w.site) for w in self.svc.second.waiting()):
+            raise LookupError(f"no change {change_id!r} is waiting")
+
     def override(self, override_id: str) -> None:
         if not any(o.id == override_id and self.role(o.role) for o in self.svc.overrides()):
             raise LookupError(f"no override {override_id!r}")
@@ -144,7 +150,7 @@ def fence(request: Request, name: str | None, sight: Sight) -> None:
     open_to(getattr(request.scope.get("route"), "path", None), request.method, name)
     ids = request.path_params
     looks = {"case_id": sight.case, "task_id": sight.task, "handover_id": sight.handover, "visit_id": sight.visit,
-             "override_id": sight.override}  # fmt: skip
+             "override_id": sight.override, "change_id": sight.change}  # fmt: skip
     try:
         for what, look in looks.items():
             if what in ids:

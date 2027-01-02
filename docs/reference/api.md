@@ -35,10 +35,13 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `POST /cases/{id}/merge` | `{"by": ..., "into": <case id>}`: close a case in triage into another open case. When that one's repair is deferred, this one's alarms are out of service with it only if `by` holds `deferral.approve_by` |
 | `POST /cases/{id}/shelve` | `{"by": ..., "until": ..., "reason": ...}`: [shelve](../explanation/shelving.md) the alarms that opened a case, so that nobody is paged about it until then. 409 for longer than `shelving.longest`, for an alarm that is never shelved, when no alarm with a name opened the case, and for an agent |
 | `POST /cases/{id}/defer` | `{"by": ..., "due": ..., "reason": ..., "limits": [...]}`: [put its repair off](../explanation/shelving.md#deferring-a-repair). Again: change that. 409 while it is in triage, for longer than `deferral.longest`, for anyone without the role `deferral.approve_by`, and for an agent |
-| `POST /cases/{id}/resume` | `{"person": ...}`: take a deferred or shelved case up again now |
+| `POST /cases/{id}/resume` | `{"person": ..., "override": ..., "why": ...}`: take a deferred or shelved case up again now, with `override` and `why` as for a shelved alarm |
 | `GET /shelved?ended=` | The alarms that are shelved, the first to come back first: `alarm`, `entity`, `title`, `reason`, `by`, `until`, how many `times` it went off meanwhile and how many of those are still `on`, the `case_id` it was shelved from, the `deferral_id` it is out of service for, and the `site` it is shelved at (none for every site worked here). `ended` adds those that are back, with `why` |
 | `POST /shelved` | `{"by": ..., "alarm": ..., "until": ..., "reason": ..., "entity": ..., "title": ..., "site": ...}`: shelve one alarm by its name, only on `entity` and only at `site` when given. With an `entity` and no case open about it, `until` may be as far off as a repair may be [put off](../explanation/shelving.md#putting-an-alarm-off-that-has-no-case), and the reason is a note that reminds you then, about `entity_name`. `put_off: true` keeps that note for a shorter time too. 409 as for a case, and when another Dispatch works the `site` |
-| `POST /shelved/{id}/return` | `{"person": ...}`: return it to service now. 409 for one that is out of service for a deferral |
+| `POST /shelved/{id}/return` | `{"person": ..., "override": ..., "why": ...}`: return it to service now. What somebody else asked for and two people agreed on needs `override` and `why`. 409 for one that is out of service for a deferral |
+| `GET /waiting-changes` | What one person asked for and [a second has to agree to](../explanation/shelving.md#a-second-person), the oldest first: `id`, `what`, `title`, `alarms`, `site`, `by`, `why`, `until`, `lapses`, `agreed`, how many more it `needs`, and the `role` that agrees |
+| `POST /waiting-changes/{id}/agree` | `{"by": ...}`: want it too. `{"made", "waiting"}`. 409 for whoever asked, an agent, and somebody without the role |
+| `POST /waiting-changes/{id}/turn-down` | `{"by": ..., "why": ...}`: say no, with why, or take back your own |
 | `GET /deferrals?ended=` | The repairs that are put off, the first due first: `case_id`, `title`, `reason`, `limits`, `by`, `due`, the `alarms` out of service for it, and those that `still_ring` |
 | `POST /cases/{id}/message` | Send a named message into a running case, such as `cleared` |
 | `GET /work?for=<person>&roles=` | What's waiting on someone (or `agent:<name>`); the caller when `for` is left out |
@@ -82,6 +85,10 @@ person's sign-in. A name that isn't the token's is refused with `403`.
 | `DELETE /api/processes/{name}?version=&draft=&by=` | Go back to the site's steps for the next case, and drop any draft. `draft=true` drops only the draft |
 | `GET /api/info` | Site, Relay connection, unsent and refused events, processes and triggers |
 | `GET /healthz` | Liveness: 200 while it can answer. `ok` is false, with a `detail`, while an event is refused by its check |
+
+Changing a rule, a recipient, a process or a setup that [takes two people](../explanation/shelving.md#a-second-person) answers `202` with
+`{"asked": true, "waiting": ...}`, as shelving does, and changes nothing yet. These routes take `why` for it in the query. Rules and recipients take `until`
+too, and `override` to end what somebody else asked for.
 
 Errors: `404` for an unknown case or task, `409` for work that can't be done as asked (a task someone else
 claimed, a closed case, a result that doesn't fit the form), `422` for a malformed request.

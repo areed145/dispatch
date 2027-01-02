@@ -46,7 +46,7 @@ MOST = 50  # cases in one answer
 ROOM = 400_000  # bytes of cases in one answer: NATS carries a megabyte
 LATE = timedelta(seconds=15)  # an answer that took longer than this to arrive waited out a dead link, so it isn't used
 # the routes that change one case, one shelved alarm or one note on a case
-PASSED = re.compile(r"^/(cases|tasks|shelved|notes)/(\w+)(/[a-z]+|/retrospective/skip)?\Z", re.ASCII)
+PASSED = re.compile(r"^/(cases|tasks|shelved|notes|waiting-changes)/(\w+)(/[a-z]+|/retrospective/skip)?\Z", re.ASCII)
 
 DDL = """
 CREATE TABLE IF NOT EXISTS dispatch_copies (
@@ -314,13 +314,15 @@ class Sites:
         return None
 
     def aside(self, what: str) -> list[dict[str, Any]]:
-        """What is ``shelved``, or the ``deferrals``, at the sites, as each last said."""
+        """What is ``shelved``, the ``deferrals`` or the ``changes`` that wait for somebody, at the sites, as each last said."""
         return [x | {"site": s} for s in self.names for x in self._aside.get(s, {}).get(what) or []]
 
     def owner(self, what: str, ref: str) -> str | None:
         """The site that works a case, or the case a task is in, or where an alarm is shelved."""
         if what == "shelved":
             return next((str(x["site"]) for x in self.aside("shelved") if x["id"] == ref), None)
+        if what == "waiting-changes":
+            return next((str(x["site"]) for x in self.aside("changes") if x["id"] == ref), None)
         if what == "notes":
             return next((s for n, s in self._noted() if n.id == ref), None)
         found = self._bodies(1, **{"id" if what == "cases" else "tasks": ref})

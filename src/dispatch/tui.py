@@ -953,14 +953,17 @@ class DispatchConsole(Picking[None]):
                     who = C.holder(now) if now.get("state") in ("ready", "claimed") else str(now.get("state"))
                     text = f"it changed while you were asked: now {who}. Look before you try again."
                     return self.notify(text, title=f"not done: {action.says}", severity="warning", timeout=12, markup=False)
-            await self.server.send(action.method, path, body | {action.who: self.person})
+            got = await self.server.send(action.method, path, body | {action.who: self.person})
         except Refused as e:  # in Dispatch's own words
             self.notify(str(e), title=f"not done: {action.says}", severity="error", timeout=12, markup=False)
         except Unreachable as e:
             text = f"{e}. It may have been done all the same: look before you try again."
             self.notify(text, title=f"no answer: {action.says}", severity="warning", timeout=20, markup=False)
         else:
-            self.notify(f"done: {action.says}", timeout=5)
+            if isinstance(got, dict) and got.get("asked"):
+                self.notify(str(got.get("says")), title=f"not done yet: {action.says}", timeout=12, markup=False)
+            else:
+                self.notify(f"done: {action.says}", timeout=5)
         self.poll()
 
     # -- keys --

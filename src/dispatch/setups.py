@@ -38,6 +38,7 @@ from .oncall import Shift, known_zone
 from .paging import Level, PageRule
 from .processes import BUILTIN, ProcessConfig, Processes, StepsProcess, astray_findings
 from .routines import Routine
+from .second_person import SecondPersonConfig
 from .settings import Model
 from .triggers import RuleTrigger, Trigger, build
 from .visits import VisitsConfig
@@ -95,6 +96,7 @@ class Setup(Model):
     roles: dict[str, list[str]] = Field(default_factory=dict)
     on_call: SetupOnCall = Field(default_factory=SetupOnCall)
     paging: SetupPaging = Field(default_factory=SetupPaging)
+    second_person: SecondPersonConfig | None = Field(None, description="What it takes two people to put out of service there")
     visits: VisitsConfig | None = Field(None, description="Who works a missed check-in; nobody records where they are without it")
 
     def stored(self) -> dict[str, Any]:

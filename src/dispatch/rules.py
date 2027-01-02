@@ -28,6 +28,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from .db import Database, dumps, iso, loads, now
+from .second_person import Weakened
 from .settings import Model
 
 log = logging.getLogger("dispatch.rules")
@@ -138,6 +139,8 @@ class StandingRule(BaseModel):
     at: str | None
     by: str | None
     note: str | None = Field(None, description="Why part of the change isn't used")
+    second_person: bool = Field(False, description="Whether it takes two people to turn off, hush or send elsewhere")
+    weakened: Weakened | None = Field(None, description="Who turned it off or made it quiet, why and until when")
 
 
 class RulePlan(BaseModel):
