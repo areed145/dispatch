@@ -266,7 +266,8 @@ async def test_a_new_recipient_agreed_for_good_stays_after_the_quiet_time() -> N
         await svc.second.agree((await asked(svc.change_rule("page:gas", change, "adam", version=v, why="x"))).id, "sam")
     for v, to in enumerate(("on-call", "ops")):
         quiet = RecipientRule(trigger="sigint-alarms", to=to, quiet=True)
-        await svc.second.agree((await asked(svc.set_recipient("front-door", quiet, "adam", version=v or None, why="x"))).id, "sam")
+        w = await asked(svc.set_recipient("front-door", quiet, "adam", version=v or None, why="x"))
+        await svc.second.agree(w.id, "sam")
     await later(svc, 5 * HOUR)
     rule, door = svc.standing_rule("page:gas"), svc.recipient("front-door").rule
     assert (rule.to, rule.quiet, door.to, door.quiet) == ("ops", False, "ops", False)
