@@ -260,6 +260,18 @@ async def test_a_rule_that_is_off_isnt_sent_elsewhere_by_one_person() -> None:
     assert (await svc.restore_rule("page:gas", "adam", version=1)).rule.on
 
 
+async def test_a_new_recipient_agreed_for_good_stays_after_the_quiet_time() -> None:
+    svc = await two(second_person=TWO | {"rules": ["page:gas"]}, paging=NODE["paging"] | {"events": [PAGE]})
+    for v, change in enumerate((RuleChange(quiet=True), RuleChange(quiet=True, to="ops"))):
+        await svc.second.agree((await asked(svc.change_rule("page:gas", change, "adam", version=v, why="x"))).id, "sam")
+    for v, to in enumerate(("on-call", "ops")):
+        quiet = RecipientRule(trigger="sigint-alarms", to=to, quiet=True)
+        await svc.second.agree((await asked(svc.set_recipient("front-door", quiet, "adam", version=v or None, why="x"))).id, "sam")
+    await later(svc, 5 * HOUR)
+    rule, door = svc.standing_rule("page:gas"), svc.recipient("front-door").rule
+    assert (rule.to, rule.quiet, door.to, door.quiet) == ("ops", False, "ops", False)
+
+
 async def test_asking_the_same_again_keeps_the_yes_it_has() -> None:
     svc = await two(second_person={"rules": ["page:gas"]}, paging=NODE["paging"] | {"events": [PAGE]})
     first = await asked(svc.change_rule("page:gas", RuleChange(on=False), "agent:seer", version=0, why="x"))

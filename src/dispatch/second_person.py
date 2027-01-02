@@ -451,6 +451,10 @@ class SecondPeople:
             (ref, dumps(was), w.by, w.why, iso(now()), iso(w.until or now() + WAITS), dumps(w.agreed)),
         )
 
+    def lasting(self, ref: str, was: dict[str, Any]) -> None:
+        """Something agreed for good while it was quiet: that is what comes back."""
+        self.db.execute("UPDATE dispatch_weakened SET was = ? WHERE ref = ?", (dumps(was), ref))
+
     def clear(self, ref: str) -> None:
         self.db.execute("DELETE FROM dispatch_weakened WHERE ref = ?", (ref,))
 

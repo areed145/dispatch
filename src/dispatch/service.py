@@ -1196,6 +1196,8 @@ class DispatchService:
                     self.second.clear(ref)
                     if others and tag:
                         self.second.ended(tag.by, f"Rings again: {alarm}", by, why)
+                elif tag and agreed:
+                    self.second.lasting(ref, rule.model_dump(mode="json") | {"quiet": False})
                 plan.version = self.recipients.put(alarm, rule, by)
                 self._recipient_event("changed", alarm, rule, by)
             return plan
@@ -1419,6 +1421,9 @@ class DispatchService:
                 self.second.mark(ref, self.second.was(ref) if tag else before, agreed)
             elif tag and not still and not dry_run:
                 self.second.clear(ref)
+            elif tag and agreed and not dry_run:
+                then_to = {"to": new.to} if new and new.to else {}
+                self.second.lasting(ref, {k: v for k, v in (self.second.was(ref) or {}).items() if k != "to"} | then_to)
             if others and tag:
                 self.second.ended(tag.by, f"On again: {rule}", by, why, old.site)
             if changed and not dry_run:
