@@ -37,6 +37,7 @@ from .node import make_bus, mount_basics
 from .recipients import RecipientRule
 from .retrospectives import RetrospectiveRule, RetrospectiveWritten
 from .rules import RuleChange
+from .second_person import Asked
 from .service import DispatchService
 from .setups import NotTheirs, Setup
 from .sight import ONLY_CASES, Sight, open_to, quietly
@@ -52,6 +53,11 @@ Named = Field(None, description="Who is asking. Needed only when the token doesn
 
 
 Project = Annotated[str | None, Query(min_length=1, description="Only of this project, as GET /api/projects names it")]
+
+
+Why = Annotated[str, Query(max_length=500, description="For what takes two people: why, for whoever agrees")]
+Until = Annotated[datetime | None, Query(description="For a rule that takes two people: when it comes back by itself")]
+Override = Annotated[bool, Query(description="End what somebody else asked for and two people agreed on, which needs a why too")]
 
 
 class CaseIn(BaseModel):
@@ -142,6 +148,16 @@ class CaseUpdate(BaseModel):
     decision: DecisionMade | None = Field(None, description="Needed to end a case whose process requires one, if it has none")
     stay_closed: str | None = StayClosed
     close_anyway: str | None = CloseAnyway
+
+
+class BackIn(Who):
+    override: bool = Field(False, description="End what somebody else asked for and two people agreed on, which needs a why too")
+    why: str = Field("", max_length=500)
+
+
+class AnswerIn(BaseModel):
+    by: str | None = Named
+    why: str = Field("", max_length=500, description="Needed to turn down what somebody else asked for")
 
 
 class ShelveCaseIn(BaseModel):
@@ -360,6 +376,12 @@ def create_app(
         description="The work system: cases, tasks, queues and SLAs, started from events on Relay.",
     )
     app.state.service = svc
+
+    @app.exception_handler(Asked)
+    async def asked(_: Request, e: Asked) -> JSONResponse:
+        """It takes two people, so nothing was changed yet: 202, with what waits."""
+        return JSONResponse({"asked": True, "waiting": e.waiting.model_dump(mode="json"), "says": str(e)}, 202)
+
     app.state.door = Door(cfg.http.token, cfg.http.callers, cfg.sign_in, svc.roles_of, transport)
     _with_sites(app, svc)
 
@@ -402,24 +424,25 @@ def create_app(
 
     @app.put("/api/processes/{name:path}", summary="Change a process's steps, as a draft or for the next case")
     async def change_process(
-        who: Worker, name: str, body: ProcessChange, version: int, by: str | None = None, dry_run: bool = False
+        who: Worker, name: str, body: ProcessChange, version: int, by: str | None = None, dry_run: bool = False, why: Why = ""
     ) -> dict[str, Any]:
         """All of its steps, in place of the ones it has. Open cases keep theirs. ``dry_run`` says what is wrong with them and
         saves nothing. An agent may only draft. 409 when someone changed it since, 422 when a case would wait for no one."""
         may_change(who, draft=body.stage is ChangeStage.DRAFT)
         try:
             named = who.named(by, "by", "api")
-            plan = await call(lambda: svc.change_process(name, body, named, version=version, dry_run=dry_run))
+            plan = await call(lambda: svc.change_process(name, body, named, version=version, dry_run=dry_run, why=why))
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
         return plan.model_dump(mode="json")
 
     @app.delete("/api/processes/{name:path}", summary="Put a process back to how its site has it")
     async def restore_process(
-        who: Installer, name: str, version: int, by: str | None = None, draft: bool = False
+        who: Installer, name: str, version: int, by: str | None = None, draft: bool = False, why: Why = ""
     ) -> dict[str, Any]:
         """For the next case, and without its draft. ``draft`` drops only the draft."""
-        plan = await call(lambda: svc.restore_process(name, who.named(by, "by", "api"), version=version, draft=draft))
+        named = who.named(by, "by", "api")
+        plan = await call(lambda: svc.restore_process(name, named, version=version, draft=draft, why=why))
         return plan.model_dump(mode="json")
 
     @app.get("/api/setups", summary="What each site adds to this node")
@@ -434,12 +457,15 @@ def create_app(
         return await call(go)
 
     @app.put("/api/setups/{site}", summary="Set a site up")
-    async def set_up(who: Installer, site: str, body: Setup, by: str | None = None, dry_run: bool = False) -> dict[str, Any]:
+    async def set_up(
+        who: Installer, site: str, body: Setup, by: str | None = None, dry_run: bool = False, why: Why = ""
+    ) -> dict[str, Any]:
         """The site's processes, triggers, roles, rotas and paging, in place of the ones it had, without a restart.
         The same setup again changes nothing; ``dry_run`` only checks it. ``warnings`` say what would reach nobody.
         409 when a name is already in the config file or another site's setup, or when open cases need what it drops."""
         try:
-            plan = await call(lambda: svc.set_up(site, body, who.named(by, "by", "api"), dry_run=dry_run, only=who.exercises))
+            named = who.named(by, "by", "api")
+            plan = await call(lambda: svc.set_up(site, body, named, dry_run=dry_run, only=who.exercises, why=why))
         except NotTheirs as e:
             raise HTTPException(403, str(e)) from e
         except ValueError as e:
@@ -447,9 +473,9 @@ def create_app(
         return plan.model_dump(mode="json")
 
     @app.delete("/api/setups/{site}", summary="Take a site's setup away")
-    async def take_down(who: Installer, site: str, by: str | None = None) -> dict[str, Any]:
+    async def take_down(who: Installer, site: str, by: str | None = None, why: Why = "") -> dict[str, Any]:
         try:
-            gone = await call(lambda: svc.take_down(site, who.named(by, "by", "api"), only=who.exercises))
+            gone = await call(lambda: svc.take_down(site, who.named(by, "by", "api"), only=who.exercises, why=why))
         except NotTheirs as e:
             raise HTTPException(403, str(e)) from e
         return gone.model_dump(mode="json", exclude_unset=True)
@@ -473,20 +499,25 @@ def create_app(
 
     @app.put("/api/recipients/{alarm}", summary="Say who hears about one alarm")
     async def set_recipient(
-        who: Installer, alarm: str, body: RecipientRule, version: int | None = None, by: str | None = None, dry_run: bool = False
-    ) -> dict[str, Any]:
+        who: Installer, alarm: str, body: RecipientRule, version: int | None = None, by: str | None = None,
+        dry_run: bool = False, why: Why = "", until: Until = None, override: Override = False,
+    ) -> dict[str, Any]:  # fmt: skip
         """A new rule, or a change to the ``version`` of it you name. The same rule again changes nothing; ``dry_run``
         only checks it. 409 when someone changed it since, 422 when nobody would hear."""
         try:
             named = who.named(by, "by", "api")
-            plan = await call(lambda: svc.set_recipient(alarm, body, named, version=version, dry_run=dry_run))
+            plan = await call(lambda: svc.set_recipient(
+                alarm, body, named, version=version, dry_run=dry_run, why=why, until=until, override=override))  # fmt: skip
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
         return plan.model_dump(mode="json")
 
     @app.delete("/api/recipients/{alarm}", summary="Take a recipient rule away")
-    async def remove_recipient(who: Installer, alarm: str, version: int, by: str | None = None) -> dict[str, Any]:
-        gone = await call(lambda: svc.remove_recipient(alarm, who.named(by, "by", "api"), version=version))
+    async def remove_recipient(
+        who: Installer, alarm: str, version: int, by: str | None = None, why: Why = "", override: Override = False
+    ) -> dict[str, Any]:
+        named = who.named(by, "by", "api")
+        gone = await call(lambda: svc.remove_recipient(alarm, named, version=version, why=why, override=override))
         return gone.model_dump(mode="json")
 
     @app.get("/api/standing-rules", summary="The page rules and triggers that the config file or a setup brings")
@@ -503,20 +534,26 @@ def create_app(
 
     @app.put("/api/standing-rules/{rule}", summary="Turn a standing rule off or on, or change whom it tells and how")
     async def change_rule(
-        who: Installer, rule: str, body: RuleChange, version: int, by: str | None = None, dry_run: bool = False
-    ) -> dict[str, Any]:
+        who: Installer, rule: str, body: RuleChange, version: int, by: str | None = None, dry_run: bool = False,
+        why: Why = "", until: Until = None, override: Override = False,
+    ) -> dict[str, Any]:  # fmt: skip
         """A change to the ``version`` you name, in place of what was changed before; what you leave out is as the site has
         it. The same change again changes nothing, and ``dry_run`` only checks it. 409 when someone changed it since, 422
         when nobody would hear or the rule can't be changed that way."""
         try:
-            plan = await call(lambda: svc.change_rule(rule, body, who.named(by, "by", "api"), version=version, dry_run=dry_run))
+            named = who.named(by, "by", "api")
+            plan = await call(lambda: svc.change_rule(
+                rule, body, named, version=version, dry_run=dry_run, why=why, until=until, override=override))  # fmt: skip
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
         return plan.model_dump(mode="json")
 
     @app.delete("/api/standing-rules/{rule}", summary="Put a standing rule back as the site has it")
-    async def restore_rule(who: Installer, rule: str, version: int, by: str | None = None) -> dict[str, Any]:
-        plan = await call(lambda: svc.restore_rule(rule, who.named(by, "by", "api"), version=version))
+    async def restore_rule(
+        who: Installer, rule: str, version: int, by: str | None = None, why: Why = "", override: Override = False
+    ) -> dict[str, Any]:
+        named = who.named(by, "by", "api")
+        plan = await call(lambda: svc.restore_rule(rule, named, version=version, why=why, override=override))
         return plan.model_dump(mode="json")
 
     @app.post("/cases", status_code=201)
@@ -699,9 +736,10 @@ def create_app(
         return await call(lambda: svc.shelf.defer(case_id, by, **said, roles=svc.roles_of(by, who.roles)))
 
     @app.post("/cases/{case_id}/resume", summary="Take a deferred or shelved case up again")
-    async def resume(who: Worker, case_id: str, body: Who) -> dict[str, Any]:
+    async def resume(who: Worker, case_id: str, body: BackIn) -> dict[str, Any]:
         """Its alarms are back in service, and its steps have the time they had left."""
-        return await call(lambda: svc.shelf.resume(case_id, who.named(body.person, "person")))
+        by = who.named(body.person, "person")
+        return await call(lambda: svc.shelf.resume(case_id, by, override=body.override, why=body.why))
 
     @app.get("/visits", summary="Who has said that they are out at a place")
     async def visits(
@@ -772,9 +810,33 @@ def create_app(
         return (await call(lambda: svc.shelf.shelve(body.alarm, by, **about, roles=roles))).model_dump(mode="json")
 
     @app.post("/shelved/{shelved_id}/return", summary="Return a shelved alarm to service")
-    async def take_back(who: Worker, shelved_id: str, body: Who) -> dict[str, Any]:
+    async def take_back(who: Worker, shelved_id: str, body: BackIn) -> dict[str, Any]:
         """Before its time. If it is on, its case opens now."""
-        return (await call(lambda: svc.shelf.take_back(shelved_id, who.named(body.person, "person")))).model_dump(mode="json")
+        by = who.named(body.person, "person")
+        back = await call(lambda: svc.shelf.take_back(shelved_id, by, override=body.override, why=body.why))
+        return back.model_dump(mode="json")
+
+    @app.get("/waiting-changes", summary="What one person asked for and a second has to agree to")
+    async def waiting_changes(who: Reader) -> list[dict[str, Any]]:
+        """Such as shelving an alarm that the site lists under `second_person`. The oldest first."""
+        sight = Sight(svc, who.exercises)
+        return [w.model_dump(mode="json") for w in svc.second.waiting() if sight.of(w.site)]
+
+    @app.post("/waiting-changes/{change_id}/agree", summary="Want it too. It is made once two people do")
+    async def agree(who: Worker, change_id: str, body: AnswerIn) -> dict[str, Any]:
+        """For whoever holds the list's `role`, or may set a site up when it names none. 409 for whoever asked, for an agent, and
+        when it can't be done any more."""
+        by, setup = who.named(body.by, "by"), May.SETUP in who.may
+        try:
+            return await call(lambda: svc.second.agree(change_id, by, roles=who.roles, setup=setup))
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+
+    @app.post("/waiting-changes/{change_id}/turn-down", summary="Say no to it, with why, or take back your own")
+    async def turn_down(who: Worker, change_id: str, body: AnswerIn) -> dict[str, Any]:
+        by, setup = who.named(body.by, "by"), May.SETUP in who.may
+        found = await call(lambda: svc.second.turn_down(change_id, by, body.why, roles=who.roles, setup=setup))
+        return found.model_dump(mode="json")
 
     @app.get("/notes", summary="Notes")
     async def notes(

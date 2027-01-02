@@ -76,6 +76,41 @@ in `still_ring`, and so does a handover. The case's `deferral` stays on `GET /ca
 Dispatch keeps the limits and shows them. Nothing enforces them: to stop a command, put a
 [hold](https://areed145.github.io/helm/) on the equipment in Helm.
 
+## A second person
+
+The quickest way around a protection is to silence what it says. So a site can list what one person can't put out of service, in the
+node's file or in [its setup](../how-to/set-up-a-site.md):
+
+```yaml
+second_person:
+  alarms: [gas-high, "lightning-*"]   # by their record, with wildcards
+  rules: ["page:gas-alarms"]          # standing rules; with alarms listed, the site's triggers go along
+  processes: [gas-alarm]              # whose steps one person doesn't change
+  longest: 24h                        # how long one may be shelved, off or quiet before it is agreed again
+  role: supervisor                    # who agrees, and is paged (default: whoever may set a site up, and nobody is paged)
+```
+
+Nothing is listed unless a site says so. Then these wait until two people want them, and answer `202` with what waits:
+
+- Shelving a listed alarm, by its name or from its case, putting it off, and deferring a repair that takes it out of service.
+- Turning a listed rule off, making it quiet, or sending it to others. The same of who hears about a listed alarm.
+- New steps for a listed process.
+- A setup that changes or leaves out any of these rules and processes, or takes something off the list.
+
+Until then nothing changes, and it still rings. What makes a thing louder, or only gives it other words, is done at once. An agent or a service may
+ask too, and then two people agree. `GET /waiting-changes` lists what waits. Without a yes it lapses after 24 hours, and whoever asked is told.
+
+What was agreed shows who asked, who agreed (`agreed_by`), why and until when: on the shelved alarm, the deferral, and the rule (`weakened`). It ends by
+itself. To keep it longer, somebody asks again and somebody else agrees again. A deferral lasts until the due date that both agreed on, and
+new steps, other recipients and a setup are for good. Whoever asked may end it sooner. Anyone else says `override` and why, and the first person is told.
+
+A person who merges a case into a deferred one doesn't take its listed alarms out of service. Nothing here looks at who holds a role, or at on-call overrides,
+so keep a person in the role that hears.
+
+This is for what people do through Dispatch. Whoever can edit the node's file or its database isn't stopped, and where nobody signs in, names are taken as
+given. It is no physical lock, and it never replaces a site's own lockout/tagout or management of change. Sigint has
+[the same for the alarm itself](https://areed145.github.io/sigint/explanation/ops-os/).
+
 ## Who knows
 
 Everything set aside is listed at `GET /shelved` and `GET /deferrals`, on the case and its steps (`aside`), and in every

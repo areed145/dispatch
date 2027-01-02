@@ -630,6 +630,19 @@ class Paging:
             ref, "event", case=None, person=person, about="visit", title=title, message=message, data=data, priority=Priority.HIGH
         )
 
+    def second(
+        self, ref: str, title: str, message: str, *, site: str | None, entities: list[str], queue: str | None = None,
+        person: str | None = None,
+    ) -> None:  # fmt: skip
+        """A change that waits for a second person rings the role that agrees, and what became of it goes to whoever asked."""
+        data: dict[str, Any] = {"site": site or self.svc.cfg.site, "entities": entities}
+        if self.svc.exercise(site) is not None:
+            data["exercise"] = site
+        self._add(
+            f"second:{ref}", "event", case=None, person=person, queue=queue, about="command", title=title, message=message,
+            data=data,
+        )  # fmt: skip
+
     def tell(
         self,
         ref: str,

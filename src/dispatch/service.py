@@ -83,6 +83,7 @@ from .retrospectives import (
 )
 from .routines import Routines
 from .rules import WORDS, KeptChange, RuleChange, RuleChanges, RulePlan, StandingRule, rule_id
+from .second_person import SecondPeople, SecondPersonConfig, WaitingChange, loosens, not_theirs
 from .settings import TOKEN, parse_duration
 from .settling import Settling
 from .setups import NotTheirs, Plan, Running, Setup, SetupStore, Stored, check, merge, warnings, words
@@ -232,6 +233,11 @@ ADDED_COLUMNS = [
     ("dispatch_consumers", "lender", "TEXT"),
     ("dispatch_overrides", "origin", "TEXT"),
 ]
+# Who agreed, for what takes two people: on tables that the shelf makes.
+AGREED_COLUMNS = [("dispatch_shelved", "agreed", "TEXT"), ("dispatch_deferrals", "agreed", "TEXT")]
+
+# What a check says of a change that two people have to want.
+TWO = "it takes two people, so it waits until somebody else agrees"
 
 # The label a triage decision gives the source that raised the case.
 LABELS = {"accepted": "true", "declined": "false", "merged": "consequential"}
@@ -368,6 +374,8 @@ class DispatchService:
         self.commands = Commands(self)
         self.handovers = Handovers(self, cfg.handover)
         self.shelf = Shelf(self)
+        migrate(db, AGREED_COLUMNS)
+        self.second = SecondPeople(self)
         self.notes = Notes(self)
         self.settling = Settling(self)
         self.standing = StandingAlarms(self)
@@ -874,9 +882,13 @@ class DispatchService:
                 return s
         raise LookupError(f"no setup for site {site!r}")
 
-    async def set_up(self, site: str, setup: Setup, by: str, *, dry_run: bool = False, only: list[str] | None = None) -> Plan:
+    async def set_up(
+        self, site: str, setup: Setup, by: str, *, dry_run: bool = False, only: list[str] | None = None, why: str = "",
+        agreed: WaitingChange | None = None,
+    ) -> Plan:  # fmt: skip
         """Put a site's setup to work, in place of the one it had. The same one again changes nothing. ``dry_run``
-        checks it against everything else here and says what it would do. ``only`` has the sites of a caller for exercises."""
+        checks it against everything else here and says what it would do. ``only`` has the sites of a caller for exercises.
+        One that loosens what the last one listed for two people waits for the second (:mod:`dispatch.second_person`)."""
         self._not_an_agent(by)
         if not setup.exercise and only is None:
             self.keep_apart(by, None, f"the setup of {site}")
@@ -924,8 +936,12 @@ class DispatchService:
             if only is not None and (hidden := plan.warnings[about:]):
                 log.warning("the setup of %s by %s: %s", site, by, "; ".join(hidden))
                 del plan.warnings[about:]
+            looser = loosens(had, body) if changed and agreed is None else []
             if dry_run:
+                plan.warnings += [f"{TWO}: {'; '.join(looser)}"] if looser else []
                 return plan
+            if looser:
+                self._ask_setup(site, setup.stored(), looser, by, why, only)
             if changed:
                 with self.db.transaction():
                     self._keep_steps()
@@ -944,7 +960,25 @@ class DispatchService:
                 plan.warnings.append("not connected to Relay yet: its triggers start listening when it is")
             return plan
 
-    async def take_down(self, site: str, by: str, *, only: list[str] | None = None) -> Stored:
+    def _ask_setup(
+        self, site: str, setup: dict[str, Any] | None, looser: list[str], by: str, why: str, only: list[str] | None
+    ) -> None:
+        said, lists = why.strip() or f"Sent by {by}", self.second.listed_at(site)
+        more = f" and {len(looser) - 3} more" if len(looser) > 3 else ""
+        title = f"{'Change' if setup is not None else 'Take away'} {site}'s setup: {'; '.join(looser[:3])}{more}"
+        self.second.ask("setup", site, title, {"site": site, "setup": setup, "only": only}, by, said, lists, site=site)
+
+    async def agreed_setup(
+        self, site: str, setup: dict[str, Any] | None, only: list[str] | None, by: str, agreed: WaitingChange
+    ) -> None:
+        if setup is None:
+            await self.take_down(site, by, only=only, agreed=agreed)
+        else:
+            await self.set_up(site, Setup.model_validate(setup), by, only=only, agreed=agreed)
+
+    async def take_down(
+        self, site: str, by: str, *, only: list[str] | None = None, why: str = "", agreed: WaitingChange | None = None
+    ) -> Stored:
         """Take away everything a site added. Refused while open cases run its processes, or another site needs them."""
         self._not_an_agent(by)
         if only is None:
@@ -959,6 +993,8 @@ class DispatchService:
             check(run, self.file, sound)
             self._spare(run)
             self.visits.spare(site)
+            if agreed is None and (looser := loosens(gone.setup.stored(), None)):
+                self._ask_setup(site, None, looser, by, why, only)
             with self.db.transaction():
                 self._keep_steps()
                 self._forget_changes(gone.setup.stored(), run)
@@ -1091,11 +1127,14 @@ class DispatchService:
             raise WorkError(f"{by} is an agent, and {what} is a person's to decide")
 
     async def set_recipient(
-        self, alarm: str, rule: RecipientRule, by: str, *, version: int | None = None, dry_run: bool = False
-    ) -> RecipientPlan:
+        self, alarm: str, rule: RecipientRule, by: str, *, version: int | None = None, dry_run: bool = False, why: str = "",
+        until: datetime | None = None, override: bool = False, agreed: WaitingChange | None = None,
+    ) -> RecipientPlan:  # fmt: skip
         """Say who hears about an alarm: a new rule, or a change to ``version`` of it. The same one again changes nothing.
-        ``dry_run`` only checks it."""
-        self._not_an_agent(by)
+        ``dry_run`` only checks it. One that takes two people waits for the second before it is quiet or goes to others."""
+        two = self.second.alarm(alarm, self._site_of_rule(rule))
+        if not two:
+            self._not_an_agent(by)
         self.keep_apart(by, self._sites.get(rule_id("trigger", rule.trigger)), f"the trigger {rule.trigger!r}")
         if not TOKEN.match(alarm):
             raise ValueError(f"alarm {alarm!r} must be lowercase letters, digits, '-' or '_'")
@@ -1106,11 +1145,11 @@ class DispatchService:
             changed = old is None or old.rule != rule
             if changed:
                 self._current(alarm, old, version)
-            why = self.unheard_rule(rule)
-            if why is None and self.is_off("trigger", rule.trigger):
-                why = f"the trigger {rule.trigger!r} is turned off"
-            if why:
-                raise ValueError(f"nobody would hear of it: {why}")
+            unheard = self.unheard_rule(rule)
+            if unheard is None and self.is_off("trigger", rule.trigger):
+                unheard = f"the trigger {rule.trigger!r} is turned off"
+            if unheard:
+                raise ValueError(f"nobody would hear of it: {unheard}")
             plan = RecipientPlan(alarm=alarm, changed=changed, version=old.version if old else None)
             if not self._held(self.cfg, rule.to):
                 signs_in = "is known to hold {!r}, so who can take the case is up to who signs in"
@@ -1118,21 +1157,75 @@ class DispatchService:
                 plan.warnings.append("no one here " + (signs_in if self.cfg.sign_in else plain_names).format(rule.to))
             if self.paging is None:
                 plan.warnings.append("this node pages nobody: the case waits in the queue")
-            if dry_run or not changed:
+            ref, tag = f"recipient:{alarm}", self.second.tag(f"recipient:{alarm}")
+            hushed = rule.quiet and not (old and old.rule.quiet)
+            longer = bool(tag and until and rule.quiet and until > tag.until)
+            moved = old is not None and (old.rule.to, old.rule.trigger) != (rule.to, rule.trigger)
+            asks = bool(two) and agreed is None and (hushed or moved or longer)
+            if asks and dry_run:
+                plan.warnings.append(TWO)
+            if dry_run or not (changed or longer):
                 return plan
+            if asks:
+                end = self.second.end(two, until) if hushed or longer else None
+                title = f"Make {alarm} a quiet page to {rule.to}" if hushed or longer else f"Send {alarm} to {rule.to}"
+                args = {"alarm": alarm, "rule": rule.model_dump(mode="json"), "version": version, "until": end}
+                self.second.ask("recipient", alarm, title, args, by, why, two, until=end, site=self._site_of_rule(rule),
+                                alarms=[{"id": alarm, "name": alarm}])  # fmt: skip
+            if agreed is None:
+                self._not_an_agent(by)
+            louder = bool(tag) and not rule.quiet
+            others = louder and agreed is None and tag is not None and not_theirs(tag.by, by, override, why)
             with self.db.transaction():
+                if agreed and agreed.until:
+                    was = self.second.was(ref) if tag else old.rule.model_dump(mode="json") if old else None
+                    self.second.mark(ref, was, agreed)
+                elif louder:
+                    self.second.clear(ref)
+                    if others and tag:
+                        self.second.ended(tag.by, f"Rings again: {alarm}", by, why)
                 plan.version = self.recipients.put(alarm, rule, by)
                 self._recipient_event("changed", alarm, rule, by)
             return plan
 
-    async def remove_recipient(self, alarm: str, by: str, *, version: int) -> StoredRecipient:
+    def _site_of_rule(self, rule: RecipientRule) -> str:
+        return self._sites.get(rule_id("trigger", rule.trigger)) or self.file.site
+
+    async def agreed_recipient(
+        self, alarm: str, rule: dict[str, Any] | None, version: int | None, until: datetime | None, by: str, agreed: WaitingChange
+    ) -> None:
+        if rule is None:
+            await self.remove_recipient(alarm, by, version=version or 0, agreed=agreed)
+        else:
+            new = RecipientRule.model_validate(rule)
+            await self.set_recipient(alarm, new, by, version=version, until=until, agreed=agreed)
+
+    async def remove_recipient(
+        self, alarm: str, by: str, *, version: int, why: str = "", override: bool = False, agreed: WaitingChange | None = None
+    ) -> StoredRecipient:
         """Take ``version`` of a rule away: its trigger and process say who hears from then on."""
-        self._not_an_agent(by)
+        two = self.second.alarm(alarm, None)
+        if not two:
+            self._not_an_agent(by)
         async with self._setting_up:
             old = self.recipient(alarm)
             self.keep_apart(by, self._sites.get(rule_id("trigger", old.rule.trigger)), f"the trigger {old.rule.trigger!r}")
             self._current(alarm, old, version)
+            if two and agreed is None and not old.rule.quiet:
+                args = {"alarm": alarm, "rule": None, "version": version, "until": None}
+                title = f"Send {alarm} where its process says, not to {old.rule.to}"
+                self.second.ask(
+                    "recipient", alarm, title, args, by, why, two, site=self._site_of_rule(old.rule),
+                    alarms=[{"id": alarm, "name": alarm}],
+                )  # fmt: skip
+            if agreed is None:
+                self._not_an_agent(by)
+            tag = self.second.tag(f"recipient:{alarm}")
+            others = tag is not None and agreed is None and not_theirs(tag.by, by, override, why)
             with self.db.transaction():
+                self.second.clear(f"recipient:{alarm}")
+                if others and tag:
+                    self.second.ended(tag.by, f"Rings again: {alarm}", by, why)
                 self.recipients.put(alarm, None, by)
                 self._recipient_event("removed", alarm, old.rule, by)
             return old
@@ -1178,9 +1271,9 @@ class DispatchService:
         kept = self.rule_changes.all()
         names = [("page", r.name) for r in (self.cfg.paging.events if self.cfg.paging else [])]
         names += [("trigger", t.name) for t in self.triggers]
-        starts = {t["name"]: t for t in self.triggers_for()}
+        starts, two = {t["name"]: t for t in self.triggers_for()}, self._for_two()
         return [
-            self._standing(kind, name, self._sites.get(rule_id(kind, name)), kept.get(rule_id(kind, name)), starts)
+            self._standing(kind, name, self._sites.get(rule_id(kind, name)), kept.get(rule_id(kind, name)), starts, two)
             for kind, name in dict.fromkeys(names)
         ]
 
@@ -1190,8 +1283,14 @@ class DispatchService:
                 return r
         raise LookupError(f"no standing rule {rule!r}")
 
+    def _for_two(self) -> set[str]:
+        """The standing rules that take two people."""
+        names = [rule_id("page", r.name) for r in (self.cfg.paging.events if self.cfg.paging else [])]
+        names += [rule_id("trigger", t.name) for t in self.triggers]
+        return self.second.rules({n: self._sites.get(n) for n in names})
+
     def _standing(
-        self, kind: str, name: str, site: str | None, kept: KeptChange | None, starts: dict[str, dict[str, Any]]
+        self, kind: str, name: str, site: str | None, kept: KeptChange | None, starts: dict[str, dict[str, Any]], two: set[str]
     ) -> StandingRule:
         theirs = kept is not None and kept.site == site
         change = kept.change if kept and theirs else None
@@ -1225,12 +1324,19 @@ class DispatchService:
         row |= {"id": rule_id(kind, name), "kind": kind, "name": name, "site": site, "own": own, "can": can, "change": change}
         row["unread"] = unread is not None
         row |= {"version": kept.version if kept else 0, "at": kept.at if kept else None, "by": kept.by if kept else None}
+        row |= {"second_person": row["id"] in two, "weakened": self.second.tag(f"rule:{row['id']}") if row["id"] in two else None}
         return StandingRule.model_validate(row)
 
-    async def change_rule(self, rule: str, change: RuleChange, by: str, *, version: int, dry_run: bool = False) -> RulePlan:
+    async def change_rule(
+        self, rule: str, change: RuleChange, by: str, *, version: int, dry_run: bool = False, why: str = "",
+        until: datetime | None = None, override: bool = False, agreed: WaitingChange | None = None,
+    ) -> RulePlan:  # fmt: skip
         """Say otherwise for a standing rule, in place of what was said before. Saying what the site says takes the change
-        away. The same change again changes nothing, and ``dry_run`` only checks it."""
-        self._not_an_agent(by, "what people are told about")
+        away. The same change again changes nothing, and ``dry_run`` only checks it. One that takes two people waits for the
+        second before it is off, quiet or goes to others; off or quiet, it comes back by itself."""
+        two = self.second.rule(rule, self._sites.get(rule))
+        if not two:
+            self._not_an_agent(by, "what people are told about")
         async with self._setting_up:
             old = self.standing_rule(rule)
             self.keep_apart(by, self._sites.get(rule), f"the rule {old.name!r}")
@@ -1244,14 +1350,40 @@ class DispatchService:
             new = None if want == RuleChange() else want
             if old.kind == "page" and new and said:
                 for r in self._page_rules(old.name):
-                    if why := self._reworded(r, new, self.cfg)[1]:
-                        raise ValueError(f"the change can't be used: {why}")
+                    if unfit := self._reworded(r, new, self.cfg)[1]:
+                        raise ValueError(f"the change can't be used: {unfit}")
             changed = new != old.change or old.unread
             if changed:
                 self._rule_current(old, version)
             kept = KeptChange(rule=rule, version=old.version, at=old.at or "", by=old.by or "", change=new, site=old.site)
-            seen = self._standing(old.kind, old.name, old.site, kept, {t["name"]: t for t in self.triggers_for()})
+            starts = {t["name"]: t for t in self.triggers_for()}
+            seen = self._standing(old.kind, old.name, old.site, kept, starts, {rule} if two else set())
             plan = RulePlan(changed=changed, rule=seen, warnings=self._unsaid(seen))
+            ref, tag = f"rule:{rule}", self.second.tag(f"rule:{rule}")
+            hushed = (old.on and not seen.on) or (seen.on and seen.quiet and not old.quiet)
+            still = not seen.on or (seen.quiet and not old.own.get("quiet"))
+            longer = bool(tag and until and still and until > tag.until)
+            asks = bool(two) and agreed is None and (hushed or longer or (seen.on and seen.to != old.to))
+            if asks and dry_run:
+                plan.warnings.append(TWO)
+            elif asks:
+                end = self.second.end(two, until) if hushed or longer else None
+                says = f"Make {rule} quiet" if hushed or longer else f"Send {rule} to {seen.to}"
+                says = says if seen.on else f"Turn off {rule}"
+                sent = change.model_dump(mode="json", exclude_none=True)
+                args = {"rule": rule, "change": sent, "version": version, "until": end}
+                self.second.ask("rule", rule, says, args, by, why, two, until=end, site=old.site or self.file.site)
+            if agreed is None:
+                self._not_an_agent(by, "what people are told about")
+            louder = tag is not None and agreed is None and ((seen.on and not old.on) or (old.quiet and not seen.quiet))
+            others = louder and tag is not None and not dry_run and not_theirs(tag.by, by, override, why)
+            if agreed and agreed.until and not dry_run:
+                before = old.change.model_dump(mode="json", exclude_none=True) if old.change else None
+                self.second.mark(ref, self.second.was(ref) if tag else before, agreed)
+            elif tag and not still and not dry_run:
+                self.second.clear(ref)
+            if others and tag:
+                self.second.ended(tag.by, f"On again: {rule}", by, why, old.site)
             if changed and not dry_run:
                 with self.db.transaction():
                     self.rule_changes.put(rule, new, by, old.site)
@@ -1260,9 +1392,32 @@ class DispatchService:
                 plan.rule = self.standing_rule(rule)
             return plan
 
-    async def restore_rule(self, rule: str, by: str, *, version: int) -> RulePlan:
+    async def agreed_rule(
+        self, rule: str, change: dict[str, Any], version: int, until: datetime | None, by: str, agreed: WaitingChange
+    ) -> None:
+        await self.change_rule(rule, RuleChange.model_validate(change), by, version=version, until=until, agreed=agreed)
+
+    def back_by_itself(self, ref: str, was: dict[str, Any] | None) -> None:
+        """The time that two people agreed on is over: a rule, or who hears about an alarm, is as it was before. In the caller's
+        transaction."""
+        kind, _, name = ref.partition(":")
+        if kind == "recipient":
+            if any(r.alarm == name for r in self.recipients.all()):
+                rule = RecipientRule.model_validate(was) if was else None
+                old = self.recipient(name).rule
+                self.recipients.put(name, rule, "sla")
+                self._recipient_event("changed" if rule else "removed", name, rule or old, "sla")
+            return
+        kept = self.rule_changes.get(name)
+        if kept is None or kept.change is None or all(r.id != name for r in self.standing_rules()):
+            return
+        change = RuleChange.model_validate(was) if was else None
+        self.rule_changes.put(name, change, "sla", kept.site)
+        self._rule_event("changed" if change else "restored", self.standing_rule(name), "sla")
+
+    async def restore_rule(self, rule: str, by: str, *, version: int, why: str = "", override: bool = False) -> RulePlan:
         """Take what a person said about a standing rule away: it is as the site has it again."""
-        return await self.change_rule(rule, RuleChange(), by, version=version)
+        return await self.change_rule(rule, RuleChange(), by, version=version, why=why, override=override)
 
     def _unsaid(self, rule: StandingRule) -> list[str]:
         """What a person should know before they turn a trigger off."""
@@ -1401,8 +1556,9 @@ class DispatchService:
         return site, old
 
     async def change_process(
-        self, name: str, change: ProcessChange, by: str, *, version: int, dry_run: bool = False
-    ) -> ChangePlan:
+        self, name: str, change: ProcessChange, by: str, *, version: int, dry_run: bool = False, why: str = "",
+        agreed: WaitingChange | None = None,
+    ) -> ChangePlan:  # fmt: skip
         """Keep a draft of a process's steps, or turn steps on: the next case follows them, and open ones keep theirs.
         Steps that would leave a case waiting for no one stay a draft. ``dry_run`` only says what is wrong with them.
         An agent may only keep a draft, and not in place of one a person made."""
@@ -1431,15 +1587,34 @@ class DispatchService:
                 plan.changed = new != old
                 if live and before and before.base != base:
                     plan.warnings.append("the site's setup has brought other steps since this began, and these go before them")
+            two = self._two_for_process(name) if agreed is None and new.live != old.live else []
             if dry_run:
+                plan.warnings += [TWO] if two else []
                 return plan
             if plan.problems and change.stage is ChangeStage.ON:
                 raise ValueError("; ".join(plan.problems))
+            if two:
+                args = {"name": name, "change": change.model_dump(mode="json"), "version": version}
+                self.second.ask("process", name, f"Change the steps of {name}", args, by, why, two,
+                                site=self._site_of_process(name) or self.file.site)  # fmt: skip
             if plan.changed:
                 plan.version = self._change(old, new, by)
             return plan
 
-    async def restore_process(self, name: str, by: str, *, version: int, draft: bool = False) -> ChangePlan:
+    def _two_for_process(self, name: str) -> list[SecondPersonConfig]:
+        return self.second.process(name, self._site_of_process(name))
+
+    async def agreed_process(
+        self, name: str, change: dict[str, Any] | None, version: int, by: str, agreed: WaitingChange
+    ) -> None:
+        if change is None:
+            await self.restore_process(name, by, version=version, agreed=agreed)
+        else:
+            await self.change_process(name, ProcessChange.model_validate(change), by, version=version, agreed=agreed)
+
+    async def restore_process(
+        self, name: str, by: str, *, version: int, draft: bool = False, why: str = "", agreed: WaitingChange | None = None
+    ) -> ChangePlan:
         """Put a process back to how its site has it, for the next case, and drop any draft. ``draft`` drops only that."""
         self._not_an_agent(by, "how a case is worked")
         async with self._setting_up:
@@ -1447,6 +1622,10 @@ class DispatchService:
             _, old = self._to_change(name, version)
             new = old.model_copy(update={"draft": None} if draft else {"draft": None, "live": None})
             plan = ChangePlan(process=name, changed=new != old, version=old.version)
+            if agreed is None and new.live != old.live and (two := self._two_for_process(name)):
+                args = {"name": name, "change": None, "version": version}
+                self.second.ask("process", name, f"Put the steps of {name} back to the site's own", args, by, why, two,
+                                site=self._site_of_process(name) or self.file.site)  # fmt: skip
             if plan.changed:
                 plan.version = self._change(old, new, by)
             return plan
@@ -3812,6 +3991,7 @@ class DispatchService:
         at = at or now()
         done: list[str] = []
         self.shelf.sweep(at)  # first: a deferral that is due makes its steps late now
+        self.second.sweep(at)
         with self.db.transaction():
             self.db.execute("DELETE FROM dispatch_held WHERE until < ?", (iso(at),))
             rows = self.db.query(

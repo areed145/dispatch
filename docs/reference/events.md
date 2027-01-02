@@ -40,6 +40,7 @@ is stored once and causation can name it.
 | `work.handover.escalated` | Nobody answered it in time |
 | `work.alarm.shelved` | A person [shelved](../explanation/shelving.md) an alarm, or changed until when: the `alarm`, its `title`, the `entity` if it is only on that, `reason`, `until`, `by`, and the `case_id` or `deferral_id` it is for |
 | `work.alarm.returned` | It is back in service: `why` (`expired`, `returned`, `due`, `resumed` or `closed`), how many `times` it went off meanwhile, and how many of those are still `on` |
+| `work.change.asked`, `.agreed`, `.turned_down`, `.withdrawn`, `.lapsed` | A change that [takes two people](../explanation/shelving.md#a-second-person): its `title` and `alarms`, who asked (`asked_by`), `why` and `until`, and how many more people it `needs`. Agreed with `needs` 0, it was made |
 | `work.case.deferred` | A person put a case's repair off: `due`, the `reason`, the `limits`, `by`, and the `alarms` out of service for it |
 | `work.case.resumed` | That ended: `why` is `due`, `resumed` or `closed` |
 | `work.visit.started`, `.checked_in`, `.ended` | A person said that they, or somebody else, are [out at a place](../explanation/visits.md), were heard from, or are out of there (`why`: `out` or `moved`): the `person`, the `place` and its name, `until`, when they were last `heard`, when they are `due` to check in, and who said it (`by`) |
