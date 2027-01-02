@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -154,13 +154,22 @@ def not_theirs(first: str, by: str, override: bool, why: str) -> bool:
     return True
 
 
-def loosens(had: dict[str, Any] | None, new: dict[str, Any] | None) -> list[str]:
-    """What a setup, as it is stored, would do to what the one before it listed. Nothing when that listed nothing."""
+def loosens(had: dict[str, Any] | None, new: dict[str, Any] | None, file: SecondPersonConfig | None = None) -> list[str]:
+    """What a setup, as it is stored, would do to what the one before it listed, or the node's ``file`` does. Nothing when neither
+    lists anything."""
     had, new = had or {}, new or {}
     lists, now_ = had.get("second_person") or {}, new.get("second_person") or {}
     keys = ("alarms", "rules", "processes")
-    if not any(lists.get(k) for k in keys):
+    both = [x for x in (SecondPersonConfig.model_validate(lists), file) if x and (x.alarms or x.rules or x.processes)]
+    if not both:
         return []
+    out = ["all of it an exercise"] if new.get("exercise") and not had.get("exercise") else []
+    if any(lists.get(k) for k in keys):
+        out += _shorter(lists, now_, keys)
+    return out + _rules_gone(both, had, new)
+
+
+def _shorter(lists: dict[str, Any], now_: dict[str, Any], keys: tuple[str, ...]) -> list[str]:
     cfg = SecondPersonConfig.model_validate(lists)
     try:
         longer = parse_duration(now_.get("longest") or "24h") > parse_duration(cfg.longest)
@@ -168,7 +177,11 @@ def loosens(had: dict[str, Any] | None, new: dict[str, Any] | None) -> list[str]
         longer = True
     out = [f"{x!r} off the list" for k in keys for x in lists.get(k) or [] if x not in (now_.get(k) or [])]
     out += ["what is agreed lasts longer"] if longer else []
-    out += ["somebody else agrees"] if now_.get("role") != cfg.role else []
+    return out + (["somebody else agrees"] if now_.get("role") != cfg.role else [])
+
+
+def _rules_gone(lists: list[SecondPersonConfig], had: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    out: list[str] = []
 
     def named(of: dict[str, Any], *at: str) -> dict[str, list[Any]]:
         found: Any = of
@@ -182,10 +195,10 @@ def loosens(had: dict[str, Any] | None, new: dict[str, Any] | None) -> list[str]
     for kind, at in (("trigger", ("triggers",)), ("page", ("paging", "events"))):
         was, is_ = named(had, *at), named(new, *at)
         out += [f"{kind} rule {n!r} {'changed' if n in is_ else 'gone'}" for n, x in was.items()
-                if x != is_.get(n) and has_rule(cfg, f"{kind}:{n}")]  # fmt: skip
+                if x != is_.get(n) and any(has_rule(c, f"{kind}:{n}") for c in lists)]  # fmt: skip
     steps, is_now = had.get("processes") or {}, new.get("processes") or {}
     out += [f"process {n!r} {'changed' if n in is_now else 'gone'}" for n, x in steps.items()
-            if x != is_now.get(n) and fits(cfg.processes, n)]  # fmt: skip
+            if x != is_now.get(n) and any(fits(c.processes, n) for c in lists)]  # fmt: skip
     return out
 
 
@@ -208,16 +221,23 @@ class SecondPeople:
 
     # -- what is listed ------------------------------------------------------------------------------------------
     def _lists(self, site: str | None) -> list[SecondPersonConfig]:
-        """The lists that count at a site, or all of them for something that is at every site. The node's file counts for its own
-        site, for one without a setup here, and for what no site is named for."""
+        """The lists that count at a site, or at any real one for something that is at every site. The node's file counts for
+        every site but those of an exercise. An exercise's own list says nothing about what is real."""
         bodies = [(r["site"], r["body"].get("second_person")) for r in self.svc.setups.rows()]
-        ours = site in (None, self.svc.file.site) or all(at != site for at, _ in bodies)
-        out = [self.svc.file.second_person] if ours else []
-        out += [SecondPersonConfig.model_validate(x) for at, x in bodies if x and site in (None, at)]
+        out = [self.svc.file.second_person] if site is None or self.svc.exercise(site) is None else []
+        out += [
+            SecondPersonConfig.model_validate(x)
+            for at, x in bodies
+            if x and (at == site or site is None and self.svc.exercise(at) is None)
+        ]
         return out
 
     def alarm(self, alarm: str, site: str | None) -> list[SecondPersonConfig]:
         return [x for x in self._lists(site) if fits(x.alarms, alarm)]
+
+    def only_there(self, alarm: str, site: str | None) -> bool:
+        """Whether an exercise lists an alarm of its own, which what somebody shelves at every site leaves alone."""
+        return site is not None and self.svc.exercise(site) is not None and bool(self.alarm(alarm, site))
 
     def rule(self, rule: str, site: str | None) -> list[SecondPersonConfig]:
         """``site`` is the one whose setup brings it, None for the node's own file."""
@@ -325,6 +345,12 @@ class SecondPeople:
                 )
         self.svc.page()
         raise Asked(w)
+
+    @staticmethod
+    def only_these(agreed: WaitingChange, now_: list[str], does: Sequence[str]) -> None:
+        """Whoever agreed to a setup saw what it does. What it would do since somebody changed the site's was never agreed on."""
+        if new := [x for x in now_ if x not in does]:
+            raise WorkError(f"{agreed.site}'s setup was changed since, and now this does more ({new[0]}): ask again")
 
     def _drop(self, change_id: str, by: str) -> None:
         self.db.execute("DELETE FROM dispatch_waiting_changes WHERE id = ?", (change_id,))
@@ -440,12 +466,15 @@ class SecondPeople:
     def sweep(self, at: datetime) -> None:
         """Drop what nobody answered, and bring back what was off or quiet for long enough."""
         for r in self.db.query("SELECT * FROM dispatch_waiting_changes WHERE lapses <= ?", (iso(at),)):
-            with self.db.transaction():
-                w = self._shown(r)
-                self._drop(w.id, "sla")
-                self._event("lapsed", w, "sla")
-                says = "It wasn't changed. Ask again if it is still needed."
-                self.tell(w.by, f"Nobody agreed: {w.title}", says, w.site, _entities(w))
+            try:
+                with self.db.transaction():
+                    w = self._shown(r)
+                    self._drop(w.id, "sla")
+                    self._event("lapsed", w, "sla")
+                    says = "It wasn't changed. Ask again if it is still needed."
+                    self.tell(w.by, f"Nobody agreed: {w.title}", says, w.site, _entities(w))
+            except Exception:
+                log.exception("change %s couldn't be let go", r["id"])
         for r in self.db.query("SELECT * FROM dispatch_weakened WHERE until <= ?", (iso(at),)):
             try:
                 with self.db.transaction():

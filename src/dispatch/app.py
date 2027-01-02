@@ -829,6 +829,8 @@ def create_app(
         by, setup = who.named(body.by, "by"), May.SETUP in who.may
         try:
             return await call(lambda: svc.second.agree(change_id, by, roles=who.roles, setup=setup))
+        except NotTheirs as e:
+            raise HTTPException(403, str(e)) from e
         except ValueError as e:
             raise HTTPException(409, str(e)) from e
 

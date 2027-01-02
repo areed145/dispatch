@@ -95,7 +95,7 @@ Nothing is listed unless a site says so. Then these wait until two people want t
 - Shelving a listed alarm, by its name or from its case, putting it off, and deferring a repair that takes it out of service.
 - Turning a listed rule off, making it quiet, or sending it to others. The same of who hears about a listed alarm.
 - New steps for a listed process.
-- A setup that changes or leaves out any of these rules and processes, or takes something off the list.
+- A setup that changes or leaves out any of these rules and processes, takes something off the list, or calls a real site an exercise.
 
 Until then nothing changes, and it still rings. What makes a thing louder, or only gives it other words, is done at once. An agent or a service may
 ask too, and then two people agree. `GET /waiting-changes` lists what waits. Without a yes it lapses after 24 hours, and whoever asked is told.
@@ -103,6 +103,12 @@ ask too, and then two people agree. `GET /waiting-changes` lists what waits. Wit
 What was agreed shows who asked, who agreed (`agreed_by`), why and until when: on the shelved alarm, the deferral, and the rule (`weakened`). It ends by
 itself. To keep it longer, somebody asks again and somebody else agrees again. A deferral lasts until the due date that both agreed on, and
 new steps, other recipients and a setup are for good. Whoever asked may end it sooner. Anyone else says `override` and why, and the first person is told.
+
+The list in the node's file counts at every real site, and one in a setup at its own. An exercise's list is only for the exercise: an alarm
+there is shelved by naming the site, and what is shelved for every site leaves it alone. At a site that is reached through a hub, name a
+`role`, since a hub doesn't say who may set a site up.
+
+A case takes its knock-ons along, so one with a listed knock-on that is on waits too. When another listed alarm joins it before somebody agrees, it is asked again.
 
 A person who merges a case into a deferred one doesn't take its listed alarms out of service. Nothing here looks at who holds a role, or at on-call overrides,
 so keep a person in the role that hears.

@@ -10,7 +10,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -884,7 +884,7 @@ class DispatchService:
 
     async def set_up(
         self, site: str, setup: Setup, by: str, *, dry_run: bool = False, only: list[str] | None = None, why: str = "",
-        agreed: WaitingChange | None = None,
+        agreed: WaitingChange | None = None, does: Sequence[str] = (),
     ) -> Plan:  # fmt: skip
         """Put a site's setup to work, in place of the one it had. The same one again changes nothing. ``dry_run``
         checks it against everything else here and says what it would do. ``only`` has the sites of a caller for exercises.
@@ -936,11 +936,13 @@ class DispatchService:
             if only is not None and (hidden := plan.warnings[about:]):
                 log.warning("the setup of %s by %s: %s", site, by, "; ".join(hidden))
                 del plan.warnings[about:]
-            looser = loosens(had, body) if changed and agreed is None else []
+            looser = loosens(had, body, self._file_lists(site, had)) if changed else []
+            if agreed is not None:
+                self.second.only_these(agreed, looser, does)
             if dry_run:
                 plan.warnings += [f"{TWO}: {'; '.join(looser)}"] if looser else []
                 return plan
-            if looser:
+            if looser and agreed is None:
                 self._ask_setup(site, setup.stored(), looser, by, why, only)
             if changed:
                 with self.db.transaction():
@@ -966,19 +968,25 @@ class DispatchService:
         said, lists = why.strip() or f"Sent by {by}", self.second.listed_at(site)
         more = f" and {len(looser) - 3} more" if len(looser) > 3 else ""
         title = f"{'Change' if setup is not None else 'Take away'} {site}'s setup: {'; '.join(looser[:3])}{more}"
-        self.second.ask("setup", site, title, {"site": site, "setup": setup, "only": only}, by, said, lists, site=site)
+        args = {"site": site, "setup": setup, "only": only, "does": looser}
+        self.second.ask("setup", site, title, args, by, said, lists, site=site)
+
+    def _file_lists(self, site: str, had: Any) -> SecondPersonConfig | None:
+        """What the node's file lists, which a setup of a site that is here already may not loosen alone."""
+        return self.file.second_person if (had or site == self.file.site) and self.exercise(site) is None else None
 
     async def agreed_setup(
-        self, site: str, setup: dict[str, Any] | None, only: list[str] | None, by: str, agreed: WaitingChange
+        self, site: str, setup: dict[str, Any] | None, only: list[str] | None, does: list[str], by: str, agreed: WaitingChange
     ) -> None:
         if setup is None:
-            await self.take_down(site, by, only=only, agreed=agreed)
+            await self.take_down(site, by, only=only, agreed=agreed, does=does)
         else:
-            await self.set_up(site, Setup.model_validate(setup), by, only=only, agreed=agreed)
+            await self.set_up(site, Setup.model_validate(setup), by, only=only, agreed=agreed, does=does)
 
     async def take_down(
-        self, site: str, by: str, *, only: list[str] | None = None, why: str = "", agreed: WaitingChange | None = None
-    ) -> Stored:
+        self, site: str, by: str, *, only: list[str] | None = None, why: str = "", agreed: WaitingChange | None = None,
+        does: Sequence[str] = (),
+    ) -> Stored:  # fmt: skip
         """Take away everything a site added. Refused while open cases run its processes, or another site needs them."""
         self._not_an_agent(by)
         if only is None:
@@ -993,7 +1001,10 @@ class DispatchService:
             check(run, self.file, sound)
             self._spare(run)
             self.visits.spare(site)
-            if agreed is None and (looser := loosens(gone.setup.stored(), None)):
+            looser = loosens(gone.setup.stored(), None, self._file_lists(site, True))
+            if agreed is not None:
+                self.second.only_these(agreed, looser, does)
+            elif looser:
                 self._ask_setup(site, None, looser, by, why, only)
             with self.db.transaction():
                 self._keep_steps()
@@ -1132,7 +1143,8 @@ class DispatchService:
     ) -> RecipientPlan:  # fmt: skip
         """Say who hears about an alarm: a new rule, or a change to ``version`` of it. The same one again changes nothing.
         ``dry_run`` only checks it. One that takes two people waits for the second before it is quiet or goes to others."""
-        two = self.second.alarm(alarm, self._site_of_rule(rule))
+        had = next((r.rule for r in self.recipients.all() if r.alarm == alarm), None)
+        two = [x for at in {self._site_of_rule(r) for r in (had, rule) if r} for x in self.second.alarm(alarm, at)]
         if not two:
             self._not_an_agent(by)
         self.keep_apart(by, self._sites.get(rule_id("trigger", rule.trigger)), f"the trigger {rule.trigger!r}")
@@ -1160,7 +1172,7 @@ class DispatchService:
             ref, tag = f"recipient:{alarm}", self.second.tag(f"recipient:{alarm}")
             hushed = rule.quiet and not (old and old.rule.quiet)
             longer = bool(tag and until and rule.quiet and until > tag.until)
-            moved = old is not None and (old.rule.to, old.rule.trigger) != (rule.to, rule.trigger)
+            moved = self._goes_elsewhere(alarm, old.rule if old else None, rule)
             asks = bool(two) and agreed is None and (hushed or moved or longer)
             if asks and dry_run:
                 plan.warnings.append(TWO)
@@ -1169,7 +1181,7 @@ class DispatchService:
             if asks:
                 end = self.second.end(two, until) if hushed or longer else None
                 title = f"Make {alarm} a quiet page to {rule.to}" if hushed or longer else f"Send {alarm} to {rule.to}"
-                args = {"alarm": alarm, "rule": rule.model_dump(mode="json"), "version": version, "until": end}
+                args = {"alarm": alarm, "rule": rule.model_dump(mode="json"), "version": version, "until": until}
                 self.second.ask("recipient", alarm, title, args, by, why, two, until=end, site=self._site_of_rule(rule),
                                 alarms=[{"id": alarm, "name": alarm}])  # fmt: skip
             if agreed is None:
@@ -1188,6 +1200,24 @@ class DispatchService:
                 self._recipient_event("changed", alarm, rule, by)
             return plan
 
+    def _goes_elsewhere(self, alarm: str, had: RecipientRule | None, new: RecipientRule | None) -> bool:
+        """Whether an alarm would go to others than it does, or did before it was made quiet for a while. A quiet one that
+        stays quiet goes by who has it now."""
+
+        def who(r: RecipientRule | None) -> Any:
+            trigger = (r or had or new).trigger  # type: ignore[union-attr]
+            if r is not None:
+                return r.to, trigger
+            t = next((t for t in self.triggers_for() if t["name"] == trigger), None)
+            if t is None or t["areas"]:
+                return None, trigger  # by where it is, which no one role is the same as
+            return (t["alarms"].get(alarm) or t)["to"], trigger
+
+        ref = f"recipient:{alarm}"
+        was = self.second.was(ref) if self.second.tag(ref) else None
+        loud = (RecipientRule.model_validate(was) if was else None) if self.second.tag(ref) else had
+        return who(new) != who(loud) and not (new and new.quiet and who(new) == who(had))
+
     def _site_of_rule(self, rule: RecipientRule) -> str:
         return self._sites.get(rule_id("trigger", rule.trigger)) or self.file.site
 
@@ -1198,20 +1228,21 @@ class DispatchService:
             await self.remove_recipient(alarm, by, version=version or 0, agreed=agreed)
         else:
             new = RecipientRule.model_validate(rule)
-            await self.set_recipient(alarm, new, by, version=version, until=until, agreed=agreed)
+            await self.set_recipient(alarm, new, by, version=version, until=agreed.until, agreed=agreed)
 
     async def remove_recipient(
         self, alarm: str, by: str, *, version: int, why: str = "", override: bool = False, agreed: WaitingChange | None = None
     ) -> StoredRecipient:
         """Take ``version`` of a rule away: its trigger and process say who hears from then on."""
-        two = self.second.alarm(alarm, None)
+        had = next((r.rule for r in self.recipients.all() if r.alarm == alarm), None)
+        two = self.second.alarm(alarm, self._site_of_rule(had)) if had else []
         if not two:
             self._not_an_agent(by)
         async with self._setting_up:
             old = self.recipient(alarm)
             self.keep_apart(by, self._sites.get(rule_id("trigger", old.rule.trigger)), f"the trigger {old.rule.trigger!r}")
             self._current(alarm, old, version)
-            if two and agreed is None and not old.rule.quiet:
+            if two and agreed is None and self._goes_elsewhere(alarm, old.rule, None):
                 args = {"alarm": alarm, "rule": None, "version": version, "until": None}
                 title = f"Send {alarm} where its process says, not to {old.rule.to}"
                 self.second.ask(
@@ -1360,10 +1391,16 @@ class DispatchService:
             seen = self._standing(old.kind, old.name, old.site, kept, starts, {rule} if two else set())
             plan = RulePlan(changed=changed, rule=seen, warnings=self._unsaid(seen))
             ref, tag = f"rule:{rule}", self.second.tag(f"rule:{rule}")
-            hushed = (old.on and not seen.on) or (seen.on and seen.quiet and not old.quiet)
+            before_it = old  # as it was before it was off or quiet for a while
+            if tag:
+                was = self.second.was(ref)
+                then = kept.model_copy(update={"change": RuleChange.model_validate(was) if was else None})
+                before_it = self._standing(old.kind, old.name, old.site, then, starts, set())
+            hushed = (old.on and not seen.on) or (seen.quiet and not old.quiet)
+            moved = seen.to != before_it.to and (seen.on or seen.to != old.to)
             still = not seen.on or (seen.quiet and not old.own.get("quiet"))
             longer = bool(tag and until and still and until > tag.until)
-            asks = bool(two) and agreed is None and (hushed or longer or (seen.on and seen.to != old.to))
+            asks = bool(two) and agreed is None and (hushed or longer or moved)
             if asks and dry_run:
                 plan.warnings.append(TWO)
             elif asks:
@@ -1371,7 +1408,7 @@ class DispatchService:
                 says = f"Make {rule} quiet" if hushed or longer else f"Send {rule} to {seen.to}"
                 says = says if seen.on else f"Turn off {rule}"
                 sent = change.model_dump(mode="json", exclude_none=True)
-                args = {"rule": rule, "change": sent, "version": version, "until": end}
+                args = {"rule": rule, "change": sent, "version": version, "until": until}
                 self.second.ask("rule", rule, says, args, by, why, two, until=end, site=old.site or self.file.site)
             if agreed is None:
                 self._not_an_agent(by, "what people are told about")
@@ -1395,7 +1432,7 @@ class DispatchService:
     async def agreed_rule(
         self, rule: str, change: dict[str, Any], version: int, until: datetime | None, by: str, agreed: WaitingChange
     ) -> None:
-        await self.change_rule(rule, RuleChange.model_validate(change), by, version=version, until=until, agreed=agreed)
+        await self.change_rule(rule, RuleChange.model_validate(change), by, version=version, until=agreed.until, agreed=agreed)
 
     def back_by_itself(self, ref: str, was: dict[str, Any] | None) -> None:
         """The time that two people agreed on is over: a rule, or who hears about an alarm, is as it was before. In the caller's

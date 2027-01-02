@@ -211,7 +211,9 @@ async def test_the_trigger_of_listed_alarms_goes_along() -> None:
 async def test_who_hears_about_a_listed_alarm() -> None:
     svc = await two()
     loud = RecipientRule(trigger="sigint-alarms", to="ops")
-    plan = await svc.set_recipient("front-door", loud, "adam")  # nobody had said, and it still rings
+    await asked(svc.set_recipient("front-door", loud, "adam", why="Ops is nearer"))  # not where the trigger sends it
+    await svc.second.agree(svc.second.own()[0].id, "sam")
+    plan = svc.recipient("front-door")
     hush = loud.model_copy(update={"quiet": True})
     w = await asked(svc.set_recipient("front-door", hush, "adam", version=plan.version, why="Painting"))
     await svc.second.agree(w.id, "sam")
@@ -223,6 +225,80 @@ async def test_who_hears_about_a_listed_alarm() -> None:
     await svc.second.agree(w.id, "sam")
     with pytest.raises(LookupError):
         svc.recipient("front-door")
+
+
+async def test_a_quiet_alarm_goes_back_to_whom_it_went_and_nobody_else() -> None:
+    svc = await two()
+    await svc.set_recipient("front-door", RecipientRule(trigger="sigint-alarms", to="on-call"), "adam")  # as its trigger has it
+    hush = RecipientRule(trigger="sigint-alarms", to="ops", quiet=True)
+    await svc.second.agree((await asked(svc.set_recipient("front-door", hush, "adam", version=1, why="x"))).id, "sam")
+    v = svc.recipient("front-door").version
+    await asked(svc.set_recipient("front-door", hush.model_copy(update={"quiet": False}), "adam", version=v, why="x"))
+    await svc.set_recipient("front-door", RecipientRule(trigger="sigint-alarms", to="on-call"), "adam", version=v)
+    assert svc.second.tag("recipient:front-door") is None
+
+
+async def test_another_sites_trigger_doesnt_take_an_alarm_away() -> None:
+    svc = await node()
+    own = {"alarms": ["front-door"]}
+    pads = {"pad": SETUP | {"second_person": own}, "toy": SETUP | {"second_person": {}}}
+    for site, body in pads.items():
+        t = body["triggers"][0] | {"name": f"{site}-alarms", "open": f"sigint.{site}.alert.opened", "process": site}  # type: ignore[index]
+        body = body | {"triggers": [t], "processes": {site: SETUP["processes"]["gas"]}}  # type: ignore[index]
+        await svc.set_up(site, Setup.model_validate(body), "adam")
+    await svc.set_recipient("front-door", RecipientRule(trigger="pad-alarms", to="ops"), "adam")
+    away = RecipientRule(trigger="toy-alarms", to="ops", quiet=True)
+    await asked(svc.set_recipient("front-door", away, "adam", version=1, why="x"))
+
+
+async def test_a_rule_that_is_off_isnt_sent_elsewhere_by_one_person() -> None:
+    svc = await two(second_person={"rules": ["page:gas"]}, paging=NODE["paging"] | {"events": [PAGE]})
+    await svc.second.agree((await asked(svc.change_rule("page:gas", RuleChange(on=False), "adam", version=0, why="x"))).id, "sam")
+    for more in ({"to": "ops"}, {"quiet": True}):
+        for on in (False, True):
+            await asked(svc.change_rule("page:gas", RuleChange(on=on, **more), "adam", version=1, why="x"))  # type: ignore[arg-type]
+    assert (await svc.restore_rule("page:gas", "adam", version=1)).rule.on
+
+
+async def test_asking_the_same_again_keeps_the_yes_it_has() -> None:
+    svc = await two(second_person={"rules": ["page:gas"]}, paging=NODE["paging"] | {"events": [PAGE]})
+    first = await asked(svc.change_rule("page:gas", RuleChange(on=False), "agent:seer", version=0, why="x"))
+    await svc.second.agree(first.id, "adam")
+    again = await asked(svc.change_rule("page:gas", RuleChange(on=False), "agent:seer", version=0, why="x"))
+    assert (again.id, again.agreed) == (first.id, ["adam"])
+
+
+async def test_a_listed_knock_on_takes_two_when_its_case_goes_quiet() -> None:
+    svc = await two(second_person={"alarms": ["gas"]})
+    await deliver(svc, went_off("a-1"), went_off("g-1", "gas", root_entity="ent_F"))
+    [case] = svc.cases()
+    for change in (
+        svc.shelf.shelve_case(case.id, "adam", until=now() + HOUR, reason="Known"),
+        svc.shelf.defer(case.id, "adam", due=now() + 48 * HOUR, reason="Known"),
+    ):
+        assert [a["id"] for a in (await asked(change)).alarms] == ["gas"]
+    await deliver(svc, went_off("g-1", "gas", kind="closed"))
+    await svc.shelf.shelve_case(case.id, "adam", until=now() + HOUR, reason="Known")  # it is over, so nothing goes quiet
+
+
+async def test_whoever_agrees_gets_only_what_they_saw() -> None:
+    svc = await two(second_person={"alarms": ["front-door", "gas"]}, triggers=[ALARMS])
+    await deliver(svc, went_off("a-1"), went_off("g-1", "gas"))
+    door, gas = sorted(svc.cases(), key=lambda c: c.data["record"])
+    w = await asked(svc.shelf.shelve_case(door.id, "adam", until=now() + HOUR, reason="Known"))
+    await svc.merge(gas.id, door.id, "adam")
+    with pytest.raises(WorkError, match="ask again"):
+        await svc.second.agree(w.id, "sam")
+    assert svc.shelf.shelved() == []
+
+
+async def test_an_exercises_list_says_nothing_about_what_is_real() -> None:
+    svc = await node()
+    made_up = SETUP | {"exercise": True, "second_person": {"alarms": ["*"], "role": "ghost"}}
+    await svc.set_up("pad", Setup.model_validate(made_up), "adam")
+    await shelving(svc)
+    assert svc.shelf.covers("front-door", [], "lake") and not svc.shelf.covers("front-door", [], "pad")
+    await asked(shelving(svc, site="pad"))
 
 
 SETUP = {
@@ -255,6 +331,17 @@ def test_what_loosens_a_setup() -> None:
     had = {"second_person": {"rules": ["page:*"], "longest": "4h"}, "paging": {"events": [{"name": "a", "match": "x.y.z.w"}]}}
     assert loosens(had, had) == []
     assert len(loosens(had, {"second_person": {"rules": ["page:*"], "longest": "8h"}})) == 2
+
+
+async def test_a_setup_cant_get_around_the_nodes_file_or_call_a_site_an_exercise() -> None:
+    svc = await node(second_person={"alarms": ["x"], "rules": ["page:gas"]}, paging=NODE["paging"])
+    body = SETUP | {"second_person": {}, "paging": {"events": [PAGE | {"match": "sigint.pad.alert.opened", "to": "ops"}]}}
+    await svc.set_up("pad", Setup.model_validate(body), "adam")
+    quiet = body | {"paging": {"events": [body["paging"]["events"][0] | {"quiet": True}]}}  # type: ignore[index]
+    w = await asked(svc.set_up("pad", Setup.model_validate(quiet), "adam"))
+    assert "page rule 'gas' changed" in w.title
+    w = await asked(svc.set_up("pad", Setup.model_validate(body | {"exercise": True}), "adam"))
+    assert "an exercise" in w.title
 
 
 async def test_the_steps_of_a_listed_process() -> None:
