@@ -2,7 +2,7 @@
 # Postgres client. Written by relay/tools/sync_devkit.py; change it there, not here.
 FROM mcr.microsoft.com/devcontainers/python:1-3.13-bookworm
 
-ARG NATS_VERSION=v2.12.3
+ARG NATS_VERSION=v2.14.11
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     curl -fsSL -o /tmp/nats.tgz "https://github.com/nats-io/nats-server/releases/download/${NATS_VERSION}/nats-server-${NATS_VERSION}-linux-${arch}.tar.gz"; \
